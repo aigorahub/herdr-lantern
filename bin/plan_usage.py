@@ -349,11 +349,11 @@ class Collector:
                 notices.setdefault(("fugu", exc.state), set())
         if "teamclaude" not in excluded:
             try:
-                for configure in (sources.configured_teamclaude_scope, sources.configured_teamclaude_codex_scope):
-                    configured = configure(os.environ)
-                    if configured:
-                        bindings.setdefault(configured["key"], {"scope": configured, "tabs": set()})
-                        configured_keys.add(configured["key"])
+                configured = sources.configured_teamclaude_scope(os.environ)
+                if configured:
+                    for scope in (configured, sources._teamclaude_codex_scope(configured)):
+                        bindings.setdefault(scope["key"], {"scope": scope, "tabs": set()})
+                        configured_keys.add(scope["key"])
             except sources.SourceError as exc:
                 notices.setdefault(("teamclaude", exc.state), set())
         for provider in sorted(pinned & {"claude", "grok", "agy"}):
@@ -470,7 +470,8 @@ class Collector:
             cached = self.cache.get(key, {})
             result = cached.get("result")
             provider = entry["scope"].get("row", entry["scope"]["provider"])
-            if result and not result.get("windows") and result.get("counts", {}).get("enabled") == 0:
+            if (result and cached.get("state", "Measured") == "Measured" and not result.get("windows")
+                    and result.get("counts", {}).get("enabled") == 0):
                 continue
             if not result:
                 state = cached.get("state", "Reading usage")
@@ -656,7 +657,7 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
                 low, high = min(values), max(values)
                 parts.append(f"{key} {low:g}" + (f"-{high:g}" if high != low else "") + f"% ({known})")
             else:
-                parts.append(f"{key} none ({known})")
+                parts.append(f"{key} -- ({known})")
         infos.append("TC Codx: lowest enabled Codex account. Range across accounts: " + ", ".join(parts) + ".")
 
     order = {name: i for i, name in enumerate(("Claude", "OpenAI", "Grok", "Google", "Fugu", "TC pool", "TC Codx"))}

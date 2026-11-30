@@ -529,6 +529,16 @@ class TeamClaudeTests(unittest.TestCase):
                 self.assertNotIn("OpenAI", usage.render(snapshot))
                 collector.cache[scope["key"]] = {"result": sources.parse_teamclaude_codex({"accounts": []}, scope, time.time()), "state": "Measured"}
                 self.assertNotIn("teamclaude_codex", [row["provider"] for row in collector.write()["rows"]])
+                failed = Future(); failed.set_exception(sources.SourceError("Last update failed"))
+                collector.pending[scope["key"]] = (failed, collector.generation(collector.bindings[scope["key"]]))
+                collector.drain()
+                self.assertIn("TC Codx", usage.render(collector.write()))
+                self.assertIn("TC Codx: Last update failed", usage.render(collector.write()))
+                recovered = Future(); recovered.set_result(result)
+                collector.pending[scope["key"]] = (recovered, collector.generation(collector.bindings[scope["key"]]))
+                collector.drain()
+                self.assertIn("40%", usage.render(collector.write()))
+                self.assertNotIn("Last update failed", usage.render(collector.write()))
                 with patch.object(collector.pool, "submit", return_value=Future()) as submit:
                     collector.schedule(force=True)
                     self.assertTrue(submit.called)

@@ -314,9 +314,12 @@ def configured_teamclaude_scope(env: dict[str, str]) -> dict | None:
 
 def configured_teamclaude_codex_scope(env: dict[str, str]) -> dict | None:
     scope = configured_teamclaude_scope(env)
-    if scope is not None:
-        scope.update(kind="codex", row="teamclaude_codex", url=scope["url"].removesuffix("/quota") + "/status")
-        scope["key"] = runtime.digest(["teamclaude_codex", scope["url"], scope["api_key"]])
+    return _teamclaude_codex_scope(scope) if scope is not None else None
+
+
+def _teamclaude_codex_scope(configured: dict) -> dict:
+    scope = dict(configured, kind="codex", row="teamclaude_codex", url=configured["url"].removesuffix("/quota") + "/status")
+    scope["key"] = runtime.digest(["teamclaude_codex", scope["url"], scope["api_key"]])
     return scope
 
 
