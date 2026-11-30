@@ -388,7 +388,8 @@ A proxied Claude agent keeps its own Claude row and may show Account unknown.
 **TC Codx** reads `GET /teamclaude/status` with the same key and guards. It
 keeps enabled Codex subscription accounts and discards their names. The row
 shows the lowest session and week left among them, with the weekly reset of the
-account that sets that number (`Varies` on a tie). The pool rotates, so its
+account that sets that number (`Varies` when tied lowest readings have different
+known future resets). The pool rotates, so its
 note gives the range and known count per window, for example
 `session 0-95% (2 of 3 known)`. A pool with no enabled Codex subscription
 accounts adds no row after a successful read. A failed read can show an error.
@@ -397,10 +398,9 @@ A Codex seat started with `-c model_provider="teamclaude"` joins the TC Codx
 row when `model_providers.teamclaude.base_url` in that seat's own Codex config
 has the same origin as `LANTERN_TEAMCLAUDE_URL`. The match covers the origin
 only, so the row reports the pool, never the account serving that seat. A base
-URL override on the command line prevents a verified binding and shows
-Account unknown under TC pool. A different origin or missing pool setting
-shows `Codex seat not matched to pool`. A `model_provider` set only in
-`config.toml` stays unbound.
+URL override on the command line prevents a verified binding. A different
+origin or missing pool setting shows `Codex seat not matched to pool`. A
+`model_provider` set only in `config.toml` stays unbound.
 
 The URL must be an HTTPS origin (ASCII/punycode hostname), with no path, query,
 user info or fragment;
@@ -408,8 +408,8 @@ plain HTTP is accepted only on loopback for local proxies. Reads verify TLS,
 ignore inherited forward-proxy settings, refuse redirects, limit response size,
 and stop after ten seconds. No upstream probe or model request is triggered.
 For a private CA, such as a self-signed Umbrel certificate, set
-`SSL_CERT_FILE` or `SSL_CERT_DIR` in the watcher's environment. That setting
-replaces the default trust store for every reader, so include public roots.
+`SSL_CERT_FILE` or `SSL_CERT_DIR` in the watcher's environment. Each overrides
+the corresponding default CA location, so keep public roots available too.
 Only normalized quota and a hashed binding enter the private snapshot, never
 keys, URLs, account names or the raw response. A changed URL/key drops the old
 binding; failed reads retain the previous value marked stale, as for other plans.

@@ -641,21 +641,30 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
             return text + (" They don't expire." if count != 1 else " It doesn't expire.")
         return text
 
+    def window_outdated(row: dict, value: dict) -> bool:
+        reset = value.get("reset_at")
+        return (now - row["observed_at"] >= 120 or snapshot.get("scan_failed")
+                or row.get("state") != "Measured" or bool(reset and reset <= now))
+
     pool = next((row for row in services.get("TC pool", []) if row.get("windows")), None)
     if pool:
         counts = pool.get("counts", {})
         known = ", ".join(f"{key} {counts[key]}" for key in ("session", "week") if key in counts)
         infos.append("TC pool: tier-weighted Claude pool, known accounts only"
                      + (f" ({known})" if known else "") + ". Weekly reset varies by account.")
+    codex_range_stale = False
     codex = next((row for row in services.get("TC Codx", []) if row.get("windows")), None)
     if codex:
         counts, parts = codex.get("counts", {}), []
         for key in ("session", "week"):
-            values = [value["remaining"] for value in codex["windows"] if period(value) == key]
+            windows = [value for value in codex["windows"] if period(value) == key]
+            values = [value["remaining"] for value in windows]
             known = f"{counts.get(key, len(values))} of {counts.get('enabled', '?')} known"
             if values:
                 low, high = min(values), max(values)
-                parts.append(f"{key} {low:g}" + (f"-{high:g}" if high != low else "") + f"% ({known})")
+                range_stale = any(window_outdated(codex, value) for value in windows)
+                codex_range_stale = codex_range_stale or range_stale
+                parts.append(f"{key} {low:g}" + (f"-{high:g}" if high != low else "") + f"%{'*' if range_stale else ''} ({known})")
             else:
                 parts.append(f"{key} -- ({known})")
         infos.append("TC Codx: lowest enabled Codex account. Range across accounts: " + ", ".join(parts) + ".")
@@ -665,14 +674,12 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
     for name in sorted(services, key=lambda key: (order.get(key, 99), key)):
         accounts = sorted(services[name], key=lambda row: not bool(row.get("windows")))
         selected = {}
-        stale = False
+        stale = name == "TC Codx" and codex_range_stale
         notices = set()
         for row in accounts:
             if not row.get("windows"):
                 notices.add(field.clean(row.get("state", "Limits unavailable")))
                 continue
-            age = max(0, now - row["observed_at"])
-            row_stale = age >= 120 or snapshot.get("scan_failed") or row.get("state") != "Measured"
             for label in ("session", "week"):
                 candidates = [value for value in row["windows"] if period(value) == label]
                 if row["provider"] == "claude":
@@ -680,12 +687,12 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
                                   if value.get("scope") == "service" or value.get("id") in ("primary", "secondary")]
                 for value in candidates:
                     reset = value.get("reset_at")
-                    outdated = row_stale or bool(reset and reset <= now)
+                    is_outdated = window_outdated(row, value)
                     previous = selected.get(label)
                     if previous is None or value["remaining"] < previous[0]["remaining"]:
-                        selected[label] = (value, outdated, {reset})
+                        selected[label] = (value, is_outdated, {reset})
                     elif value["remaining"] == previous[0]["remaining"]:
-                        selected[label] = (previous[0], previous[1] or outdated, previous[2] | {reset})
+                        selected[label] = (previous[0], previous[1] or is_outdated, previous[2] | {reset})
         values, codes = [name], ["1"]
         for label in ("session", "week"):
             value, outdated, _ = selected.get(label, (None, False, set()))

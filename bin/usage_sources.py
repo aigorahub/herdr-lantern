@@ -465,7 +465,7 @@ def _scope_for(provider: str, process: dict, env: dict[str, str]) -> dict:
                     raise ValueError()
             except ValueError:
                 raise SourceError("Codex seat not matched to pool", provider="teamclaude") from None
-            scope["seat_files"] = [str(path) for path in files]
+            scope["seat_files"] = [str(path) for path in files if path != root / "auth.json"]
             scope["seat_stamp"] = current_stamp({**scope, "files": scope["seat_files"]})
             return scope
         provider_config = providers.get(selected.get("model_provider", "openai")) or {}
