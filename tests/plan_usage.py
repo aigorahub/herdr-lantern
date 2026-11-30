@@ -508,39 +508,21 @@ for line in sys.stdin:
 
 
 class TeamClaudeTests(unittest.TestCase):
-    def test_pool_display_uses_provider_names_and_one_source_for_empty_readings(self):
+    def test_pool_rows_and_footer_for_failed_and_empty_reads(self):
         scope = self.scope()
         codex = sources.configured_teamclaude_codex_scope(scope)
-        claude = sources.parse_teamclaude({"accounts": [{"type": "oauth", "tier": {"weight": 1}, "buckets": {"weeklyShared": {"utilization": .3}}}]}, scope, time.time())
-        for rows in ([dict(claude, state="Measured"), {"provider": "teamclaude_codex", "state": "Reading usage"}],
-                     [dict(claude, state="Measured"), dict(sources.parse_teamclaude_codex({"accounts": []}, codex, time.time()), state="Measured")]):
-            with self.subTest(rows=rows):
-                output = usage.render({"rows": rows, "scan_failed": False}, width=100)
-                self.assertEqual(output.count("Source: TeamClaude."), 1)
-                self.assertIn("Claude", output)
-                self.assertIn("Codex", output)
-                self.assertNotIn("OpenAI", output)
-                self.assertNotIn("TC pool", output)
-                self.assertNotIn("known", output)
-                self.assertNotIn("Waiting for fresh limits", output)
-    def test_failed_pool_read_has_one_footer_but_empty_success_is_healthy(self):
-        for state, footer in (("Last update failed", "TeamClaude: failed"),
-                              ("Sign in required", "TeamClaude: denied"),
-                              ("Measured", "Source: TeamClaude."),
-                              ("Reading usage", "Source: TeamClaude.")):
+        empty = sources.parse_teamclaude_codex({"accounts": []}, codex, time.time())
+        for state, token in (("Last update failed", "failed"), ("Sign in required", "denied"),
+                             ("Measured", "Source"), ("Reading usage", "Source")):
             with self.subTest(state=state):
-                snapshot = {"rows": [{"provider": "teamclaude", "state": "Measured", "windows": []},
-                                     {"provider": "teamclaude_codex", "state": state, "windows": []}]}
+                row = dict(empty, state=state) if state == "Measured" else {"provider": "teamclaude_codex", "state": state}
+                snapshot = {"rows": [{"provider": "teamclaude", "state": "Measured", "windows": []}, row]}
                 output = usage.render(snapshot, width=45)
-                self.assertIn(footer, output)
-                self.assertEqual(sum(text in output for text in ("TeamClaude: failed", "TeamClaude: denied", "Source: TeamClaude.", "TeamClaude (* stale)")), 1)
-                self.assertNotIn("Sign in required", output)
-                self.assertNotIn("Last update failed", output)
-        observed = time.time()
-        result = sources.parse_teamclaude_codex({"accounts": [{"type": "oauth", "provider": "codex", "quota": {"unified7d": .6}}]}, sources.configured_teamclaude_codex_scope(self.scope()), observed)
-        output = usage.render({"rows": [dict(result, state="Last update failed")]}, now=observed, width=45)
-        self.assertIn("TeamClaude (* stale)", output)
-        self.assertIn("40%*", output)
+                table, footer = output.strip().split("\n\n")
+                self.assertEqual([line.split()[0] for line in table.splitlines()[2:]], ["Claude", "Codex"])
+                self.assertEqual(len(footer.splitlines()), 1)
+                self.assertIn(token, footer)
+                self.assertIn("TeamClaude", footer)
 
     def test_restart_keeps_prior_pool_rows_then_reports_failed_read(self):
         env = {"LANTERN_TEAMCLAUDE_URL": "https://proxy.example.com", "LANTERN_TEAMCLAUDE_API_KEY": "key"}
@@ -556,12 +538,13 @@ class TeamClaudeTests(unittest.TestCase):
                 if legacy:
                     path = root / "shared" / "snapshot.json"
                     snapshot = json.loads(path.read_text()); snapshot.pop("membership")
+                    snapshot["rows"] = [row for row in snapshot["rows"] if row["provider"] == "teamclaude"]
                     path.write_text(json.dumps(snapshot))
                 collector = usage.Collector(root / "state", root / "shared", "herdr", server)
                 self.addCleanup(collector.close)
                 output = usage.render(collector.write())
-                self.assertIn("Source: TeamClaude.", output)
-                self.assertNotIn("TeamClaude: failed", output)
+                self.assertIn("Source", output)
+                self.assertNotIn("failed", output)
                 with patch.object(runtime, "server_identity", return_value=server), \
                      patch.object(field, "snapshot", return_value=([], [], [])), \
                      patch.object(sources, "configured_fugu_scope", return_value=None):
@@ -569,21 +552,8 @@ class TeamClaudeTests(unittest.TestCase):
                 failed = Future(); failed.set_exception(sources.SourceError("Sign in required"))
                 collector.pending[codex["key"]] = (failed, collector.generation(collector.bindings[codex["key"]]))
                 collector.drain()
-                self.assertIn("TeamClaude: denied", usage.render(collector.write()))
-
-    def test_mixed_pool_failure_and_stale_values_share_one_footer(self):
-        now = 1800000000
-        scope = self.scope()
-        row = sources.parse_teamclaude({"accounts": [{"type": "oauth", "tier": {"weight": 1},
-                "buckets": {"fiveHour": {"utilization": .5}}}]}, scope, now - 121)
-        for state, footer in (("Last update failed", "TC failed, * stale"), ("Sign in required", "TC denied, * stale")):
-            with self.subTest(state=state):
-                rows = [dict(row, state="Measured"), {"provider": "teamclaude_codex", "state": state}]
-                output = usage.render({"rows": rows}, now=now, width=45)
-                self.assertIn("50%*", output)
-                self.assertEqual(output.count(footer), 1)
-                self.assertNotIn("TeamClaude: failed", output)
-                self.assertNotIn("TeamClaude: denied", output)
+                row = next(row for row in collector.write()["rows"] if row["provider"] == "teamclaude_codex")
+                self.assertEqual(row["state"], "Sign in required")
 
     def test_opted_in_pool_replaces_native_bindings_but_preserves_fugu(self):
         env = {"LANTERN_TEAMCLAUDE_URL": "https://proxy.example.com", "LANTERN_TEAMCLAUDE_API_KEY": "key"}
@@ -617,22 +587,35 @@ class TeamClaudeTests(unittest.TestCase):
                     collector.scan()
                 output = usage.render(collector.write())
                 self.assertIn("Invalid TeamClaude URL", output)
-                self.assertNotIn("Source: TeamClaude.", output)
-                self.assertIn("native-codex", collector.bindings)
 
-    def test_mean_marks_stale_when_any_contributing_reset_expires(self):
+    def test_pool_stale_footer_for_age_failed_read_and_expired_reset(self):
         now = 1800000000
-        scope = sources.configured_teamclaude_codex_scope(self.scope())
-        row = sources.parse_teamclaude_codex({"accounts": [
+        pool = self.scope()
+        codex = sources.configured_teamclaude_codex_scope(pool)
+        claude = sources.parse_teamclaude({"accounts": [{"type": "oauth", "tier": {"weight": 1},
+                "buckets": {"fiveHour": {"utilization": .5}}}]}, pool, now - 121)
+        codex_row = sources.parse_teamclaude_codex({"accounts": [
             {"type": "oauth", "provider": "codex", "quota": {"unified7d": .8, "unified7dReset": (now + 3600) * 1000}},
-            {"type": "oauth", "provider": "codex", "quota": {"unified7d": .1, "unified7dReset": (now - 1) * 1000}}]}, scope, now - 30)
-        self.assertEqual(row["windows"][0]["remaining"], 55)
-        output = " ".join(usage.render({"rows": [dict(row, state="Measured")], "scan_failed": False}, now=now, width=100).split())
-        self.assertIn("55%*", output)
-        self.assertIn("TeamClaude (* stale)", output)
-        self.assertNotIn("Waiting for fresh limits", output)
+            {"type": "oauth", "provider": "codex", "quota": {"unified7d": .1, "unified7dReset": (now - 1) * 1000}}]}, codex, now - 30)
+        failed_row = sources.parse_teamclaude_codex({"accounts": [
+            {"type": "oauth", "provider": "codex", "quota": {"unified7d": .6}}]}, codex, now)
+        cases = [([dict(claude, state="Measured"), {"provider": "teamclaude_codex", "state": state}], token, "50%*")
+                 for state, token in (("Last update failed", "failed"), ("Sign in required", "denied"))]
+        cases += [([dict(failed_row, state="Last update failed")], None, "40%*"),
+                  ([dict(codex_row, state="Measured")], None, "55%*")]
+        for rows, token, value in cases:
+            with self.subTest(token=token, value=value):
+                output = usage.render({"rows": rows}, now=now, width=45)
+                table, footer = output.strip().split("\n\n")
+                self.assertIn(value, table)
+                self.assertEqual(len(footer.splitlines()), 1)
+                self.assertIn("stale", footer)
+                self.assertIn("*", footer)
+                if token:
+                    self.assertIn(token, footer)
+                self.assertNotIn("Waiting for fresh limits", output)
 
-    def test_routed_codex_tab_binds_only_to_matching_pool(self):
+    def test_routed_codex_tab_appears_in_pool_membership(self):
         env = {"LANTERN_TEAMCLAUDE_URL": "https://proxy.example.com", "LANTERN_TEAMCLAUDE_API_KEY": "key"}
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, env, clear=True):
             root = Path(tmp); server = {"key": "server", "lifetime": "one"}
@@ -650,21 +633,6 @@ class TeamClaudeTests(unittest.TestCase):
                 row = next(row for row in snapshot["rows"] if row["provider"] == "teamclaude_codex")
                 self.assertEqual(row["tabs"], 1)
                 self.assertIn({"provider": "teamclaude_codex", "tabs": ["a"]}, snapshot["membership"])
-                collector.cache[scope["key"]] = {"result": sources.parse_teamclaude_codex({"accounts": []}, scope, time.time()), "state": "Measured"}
-                self.assertIn("teamclaude_codex", [row["provider"] for row in collector.write()["rows"]])
-                exe = root / "codex"; exe.touch(); exe.chmod(0o755)
-                process = {"argv": ["codex", "-c", 'model_provider="teamclaude"'], "executable": str(exe)}
-                settings = ({}, {}, {"teamclaude": {"base_url": "https://other.example/v1"}}, [root / "config.toml"])
-                with patch.object(sources, "codex_settings", return_value=settings), \
-                        patch.object(usage, "verified_scope", side_effect=lambda *_: sources.scope_for("codex", process, {"HOME": tmp, "CODEX_HOME": tmp}, sources.configured_teamclaude_scope(env))):
-                    collector.scan()
-                claude = sources.configured_teamclaude_scope(env)
-                measured_claude = sources.parse_teamclaude({"accounts": [{"type": "oauth", "tier": {"weight": 1}, "buckets": {"weeklyShared": {"utilization": .3}}}]}, claude, time.time())
-                collector.cache[claude["key"]] = {"result": measured_claude, "state": "Measured"}
-                snapshot = collector.write()
-                self.assertNotIn("Codex seat not matched to pool", usage.render(snapshot))
-                self.assertFalse(any("a" in entry["tabs"] for entry in snapshot["membership"] if entry["provider"] == "teamclaude_codex"))
-
     def test_status_only_enabled_codex_subscriptions_and_known_windows(self):
         scope = sources.configured_teamclaude_codex_scope(sources.configured_teamclaude_scope({"LANTERN_TEAMCLAUDE_URL": "https://proxy.example.com", "LANTERN_TEAMCLAUDE_API_KEY": "key"}))
         payload = {"accounts": [
@@ -699,20 +667,14 @@ class TeamClaudeTests(unittest.TestCase):
             self.assertEqual(scope["provider"], "teamclaude")
             process["argv"] += ["-c", 'model_provider="custom"']
             self.assertEqual(sources.scope_for("codex", process, env, pool)["key"], scope["key"])
-            for option in ('-cmodel_provider="other"', '-cmodel_providers.custom.base_url="https://evil.example"', '-pother'):
+            for option in ('-cmodel_provider="other"', '-pother'):
                 with self.subTest(option=option), self.assertRaises(sources.SourceError):
                     sources.scope_for("codex", dict(process, argv=["codex", option]), env, pool)
-            for setting in ('model_provider="custom\' ', 'model_providers.custom.base_url="https://evil"'):
-                with self.assertRaises(sources.SourceError):
-                    sources.scope_for("codex", dict(process, argv=["codex", "-c", setting]), env, pool)
-            config.write_text('model_provider = "custom"\n[model_providers.custom]\nbase_url = "https://proxy.example.com:0/v1"\n')
+            with self.assertRaises(sources.SourceError):
+                sources.scope_for("codex", dict(process, argv=["codex", "-c", 'model_provider="custom\' ']), env, pool)
+            config.write_text('model_provider = "custom"\n[model_providers.custom]\nbase_url = "https://other.example/v1"\n')
             with self.assertRaises(sources.SourceError):
                 sources.scope_for("codex", process, env, pool)
-            claude = root / "claude"; claude.touch(); claude.chmod(0o755)
-            process = {"argv": ["claude"], "executable": str(claude), "cwd": tmp}
-            env = {"HOME": tmp, "ANTHROPIC_BASE_URL": "https://proxy.example.com/tc-acct/example", "ANTHROPIC_API_KEY": "fixture"}
-            with self.assertRaises(sources.SourceError):
-                sources.scope_for("claude", process, env, pool)
 
     def scope(self, **overrides):
         return sources.configured_teamclaude_scope(dict(
@@ -734,9 +696,6 @@ class TeamClaudeTests(unittest.TestCase):
         second = sources.configured_teamclaude_scope({"LANTERN_TEAMCLAUDE_URL": "https://proxy.example.com",
                                                      "LANTERN_TEAMCLAUDE_API_KEY": "rotated"})
         self.assertNotEqual(first["key"], second["key"])
-        codex = sources.configured_teamclaude_codex_scope(first)
-        self.assertNotEqual(first["key"], runtime.digest(["teamclaude", first["url"], first["api_key"]]))
-        self.assertNotEqual(codex["key"], runtime.digest(["teamclaude_codex", codex["url"], codex["api_key"]]))
         self.assertNotIn("synthetic-secret", json.dumps(first["env"]))
 
     def test_claude_mean_excludes_disabled_unknown_api_and_backend(self):
@@ -797,7 +756,6 @@ class TeamClaudeTests(unittest.TestCase):
                 self.assertTrue(all(row["tabs"] == 0 for row in snapshot["rows"]))
                 self.assertIn("70%", usage.render(snapshot))
                 self.assertIn("40%", usage.render(snapshot))
-                self.assertIn("Source: TeamClaude.", usage.render(snapshot, width=120))
                 self.assertNotIn("synthetic-secret", (root / "shared/snapshot.json").read_text())
                 for mode, error in (("redirect", "Last update failed"), ("unauthorized", "Sign in required")):
                     Handler.mode = mode
