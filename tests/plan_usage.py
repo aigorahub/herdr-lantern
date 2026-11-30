@@ -578,9 +578,14 @@ class TeamClaudeTests(unittest.TestCase):
                 self.assertNotIn("native-codex", collector.bindings)
                 self.assertIn("fugu", collector.bindings)
                 self.assertNotIn("claude", [call.args[1] for call in verify.call_args_list])
+                self.assertNotIn(("claude", sources.CODEXBAR_WINDOWS), collector.notices)
                 with patch.dict(os.environ, {}, clear=True):
                     collector.scan()
-                self.assertIn("native-claude", collector.bindings)
+                if usage.os.name == "nt":
+                    self.assertNotIn("native-claude", collector.bindings)
+                    self.assertEqual(collector.notices[("claude", sources.CODEXBAR_WINDOWS)], {"a"})
+                else:
+                    self.assertIn("native-claude", collector.bindings)
                 self.assertIn("native-codex", collector.bindings)
                 self.assertIn("fugu", collector.bindings)
                 with patch.dict(os.environ, {"LANTERN_TEAMCLAUDE_URL": "http://remote.example", "LANTERN_TEAMCLAUDE_API_KEY": "key"}, clear=True):
