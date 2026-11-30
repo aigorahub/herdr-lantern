@@ -44,10 +44,10 @@ def routed(hint: str):
         yield
     except sources.SourceError as exc:
         if hint == "fugu":
-            exc.provider = hint
+            exc.provider = "fugu"
         raise
     except field.HerdrTimeout as exc:
-        exc.provider = hint if hint == "fugu" else None
+        exc.provider = "fugu" if hint == "fugu" else None
         raise
     except (OSError, RuntimeError, ValueError, TypeError, KeyError):
         raise sources.SourceError("Account unknown", provider=hint) from None
@@ -157,7 +157,7 @@ def association_matches(record: dict | None, previous: dict, route: tuple | None
 def desktop_confirmation_timeout(error: field.HerdrTimeout, checked: dict) -> field.HerdrTimeout:
     result = field.HerdrTimeout(str(error))
     result.checked = checked
-    result.provider = checked["hint"] if checked["hint"] == "fugu" else None
+    result.provider = "fugu" if checked["hint"] == "fugu" else None
     return result
 
 

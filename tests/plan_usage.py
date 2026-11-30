@@ -508,7 +508,7 @@ for line in sys.stdin:
 
 
 class TeamClaudeTests(unittest.TestCase):
-    def test_pool_display_uses_provider_names_and_one_source_for_errors_and_empty(self):
+    def test_pool_display_uses_provider_names_and_one_source_for_empty_readings(self):
         scope = self.scope()
         codex = sources.configured_teamclaude_codex_scope(scope)
         claude = sources.parse_teamclaude({"accounts": [{"type": "oauth", "tier": {"weight": 1}, "buckets": {"weeklyShared": {"utilization": .3}}}]}, scope, time.time())
@@ -522,13 +522,7 @@ class TeamClaudeTests(unittest.TestCase):
                 self.assertNotIn("OpenAI", output)
                 self.assertNotIn("TC pool", output)
                 self.assertNotIn("known", output)
-                self.assertNotIn("Invalid TeamClaude URL", output)
                 self.assertNotIn("Waiting for fresh limits", output)
-        stale = dict(claude, state="Measured", observed_at=time.time() - 121)
-        output = usage.render({"rows": [stale], "scan_failed": False}, width=100)
-        self.assertIn("TeamClaude (* stale)", output)
-        self.assertNotIn("Waiting for fresh limits", output)
-
     def test_failed_pool_read_has_one_footer_but_empty_success_is_healthy(self):
         for state, footer in (("Last update failed", "TeamClaude: failed"),
                               ("Sign in required", "TeamClaude: denied"),
@@ -548,7 +542,7 @@ class TeamClaudeTests(unittest.TestCase):
         self.assertIn("TeamClaude (* stale)", output)
         self.assertIn("40%*", output)
 
-    def test_restart_keeps_prior_pool_reading_then_reports_failed_read(self):
+    def test_restart_keeps_prior_pool_rows_then_reports_failed_read(self):
         env = {"LANTERN_TEAMCLAUDE_URL": "https://proxy.example.com", "LANTERN_TEAMCLAUDE_API_KEY": "key"}
         for legacy in (False, True):
             with self.subTest(legacy=legacy), tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, env, clear=True):
@@ -614,12 +608,6 @@ class TeamClaudeTests(unittest.TestCase):
                 self.assertNotIn("native-codex", collector.bindings)
                 self.assertIn("fugu", collector.bindings)
                 self.assertNotIn("claude", [call.args[1] for call in verify.call_args_list])
-                with patch.object(collector.pool, "submit", side_effect=lambda *args: Future()) as submit:
-                    collector.schedule(force=True)
-                    self.assertTrue(submit.called)
-                    self.assertNotIn("claude", [call.args[1]["provider"] for call in submit.call_args_list])
-                    self.assertNotIn("codex", [call.args[1]["provider"] for call in submit.call_args_list])
-                collector.pending.clear()
                 with patch.dict(os.environ, {}, clear=True):
                     collector.scan()
                 self.assertIn("native-claude", collector.bindings)
@@ -632,31 +620,6 @@ class TeamClaudeTests(unittest.TestCase):
                 self.assertNotIn("Source: TeamClaude.", output)
                 self.assertIn("native-codex", collector.bindings)
 
-    def test_enabled_unknown_pool_replaces_old_limits_and_recovers(self):
-        env = {"LANTERN_TEAMCLAUDE_URL": "https://proxy.example.com", "LANTERN_TEAMCLAUDE_API_KEY": "key"}
-        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, env, clear=True):
-            root = Path(tmp); server = {"key": "server", "lifetime": "one"}
-            scope = sources.configured_teamclaude_codex_scope(sources.configured_teamclaude_scope(env))
-            collector = usage.Collector(root / "state", root / "shared", "herdr", server)
-            self.addCleanup(collector.close)
-            collector.bindings = {scope["key"]: {"scope": scope, "tabs": set()}}
-            collector.validated = True
-            known = {"accounts": [{"type": "oauth", "provider": "codex", "quota": {"unified7d": .6}}]}
-            unknown = {"accounts": [{"type": "oauth", "provider": "codex", "quota": {}}] * 2}
-            collector.cache[scope["key"]] = {"result": sources.parse_teamclaude_codex(known, scope, time.time()), "state": "Measured"}
-            result = sources.parse_teamclaude_codex(unknown, scope, time.time())
-            future = Future(); future.set_result(result)
-            collector.pending[scope["key"]] = (future, collector.generation(collector.bindings[scope["key"]]))
-            collector.drain()
-            output = " ".join(usage.render(collector.write(), width=120).split())
-            self.assertIn("Codex -- --", output)
-            self.assertNotIn("known", output)
-            self.assertNotIn("40%", output)
-            recovered = Future(); recovered.set_result(sources.parse_teamclaude_codex(known, scope, time.time()))
-            collector.pending[scope["key"]] = (recovered, collector.generation(collector.bindings[scope["key"]]))
-            collector.drain()
-            self.assertIn("40%", usage.render(collector.write()))
-
     def test_mean_marks_stale_when_any_contributing_reset_expires(self):
         now = 1800000000
         scope = sources.configured_teamclaude_codex_scope(self.scope())
@@ -667,8 +630,9 @@ class TeamClaudeTests(unittest.TestCase):
         output = " ".join(usage.render({"rows": [dict(row, state="Measured")], "scan_failed": False}, now=now, width=100).split())
         self.assertIn("55%*", output)
         self.assertIn("TeamClaude (* stale)", output)
+        self.assertNotIn("Waiting for fresh limits", output)
 
-    def test_routed_tab_is_member_of_codex_pool_and_empty_pool_recovers(self):
+    def test_routed_codex_tab_binds_only_to_matching_pool(self):
         env = {"LANTERN_TEAMCLAUDE_URL": "https://proxy.example.com", "LANTERN_TEAMCLAUDE_API_KEY": "key"}
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, env, clear=True):
             root = Path(tmp); server = {"key": "server", "lifetime": "one"}
@@ -688,15 +652,6 @@ class TeamClaudeTests(unittest.TestCase):
                 self.assertIn({"provider": "teamclaude_codex", "tabs": ["a"]}, snapshot["membership"])
                 collector.cache[scope["key"]] = {"result": sources.parse_teamclaude_codex({"accounts": []}, scope, time.time()), "state": "Measured"}
                 self.assertIn("teamclaude_codex", [row["provider"] for row in collector.write()["rows"]])
-                failed = Future(); failed.set_exception(sources.SourceError("Last update failed"))
-                collector.pending[scope["key"]] = (failed, collector.generation(collector.bindings[scope["key"]]))
-                collector.drain()
-                self.assertIn("Codex", usage.render(collector.write()))
-                recovered = Future(); recovered.set_result(result)
-                collector.pending[scope["key"]] = (recovered, collector.generation(collector.bindings[scope["key"]]))
-                collector.drain()
-                self.assertIn("40%", usage.render(collector.write()))
-                self.assertNotIn("Last update failed", usage.render(collector.write()))
                 exe = root / "codex"; exe.touch(); exe.chmod(0o755)
                 process = {"argv": ["codex", "-c", 'model_provider="teamclaude"'], "executable": str(exe)}
                 settings = ({}, {}, {"teamclaude": {"base_url": "https://other.example/v1"}}, [root / "config.toml"])

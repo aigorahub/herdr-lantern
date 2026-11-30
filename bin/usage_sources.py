@@ -151,7 +151,7 @@ def scope_for(provider: str, process: dict, env: dict[str, str], pool: dict | No
         return _scope_for(provider, process, env, pool)
     except SourceError as exc:
         if hint == "fugu":
-            exc.provider = hint
+            exc.provider = "fugu"
         raise
     except (ValueError, TypeError, KeyError, AttributeError) as exc:
         raise SourceError("Account unknown", provider=hint) from None

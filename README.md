@@ -399,8 +399,10 @@ row only.
 A Codex seat joins the Codex row when the `base_url` of its effective model
 provider, from `-c model_provider=<name>` or `config.toml`, has the pool's
 origin (scheme, host and port). Other `-c` overrides outside Lantern's accepted
-settings prevent binding. Binding requires Python 3.11 or later. The row still
-reports the pool, not the account serving that seat. Claude seats are not
+settings prevent binding. Binding requires Python 3.11 or later. Codex managed
+requirements can override this local routing, and Lantern can only check the
+seat's local settings. The row still reports the pool, not the account serving
+that seat. Claude seats are not
 bound: managed Claude settings can override `ANTHROPIC_BASE_URL`, so Lantern
 cannot verify that a seat uses the pool. Seats started through TeamClaude's
 default proxy mode (`HTTPS_PROXY`) are not bound either. An invalid URL or
