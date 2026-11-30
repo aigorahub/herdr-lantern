@@ -20,8 +20,9 @@ import usage_runtime as runtime
 import usage_sources as sources
 from terminal_readout import Readout
 
-NAMES = {"codex": "OpenAI", "claude": "Claude", "grok": "Grok", "agy": "Google", "gemini": "Google", "fugu": "Fugu", "teamclaude": "TC pool",
-         "teamclaude_codex": "TC Codx"}
+NAMES = {"codex": "OpenAI", "claude": "Claude", "grok": "Grok", "agy": "Google", "gemini": "Google", "fugu": "Fugu", "teamclaude": "Claude",
+         "teamclaude_codex": "Codex"}
+TEAMCLAUDE = ("teamclaude", "teamclaude_codex")
 CONFIG = {"version": 1, "hooks": {"enabled": False, "events": []}, "providers": [
     {"id": provider, "enabled": True, "cookieSource": "off", "source": source}
     for provider, source in (("claude", "cli"), ("grok", "oauth"))]}
@@ -42,17 +43,17 @@ def routed(hint: str):
     try:
         yield
     except sources.SourceError as exc:
-        if hint in ("fugu", "teamclaude"):
+        if hint == "fugu":
             exc.provider = hint
         raise
     except field.HerdrTimeout as exc:
-        exc.provider = hint if hint in ("fugu", "teamclaude") else None
+        exc.provider = hint if hint == "fugu" else None
         raise
     except (OSError, RuntimeError, ValueError, TypeError, KeyError):
         raise sources.SourceError("Account unknown", provider=hint) from None
 
 
-def inspect_process(provider: str, before: dict) -> dict:
+def inspect_process(provider: str, before: dict, pool: dict | None = None) -> dict:
     """Pick the pane's one agent process and read its account scope."""
     matching = [p for p in before.get("foreground_processes", []) if isinstance(p, dict)
                 and isinstance(p.get("pid"), int) and isinstance(p.get("argv"), list) and p["argv"]
@@ -71,7 +72,7 @@ def inspect_process(provider: str, before: dict) -> dict:
             raise sources.SourceError("Account unknown")
         env = runtime.process_environment(pid)
         process = dict(process, executable=runtime.process_executable(pid))
-        scope = sources.scope_for(provider, process, env)
+        scope = sources.scope_for(provider, process, env, pool) if pool else sources.scope_for(provider, process, env)
         del env
     return {"process": process, "start": start, "scope": scope, "hint": hint}
 
@@ -100,12 +101,12 @@ def confirm_process(checked: dict, read_after) -> dict:
     return dict(scope, process_identity=inspection_identity(checked))
 
 
-def verified_scope(binary: str, provider: str, agent: dict) -> dict:
+def verified_scope(binary: str, provider: str, agent: dict, pool: dict | None = None) -> dict:
     pane = agent["pane_id"]
 
     def read() -> dict:
         return field.control(binary, ["pane", "process-info", "--pane", pane], 2).get("process_info", {})
-    return confirm_process(inspect_process(provider, read()), read)
+    return confirm_process(inspect_process(provider, read(), pool) if pool else inspect_process(provider, read()), read)
 
 
 CHECK_ERRORS = (sources.SourceError, OSError, RuntimeError, ValueError, TypeError, KeyError)
@@ -156,7 +157,7 @@ def association_matches(record: dict | None, previous: dict, route: tuple | None
 def desktop_confirmation_timeout(error: field.HerdrTimeout, checked: dict) -> field.HerdrTimeout:
     result = field.HerdrTimeout(str(error))
     result.checked = checked
-    result.provider = checked["hint"] if checked["hint"] in ("fugu", "teamclaude") else None
+    result.provider = checked["hint"] if checked["hint"] == "fugu" else None
     return result
 
 
@@ -225,13 +226,23 @@ class Collector:
             return {v for v in values if isinstance(v, str)} if isinstance(values, list) else set()
         excluded = providers("excluded_providers")
         pinned = providers("pinned_providers") - excluded
+        pool, pool_error = None, None
+        if "teamclaude" not in excluded:
+            try:
+                pool = sources.configured_teamclaude_scope(os.environ)
+            except sources.SourceError as exc:
+                pool_error = exc
+        teamclaude_opted = pool is not None
+        pool_scopes = ([scope for scope, provider in ((pool, "claude"), (sources.configured_teamclaude_codex_scope(pool), "codex"))
+                        if provider not in excluded] if pool else [])
+        pool_keys = {scope["key"] for scope in pool_scopes}
         for provider, rows in eligible(tabs, agents).items():
             if provider in excluded:
                 continue
             # This branch must precede every process and dependency inspection.
             if provider not in sources.SUPPORTED:
                 state = "Account unknown" if provider == "agy" else "Limits unavailable"
-            elif os.name == "nt" and provider in ("claude", "grok"):
+            elif os.name == "nt" and provider in ("claude", "grok") and not (teamclaude_opted and provider == "claude"):
                 state = sources.CODEXBAR_WINDOWS
             else:
                 checks.extend((provider, agent) for agent in rows)
@@ -243,10 +254,10 @@ class Collector:
                 else:
                     notices.setdefault(notice, set()).add(agent["tab_id"])
         if world is None:
-            results = [attempt(lambda p=provider, a=agent: verified_scope(self.binary, p, a)) for provider, agent in checks]
+            results = [attempt(lambda p=provider, a=agent: (verified_scope(self.binary, p, a, pool) if pool else verified_scope(self.binary, p, a))) for provider, agent in checks]
         else:
             # Every first check runs on one read; one fresh read then confirms them all.
-            results = [attempt(lambda p=provider, a=agent: inspect_process(p, desktop.process_info(world, a["pane_id"], 2)))
+            results = [attempt(lambda p=provider, a=agent: (inspect_process(p, desktop.process_info(world, a["pane_id"], 2), pool) if pool else inspect_process(p, desktop.process_info(world, a["pane_id"], 2))))
                        for provider, agent in checks]
             second = attempt(desktop.read_world)
             if not isinstance(second, Exception) and second.server != world.server:
@@ -262,7 +273,7 @@ class Collector:
                 open_tabs = {tab.get("tab_id") for tab in tabs if tab.get("tab_id")}
                 notices = {}
                 for notice, old_tabs in self.notices.items():
-                    if notice[0] in excluded:
+                    if notice[0] in excluded or (teamclaude_opted and notice[0] in ("claude", "codex")):
                         continue
                     remaining = old_tabs & open_tabs
                     if remaining or not old_tabs:
@@ -304,7 +315,7 @@ class Collector:
                 record = dict(record, timeouts=1)
             elif isinstance(result, Exception):
                 notice_provider = result.provider if isinstance(result, (sources.SourceError, field.HerdrTimeout)) else None
-                if (notice_provider or provider) not in excluded:
+                if (notice_provider or provider) not in excluded and not (teamclaude_opted and (notice_provider or provider) in ("claude", "codex")):
                     state = result.state if isinstance(result, sources.SourceError) else "Account unknown"
                     notices.setdefault((notice_provider or provider, state), set()).add(tab)
                 continue
@@ -314,18 +325,24 @@ class Collector:
                 seat_files, seat_stamp = scope.pop("seat_files", None), scope.pop("seat_stamp", None)
                 record = {"key": scope["key"], "identity": identity, "route": route, "timeouts": 0,
                           "seat_files": seat_files, "seat_stamp": seat_stamp}
-            if scope["provider"] in excluded:
+            if (scope["provider"] == "teamclaude" and scope["key"] not in pool_keys) or scope["provider"] in excluded or (teamclaude_opted and scope["provider"] in ("claude", "codex")):
                 continue
             associations[association] = record
             entry = bindings.setdefault(scope["key"], {"scope": scope, "tabs": set()})
             entry["tabs"].add(tab)
         self.associations = associations
+        configured_keys = set()
+        if teamclaude_opted:
+            for scope in pool_scopes:
+                bindings.setdefault(scope["key"], {"scope": scope, "tabs": set()})
+                configured_keys.add(scope["key"])
 
         if confirmation_failed:
             for key, entry in previous.items():
                 if key in bindings:
                     continue
-                if entry["scope"]["provider"] in excluded:
+                if ((entry["scope"]["provider"] == "teamclaude" and key not in configured_keys)
+                        or entry["scope"]["provider"] in excluded or (teamclaude_opted and entry["scope"]["provider"] in ("claude", "codex"))):
                     self.cache.pop(key, None)
                     continue
                 if not entry["tabs"] or (key in self.configured_keys and stamp_matches(entry["scope"])):
@@ -338,7 +355,6 @@ class Collector:
             self.scan_error = True
             return
 
-        configured_keys = set()
         if "fugu" not in excluded:
             try:
                 configured = sources.configured_fugu_scope(os.environ)
@@ -347,16 +363,9 @@ class Collector:
                     configured_keys.add(configured["key"])
             except sources.SourceError as exc:
                 notices.setdefault(("fugu", exc.state), set())
-        if "teamclaude" not in excluded:
-            try:
-                configured = sources.configured_teamclaude_scope(os.environ)
-                if configured:
-                    for scope in (configured, sources.configured_teamclaude_codex_scope(configured)):
-                        bindings.setdefault(scope["key"], {"scope": scope, "tabs": set()})
-                        configured_keys.add(scope["key"])
-            except sources.SourceError as exc:
-                notices.setdefault(("teamclaude", exc.state), set())
-        for provider in sorted(pinned & {"claude", "grok", "agy"}):
+        if pool_error:
+            notices.setdefault(("claude", pool_error.state), set())
+        for provider in sorted(pinned & ({"grok", "agy"} if teamclaude_opted else {"claude", "grok", "agy"})):
             if os.name == "nt" and provider in ("claude", "grok"):
                 notices.setdefault((provider, sources.CODEXBAR_WINDOWS), set())
                 continue
@@ -436,13 +445,14 @@ class Collector:
         busy = {self.cache.get(key, {}).get("result", {}).get("account") or key for key in self.pending}
         provider_busy = {}
         for key in self.pending:
-            provider = self.bindings.get(key, {}).get("scope", {}).get("provider")
+            scope = self.bindings.get(key, {}).get("scope", {})
+            provider = scope.get("row", scope.get("provider"))
             provider_busy.setdefault(provider, set()).add(self.cache.get(key, {}).get("result", {}).get("account"))
         for key, entry in self.bindings.items():
             cached = self.cache.get(key, {})
             identity = cached.get("result", {}).get("account")
             account = identity or key
-            provider = entry["scope"]["provider"]
+            provider = entry["scope"].get("row", entry["scope"]["provider"])
             if key in self.pending or account in busy or len(self.pending) >= 2:
                 continue
             # An unresolved scope can belong to a known account. Resolve it
@@ -470,9 +480,6 @@ class Collector:
             cached = self.cache.get(key, {})
             result = cached.get("result")
             provider = entry["scope"].get("row", entry["scope"]["provider"])
-            if (result and cached.get("state", "Measured") == "Measured" and not result.get("windows")
-                    and result.get("counts", {}).get("enabled") == 0):
-                continue
             if not result:
                 state = cached.get("state", "Reading usage")
                 group = grouped.setdefault((provider, state), {"provider": provider, "state": state, "tabs": set()})
@@ -641,45 +648,22 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
             return text + (" They don't expire." if count != 1 else " It doesn't expire.")
         return text
 
-    def window_outdated(row: dict, value: dict) -> bool:
-        reset = value.get("reset_at")
-        return (now - row["observed_at"] >= 120 or snapshot.get("scan_failed")
-                or row.get("state") != "Measured" or bool(reset and reset <= now))
-
-    pool = next((row for row in services.get("TC pool", []) if row.get("windows")), None)
-    if pool:
-        counts = pool.get("counts", {})
-        known = ", ".join(f"{key} {counts[key]}" for key in ("session", "week") if key in counts)
-        infos.append("TC pool: tier-weighted Claude pool, known accounts only"
-                     + (f" ({known})" if known else "") + ". Weekly reset varies by account.")
-    codex_range_stale = False
-    codex = next((row for row in services.get("TC Codx", []) if row.get("counts", {}).get("enabled")), None)
-    if codex:
-        counts, parts = codex.get("counts", {}), []
-        for key in ("session", "week"):
-            windows = [value for value in codex["windows"] if period(value) == key]
-            values = [value["remaining"] for value in windows]
-            known = f"{counts.get(key, len(values))} of {counts.get('enabled', '?')} known"
-            if values:
-                low, high = min(values), max(values)
-                range_stale = any(window_outdated(codex, value) for value in windows)
-                codex_range_stale = codex_range_stale or range_stale
-                parts.append(f"{key} {low:g}" + (f"-{high:g}" if high != low else "") + f"%{'*' if range_stale else ''} ({known})")
-            else:
-                parts.append(f"{key} -- ({known})")
-        infos.append(("TC Codx: lowest enabled Codex account. Range across accounts: " if codex.get("windows") else "TC Codx: ") + ", ".join(parts) + ".")
-
-    order = {name: i for i, name in enumerate(("Claude", "OpenAI", "Grok", "Google", "Fugu", "TC pool", "TC Codx"))}
+    teamclaude = any(row["provider"] in TEAMCLAUDE for row in snapshot.get("rows", []))
+    teamclaude_stale = False
+    order = {name: i for i, name in enumerate(("Claude", "Codex", "OpenAI", "Grok", "Google", "Fugu"))}
     waiting = []
     for name in sorted(services, key=lambda key: (order.get(key, 99), key)):
         accounts = sorted(services[name], key=lambda row: not bool(row.get("windows")))
         selected = {}
-        stale = name == "TC Codx" and codex_range_stale
+        stale = False
         notices = set()
+        pooled = any(row["provider"] in TEAMCLAUDE for row in accounts)
         for row in accounts:
             if not row.get("windows"):
                 notices.add(field.clean(row.get("state", "Limits unavailable") if row.get("state") != "Measured" else "Limits unavailable"))
                 continue
+            age = max(0, now - row["observed_at"])
+            row_stale = age >= 120 or snapshot.get("scan_failed") or row.get("state") != "Measured"
             for label in ("session", "week"):
                 candidates = [value for value in row["windows"] if period(value) == label]
                 if row["provider"] == "claude":
@@ -687,12 +671,12 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
                                   if value.get("scope") == "service" or value.get("id") in ("primary", "secondary")]
                 for value in candidates:
                     reset = value.get("reset_at")
-                    is_outdated = window_outdated(row, value)
+                    outdated = row_stale or bool(reset and reset <= now)
                     previous = selected.get(label)
                     if previous is None or value["remaining"] < previous[0]["remaining"]:
-                        selected[label] = (value, is_outdated, {reset})
+                        selected[label] = (value, outdated, {reset})
                     elif value["remaining"] == previous[0]["remaining"]:
-                        selected[label] = (previous[0], previous[1] or is_outdated, previous[2] | {reset})
+                        selected[label] = (previous[0], previous[1] or outdated, previous[2] | {reset})
         values, codes = [name], ["1"]
         for label in ("session", "week"):
             value, outdated, _ = selected.get(label, (None, False, set()))
@@ -701,11 +685,13 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
             values.append(left)
             codes.append(code)
         if show_resets:
-            values.append(reset_time(selected.get("week", (None, False, set()))[2]))
+            values.append("--" if pooled else reset_time(selected.get("week", (None, False, set()))[2]))
             codes.append("" if values[-1] not in ("--", "Varies") else "2")
         if name == "Claude":
             model_windows = {}
             for row in accounts:
+                if row["provider"] != "claude":
+                    continue
                 for value in row.get("windows", []):
                     if value.get("scope") == "service" or (value.get("scope") != "model" and value.get("id") in ("primary", "secondary")):
                         continue
@@ -733,6 +719,10 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
         add(values, codes)
         if any_resets and not reset_columns and saved and saved["count"] and not saved["stale"]:
             infos.append(reset_note(name, saved))
+        if pooled:
+            # TeamClaude rows share one footer line instead of per-service notes.
+            teamclaude_stale = teamclaude_stale or stale
+            continue
         if stale:
             waiting.append(name)
         if not selected:
@@ -742,6 +732,8 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
             errors = notices - {"Account unknown", "Limits unavailable", "Reading usage", *sources.DEPENDENCY_STATES}
             if errors:
                 notes.append(f"{name}: {', '.join(sorted(errors))}.")
+    if teamclaude:
+        infos.insert(0, "TeamClaude (* stale)" if teamclaude_stale else "Source: TeamClaude.")
     if waiting:
         notes.insert(0, "* Waiting for fresh limits: " + ", ".join(waiting) + ".")
     if notes or infos:

@@ -6,16 +6,16 @@ All notable changes to Lantern, by Elves are documented here.
 
 ### Added
 
-- Plan Usage adds a **TC Codx** row under **TC pool** for a configured
-  TeamClaude server. It shows the lowest session and week left among the
-  pool's enabled Codex accounts. Its note gives the range and known count per
-  window, and the TC pool note gives its known counts.
+- With TeamClaude configured, Plan Usage reads its Claude and Codex rows from
+  the TeamClaude pool in place of the native Claude and OpenAI rows.
+  Claude uses TeamClaude's tier weights and Codex averages its enabled
+  accounts. One line under the table names the source.
 
 ### Fixed
 
-- A Codex seat started with `-c model_provider="teamclaude"` against the
-  configured TeamClaude server joins the TC Codx row. It previously showed
-  OpenAI: Account unknown.
+- A Claude or Codex seat whose own configuration points at the configured
+  TeamClaude origin counts toward its pool row. A proxied Codex seat no longer
+  shows OpenAI: Account unknown.
 
 ## [0.20.0] - 2026-11-28
 

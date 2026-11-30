@@ -28,7 +28,7 @@ launcher. Windows also needs Git for Windows. See [Windows](#windows).
 | Herdr 0.7.5+ | everything | The install stops. |
 | Python 3.9+ (3.11+ for two usage rows) | everything | Lantern's tools say Python 3 was not found. Below 3.11, the OpenAI and Fugu usage rows say they need Python 3.11, which reads Codex's settings files. |
 | The CLI you chat with | the chat tab | Lantern says the agent program is not on `PATH`. |
-| CodexBar CLI 0.74.0 | Claude and Grok usage rows | Plan Usage installs it once by itself. If that fails, the row says to ask Lantern to install it. |
+| CodexBar CLI 0.74.0 | Native Claude and Grok usage rows | Plan Usage installs it once by itself. If that fails, the row says to ask Lantern to install it. |
 | The Fugu profile's API key | the Fugu usage row | The row says the Sakana API key is missing. |
 
 ## Community explainer
@@ -308,8 +308,10 @@ agent with `pinned_providers`. For example, use
 Excluded services are not probed. Pinned rows use the local saved logins and
 the same quota readers as open agents. They do not start agents.
 The table shows one row per service: Claude, OpenAI, Grok, Google, Fugu,
-and other open services. Its columns are Service, Session left, Week left,
-and Week resets. Allowances use percentages. Weekly resets use local time,
+and other open services. A configured TeamClaude pool supplies the Claude and
+Codex rows instead (see [TeamClaude proxy quota](#teamclaude-proxy-quota)).
+Its columns are Service, Session left, Week left, and Week resets.
+Allowances use percentages. Weekly resets use local time,
 such as Sun 05:00 EDT, for the limit that sets the displayed weekly percentage.
 Claude shows its all-models limits in the table and lists separate
 model-specific weekly quotas below. Other tied limits with different reset times show Varies. Missing or expired reset
@@ -372,49 +374,46 @@ upstream Anthropic token.
 Keep it out of command arguments and tracked configuration. Restart an existing
 watcher after changing its environment.
 
-Two rows read the server every 60 seconds, even without an open agent tab.
-Each is a pool readout, never one login's usage or a cost history. A missing
-window stays unknown, never 100% free.
+While opted in, the **Claude** and **Codex** rows come from the pool and
+replace the native Claude and OpenAI rows. Native Claude and Codex readers do
+not run, CodexBar is not needed for Claude, and a pinned `claude` uses the pool.
+Lantern reads `GET /teamclaude/quota` for Claude and `GET /teamclaude/status`
+for Codex every 60 seconds, even without an open agent tab. Both rows show
+session and week left only, and the week reset shows `--`. One line under the
+table reads `Source: TeamClaude.`, or `TeamClaude (* stale)` when a shown
+value is stale.
 
-**TC pool** reads `GET /teamclaude/quota`. It shows TeamClaude's tier-weighted
-Claude subscription aggregate for the shared session and weekly windows,
-**known accounts only**, and its note gives the known count per window.
-TeamClaude computes this aggregate itself. It leaves out Codex accounts,
-unknown-tier accounts, third-party backends, and plans without a session
-window from the session figure. It may include disabled accounts. The earliest
-account reset is not a full pool reset, so the weekly reset stays blank.
-A proxied Claude agent keeps its own Claude row and may show Account unknown.
+- **Claude** uses TeamClaude's tier weights over enabled subscription accounts
+  with a known tier and a reading for that window.
+- **Codex** is the equal-weight average of enabled Codex subscription accounts
+  that have a reading for that window.
 
-**TC Codx** reads `GET /teamclaude/status` with the same key and guards. It
-keeps enabled Codex subscription accounts and discards their names. The row
-shows the lowest session and week left among them, with the weekly reset of the
-account that sets that number (`Varies` when tied lowest readings have different
-known future resets). The pool rotates, so its
-note gives the range and known count per window, for example
-`session 0-95% (2 of 3 known)`. A pool with no enabled Codex subscription
-accounts adds no row after a successful read. A failed read can show an error.
-If enabled accounts have no readings, the row says Limits unavailable and the
-note shows zero known for each window.
-An asterisk marks a stale value or range; the waiting notice identifies the
-service awaiting fresh limits.
+Disabled accounts, API keys and third-party backends are left out. A window
+with no reading shows `--`, and both rows stay in the table without data.
+Excluding `teamclaude` turns this off. Excluding `claude` or `codex` hides that
+row only.
 
-A Codex seat started with `-c model_provider="teamclaude"` joins the TC Codx
-row when `model_providers.teamclaude.base_url` in that seat's own Codex config
-has the same origin as `LANTERN_TEAMCLAUDE_URL`. Verified seat attribution
-requires Python 3.11 or later. The match covers the origin
-only, so the row reports the pool, never the account serving that seat. A base
-URL override on the command line prevents a verified binding. A different
-origin or missing pool setting shows `Codex seat not matched to pool`. A
-`model_provider` set only in `config.toml` stays unbound.
+A seat can join a row when its own configuration names the pool's origin
+(scheme, host and port). For Claude, that is `ANTHROPIC_BASE_URL` in the
+process environment, and a Claude settings file that sets a provider override
+still prevents binding. For Codex, it is the `base_url` of the effective model
+provider, from `-c model_provider=<name>` or `config.toml`, and other `-c`
+overrides outside Lantern's accepted settings still prevent binding. Binding
+Codex seats requires Python 3.11 or later. The row still reports the pool, not
+the account serving that seat. Seats started through TeamClaude's default
+proxy mode (`HTTPS_PROXY`) have no verifiable route to the pool, so they join
+no row. An invalid URL or missing key leaves the native rows in place with a
+note.
 
 The URL must be an HTTPS origin (ASCII/punycode hostname), with no path, query,
 user info or fragment;
 plain HTTP is accepted only on loopback for local proxies. Reads verify TLS,
 ignore inherited forward-proxy settings, refuse redirects, limit response size,
 and stop after ten seconds. No upstream probe or model request is triggered.
-For a private CA, such as a self-signed Umbrel certificate, set
-`SSL_CERT_FILE` or `SSL_CERT_DIR` in the watcher's environment. Each overrides
-the corresponding default CA location, so keep public roots available too.
+Reads trust Python's default CA bundle. For a private CA, such as a
+self-signed Umbrel certificate, set `SSL_CERT_FILE` (a bundle) or
+`SSL_CERT_DIR` in the watcher's environment. Each replaces its default
+location, so include public roots too.
 Only normalized quota and a hashed binding enter the private snapshot, never
 keys, URLs, account names or the raw response. A changed URL/key drops the old
 binding; failed reads retain the previous value marked stale, as for other plans.

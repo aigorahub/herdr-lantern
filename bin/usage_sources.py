@@ -131,20 +131,11 @@ def agy_keychain_stamp(home: str) -> str:
         raise SourceError("Sign in required") from None
 
 
-def teamclaude_marker(value: str) -> bool:
-    return re.fullmatch(r'''model_provider\s*=\s*(?:teamclaude|"teamclaude"|'teamclaude')\s*''', value) is not None
-
-
 def route_hint(provider: str, argv: object) -> str:
     if provider != "codex" or not isinstance(argv, list):
         return provider
     profile = ""
-    options = True
     for index, value in enumerate(argv):
-        if value == "--":
-            options = False
-        if options and value in ("-c", "--config") and index + 1 < len(argv) and teamclaude_marker(str(argv[index + 1])):
-            return "teamclaude"
         if value in ("-p", "--profile") and index + 1 < len(argv):
             profile = str(argv[index + 1])
         elif str(value).startswith("--profile="):
@@ -154,12 +145,12 @@ def route_hint(provider: str, argv: object) -> str:
     return provider
 
 
-def scope_for(provider: str, process: dict, env: dict[str, str]) -> dict:
+def scope_for(provider: str, process: dict, env: dict[str, str], pool: dict | None = None) -> dict:
     hint = route_hint(provider, process.get("argv"))
     try:
-        return _scope_for(provider, process, env)
+        return _scope_for(provider, process, env, pool)
     except SourceError as exc:
-        if hint in ("fugu", "teamclaude"):
+        if hint == "fugu":
             exc.provider = hint
         raise
     except (ValueError, TypeError, KeyError, AttributeError) as exc:
@@ -309,61 +300,69 @@ def configured_teamclaude_scope(env: dict[str, str]) -> dict | None:
     scope = {"provider": "teamclaude", "env": {}, "files": [],
              "url": url.rstrip("/") + "/teamclaude/quota", "api_key": credential}
     scope["stamp"] = current_stamp(scope)
-    scope["key"] = runtime.digest(["teamclaude", scope["url"], credential])
+    scope["key"] = runtime.digest(["teamclaude-pool-v2", scope["url"], credential])
     return scope
 
 
 def configured_teamclaude_codex_scope(configured: dict) -> dict:
     scope = dict(configured, kind="codex", row="teamclaude_codex", url=configured["url"].removesuffix("/quota") + "/status")
-    scope["key"] = runtime.digest(["teamclaude_codex", scope["url"], scope["api_key"]])
+    scope["key"] = runtime.digest(["teamclaude-codex-pool-v2", scope["url"], scope["api_key"]])
     return scope
+
+
+def teamclaude_windows(contributions: dict) -> list:
+    windows = []
+    for period, label, minutes in (("session", "Session", 300), ("week", "Weekly", 10080)):
+        values = contributions[period]
+        if not values:
+            continue
+        resets = [epoch(number(reset) / 1000) for _, _, reset in values if number(reset) is not None]
+        resets = [reset for reset in resets if reset is not None]
+        total = sum(weight for _, weight, _ in values)
+        windows.append({"id": period, "label": label, "minutes": minutes,
+                        "remaining": round(100 * (1 - sum(used * weight for used, weight, _ in values) / total), 1),
+                        "reset_at": min(resets) if resets else None, "reset_text": ""})
+    return windows
 
 
 def parse_teamclaude_codex(payload: object, scope: dict, observed: float) -> dict:
     if not isinstance(payload, dict) or not isinstance(payload.get("accounts"), list):
         raise SourceError("Limits unavailable")
-    windows, counts = [], {"session": 0, "week": 0, "enabled": 0}
+    contributions = {"session": [], "week": []}
     for account in payload["accounts"]:
         if not isinstance(account, dict) or account.get("type") != "oauth" or account.get("provider") != "codex" or account.get("disabled") is True:
             continue
-        counts["enabled"] += 1
         quota = account.get("quota") if isinstance(account.get("quota"), dict) else {}
-        for key, period, label, minutes in (("unified5h", "session", "Session", 300), ("unified7d", "week", "Weekly", 10080)):
+        for key, period in (("unified5h", "session"), ("unified7d", "week")):
             raw = quota.get(key)
             used = number(raw) if isinstance(raw, (int, float)) else None
-            if used is None or used < 0:
-                continue
-            raw_reset = quota.get(key + "Reset")
-            reset = number(raw_reset) if isinstance(raw_reset, (int, float)) else None
-            counts[period] += 1
-            windows.append({"id": f'{key}-{counts["enabled"]}', "label": label, "minutes": minutes,
-                            "remaining": round(100 * (1 - min(1, used)), 6),
-                            "reset_at": reset / 1000 if reset is not None and reset > 0 else None, "reset_text": ""})
-    return {"account": scope["key"], "provider": "teamclaude_codex", "windows": windows,
-            "counts": counts, "credits": [], "observed_at": observed, "source": "TeamClaude /teamclaude/status"}
+            if used is not None and used >= 0:
+                contributions[period].append((min(1, used), 1, quota.get(key + "Reset")))
+    return {"account": scope["key"], "provider": "teamclaude_codex", "windows": teamclaude_windows(contributions),
+            "credits": [], "observed_at": observed, "source": "TeamClaude /teamclaude/status"}
 
 
 def parse_teamclaude(payload: object, scope: dict, observed: float) -> dict:
-    if not isinstance(payload, dict) or not isinstance(payload.get("aggregate"), dict):
+    if not isinstance(payload, dict) or not isinstance(payload.get("accounts"), list):
         raise SourceError("Limits unavailable")
-    windows, counts = [], {}
-    for key, label, minutes in (("fiveHour", "Session", 300), ("weeklyShared", "Weekly", 10080)):
-        raw = payload["aggregate"].get(key)
-        if not isinstance(raw, dict):
+    contributions = {"session": [], "week": []}
+    for account in payload["accounts"]:
+        if not isinstance(account, dict) or account.get("type") != "oauth" or account.get("disabled") is True:
             continue
-        used = number(raw.get("utilization"))
-        count = number(raw.get("knownAccounts"))
-        if used is None or not 0 <= used <= 1 or count is None or count < 1:
+        tier = account.get("tier") if isinstance(account.get("tier"), dict) else {}
+        weight = number(tier.get("weight"))
+        buckets = account.get("buckets") if isinstance(account.get("buckets"), dict) else {}
+        if weight is None or weight <= 0:
             continue
-        # nextResetAt is only the first account to refill, not a fleet reset.
-        windows.append({"id": key, "label": label, "minutes": minutes,
-                        "remaining": round(100 * (1 - used), 6),
-                        "reset_at": None, "reset_text": ""})
-        counts["session" if key == "fiveHour" else "week"] = int(count)
-    if not windows:
-        raise SourceError("Limits unavailable")
-    return {"account": scope["key"], "provider": "teamclaude", "windows": windows,
-            "counts": counts, "credits": [], "observed_at": observed, "source": "TeamClaude /teamclaude/quota"}
+        for key, period in (("fiveHour", "session"), ("weeklyShared", "week")):
+            bucket = buckets.get(key)
+            if not isinstance(bucket, dict) or str(bucket.get("source", "")).startswith("backend"):
+                continue
+            used = number(bucket.get("utilization"))
+            if used is not None:
+                contributions[period].append((max(0, min(1, used)), weight, bucket.get("resetAt")))
+    return {"account": scope["key"], "provider": "teamclaude", "windows": teamclaude_windows(contributions),
+            "credits": [], "observed_at": observed, "source": "TeamClaude /teamclaude/quota"}
 
 
 def native_claude(executable: str) -> bool:
@@ -390,14 +389,28 @@ def current_native_claude(home: str, deleted: str) -> str:
     return str(current)
 
 
-def _scope_for(provider: str, process: dict, env: dict[str, str]) -> dict:
+def teamclaude_origin(url: str) -> tuple:
+    parsed = urllib.parse.urlsplit(url)
+    if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username is not None or parsed.password is not None:
+        raise ValueError("Invalid origin")
+    port = parsed.port
+    return parsed.scheme, parsed.hostname.lower(), port if port is not None else (443 if parsed.scheme == "https" else 80)
+
+
+def _scope_for(provider: str, process: dict, env: dict[str, str], pool: dict | None = None) -> dict:
     home = env.get("HOME", "")
     argv = process.get("argv")
     if not home or not Path(home).is_absolute() or not isinstance(argv, list) or not argv:
         raise SourceError("Account unknown")
     if provider == "codex" and any(str(value).startswith(("--oss", "--local-provider")) for value in argv):
         raise SourceError("Limits unavailable")
-    if provider != "codex" and any(env.get(key) for key in OVERRIDES[provider]):
+    try:
+        claude_seat = bool(pool and provider == "claude" and env.get("ANTHROPIC_BASE_URL")
+                           and teamclaude_origin(env["ANTHROPIC_BASE_URL"]) == teamclaude_origin(pool["url"]))
+    except (SourceError, ValueError):
+        pool, claude_seat = None, False
+    allowed = {"ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"} if claude_seat else set()
+    if provider != "codex" and any(env.get(key) for key in OVERRIDES[provider] if key not in allowed):
         raise SourceError("Account unknown")
     # Keep only absolute executable search paths. Never use a shell alias.
     path = os.pathsep.join(p for p in env.get("PATH", "").split(os.pathsep) if Path(p).is_absolute() and p)
@@ -426,9 +439,9 @@ def _scope_for(provider: str, process: dict, env: dict[str, str]) -> dict:
     profile = []
     if provider == "codex":
         root = Path(native.get("CODEX_HOME", str(root / ".codex")))
-        teamclaude = route_hint(provider, argv) == "teamclaude"
+        effective_provider = None
         for index, value in enumerate(argv):
-            if value == "--" and teamclaude:
+            if value == "--" and pool:
                 break
             if value in ("-p", "--profile"):
                 if index + 1 >= len(argv):
@@ -438,8 +451,10 @@ def _scope_for(provider: str, process: dict, env: dict[str, str]) -> dict:
                 profile = [str(value).split("=", 1)[1]]
             if value in ("-c", "--config"):
                 setting = str(argv[index + 1]) if index + 1 < len(argv) else ""
-                if not (re.match(r'^(model|model_reasoning_effort|approval_policy|sandbox_mode|service_tier)\s*=', setting)
-                        or (teamclaude and teamclaude_marker(setting))):
+                match = re.fullmatch(r"""model_provider\s*=\s*(?:"([\w-]+)"|'([\w-]+)'|([\w-]+))\s*""", setting)
+                if match and pool:
+                    effective_provider = next(group for group in match.groups() if group is not None)
+                elif not re.match(r'^(model|model_reasoning_effort|approval_policy|sandbox_mode|service_tier)\s*=', setting):
                     raise SourceError("Account unknown")
             elif str(value).startswith("--config="):
                 raise SourceError("Account unknown")
@@ -447,25 +462,20 @@ def _scope_for(provider: str, process: dict, env: dict[str, str]) -> dict:
             data, selected, providers, files = codex_settings(root, profile)
         except (ImportError, ValueError):
             raise SourceError("Account unknown") from None
-        if teamclaude:
-            configured = configured_teamclaude_scope(os.environ)
-            scope = configured_teamclaude_codex_scope(configured) if configured else None
-            config = providers.get("teamclaude")
-            base_url = config.get("base_url") if isinstance(config, dict) else None
-            try:
-                def origin(url):
-                    parsed = urllib.parse.urlsplit(url)
-                    if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username is not None or parsed.password is not None:
-                        raise ValueError()
-                    port = parsed.port
-                    return parsed.scheme, parsed.hostname.lower(), port if port is not None else (443 if parsed.scheme == "https" else 80)
-                if not scope or not isinstance(base_url, str) or origin(base_url) != origin(scope["url"]):
-                    raise ValueError()
-            except ValueError:
-                raise SourceError("Codex seat not matched to pool", provider="teamclaude") from None
+        provider_name = effective_provider or selected.get("model_provider", "openai")
+        provider_config = providers.get(provider_name)
+        base_url = provider_config.get("base_url") if isinstance(provider_config, dict) else None
+        try:
+            matches_pool = bool(pool and isinstance(base_url, str) and teamclaude_origin(base_url) == teamclaude_origin(pool["url"]))
+        except ValueError:
+            matches_pool = False
+        if matches_pool:
+            scope = configured_teamclaude_codex_scope(pool)
             scope["seat_files"] = [str(path) for path in files if path != root / "auth.json"]
             scope["seat_stamp"] = current_stamp({**scope, "files": scope["seat_files"]})
             return scope
+        if effective_provider:
+            raise SourceError("Account unknown")
         provider_config = providers.get(selected.get("model_provider", "openai")) or {}
         if not isinstance(provider_config, dict):
             raise SourceError("Account unknown")
@@ -496,6 +506,12 @@ def _scope_for(provider: str, process: dict, env: dict[str, str]) -> dict:
                 if data.get("apiKeyHelper") or any(data.get("env", {}).get(k) for k in OVERRIDES[provider]):
                     raise SourceError("Account unknown")
                 files.append(config)
+        if claude_seat:
+            scope = dict(pool)
+            scope["seat_files"] = [str(root / "settings.json"), str(Path(process.get("cwd") or home) / ".claude" / "settings.json"),
+                                   str(Path(process.get("cwd") or home) / ".claude" / "settings.local.json")]
+            scope["seat_stamp"] = current_stamp({**scope, "files": scope["seat_files"]})
+            return scope
         # An explicit default path changes Claude's macOS keychain namespace.
         # Preserve an absent selector as absent.
     elif provider == "agy":
