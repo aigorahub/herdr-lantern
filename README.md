@@ -380,8 +380,9 @@ not run, CodexBar is not needed for Claude, and a pinned `claude` uses the pool.
 Lantern reads `GET /teamclaude/quota` for Claude and `GET /teamclaude/status`
 for Codex every 60 seconds, even without an open agent tab. Both rows show
 session and week left only, and the week reset shows `--`. One line under the
-table reads `Source: TeamClaude.`, or `TeamClaude (* stale)` when a shown
-value is stale.
+table reads `Source: TeamClaude.`, `TeamClaude (* stale)` when a shown value
+is stale, or `TeamClaude: denied` or `TeamClaude: failed` when a row has no
+readings because the key was refused or the read failed.
 
 - **Claude** uses TeamClaude's tier weights over enabled subscription accounts
   with a known tier and a reading for that window.
@@ -393,17 +394,15 @@ with no reading shows `--`, and both rows stay in the table without data.
 Excluding `teamclaude` turns this off. Excluding `claude` or `codex` hides that
 row only.
 
-A seat can join a row when its own configuration names the pool's origin
-(scheme, host and port). For Claude, that is `ANTHROPIC_BASE_URL` in the
-process environment, and a Claude settings file that sets a provider override
-still prevents binding. For Codex, it is the `base_url` of the effective model
-provider, from `-c model_provider=<name>` or `config.toml`, and other `-c`
-overrides outside Lantern's accepted settings still prevent binding. Binding
-Codex seats requires Python 3.11 or later. The row still reports the pool, not
-the account serving that seat. Seats started through TeamClaude's default
-proxy mode (`HTTPS_PROXY`) have no verifiable route to the pool, so they join
-no row. An invalid URL or missing key leaves the native rows in place with a
-note.
+A Codex seat joins the Codex row when the `base_url` of its effective model
+provider, from `-c model_provider=<name>` or `config.toml`, has the pool's
+origin (scheme, host and port). Other `-c` overrides outside Lantern's accepted
+settings prevent binding. Binding requires Python 3.11 or later. The row still
+reports the pool, not the account serving that seat. Claude seats are not
+bound: managed Claude settings can override `ANTHROPIC_BASE_URL`, so Lantern
+cannot verify that a seat uses the pool. Seats started through TeamClaude's
+default proxy mode (`HTTPS_PROXY`) are not bound either. An invalid URL or
+missing key leaves the native rows in place with a note.
 
 The URL must be an HTTPS origin (ASCII/punycode hostname), with no path, query,
 user info or fragment;

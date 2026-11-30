@@ -237,12 +237,12 @@ class Collector:
                         if provider not in excluded] if pool else [])
         pool_keys = {scope["key"] for scope in pool_scopes}
         for provider, rows in eligible(tabs, agents).items():
-            if provider in excluded:
+            if provider in excluded or (teamclaude_opted and provider == "claude"):
                 continue
             # This branch must precede every process and dependency inspection.
             if provider not in sources.SUPPORTED:
                 state = "Account unknown" if provider == "agy" else "Limits unavailable"
-            elif os.name == "nt" and provider in ("claude", "grok") and not (teamclaude_opted and provider == "claude"):
+            elif os.name == "nt" and provider in ("claude", "grok"):
                 state = sources.CODEXBAR_WINDOWS
             else:
                 checks.extend((provider, agent) for agent in rows)
@@ -650,6 +650,9 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
 
     teamclaude = any(row["provider"] in TEAMCLAUDE for row in snapshot.get("rows", []))
     teamclaude_stale = False
+    # A pooled row with no readings and a failed read names the failure instead.
+    failed = {row.get("state") for row in snapshot.get("rows", [])
+              if row["provider"] in TEAMCLAUDE and not row.get("windows")} - {"Measured", "Reading usage"}
     order = {name: i for i, name in enumerate(("Claude", "Codex", "OpenAI", "Grok", "Google", "Fugu"))}
     waiting = []
     for name in sorted(services, key=lambda key: (order.get(key, 99), key)):
@@ -660,7 +663,7 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
         pooled = any(row["provider"] in TEAMCLAUDE for row in accounts)
         for row in accounts:
             if not row.get("windows"):
-                notices.add(field.clean(row.get("state", "Limits unavailable") if row.get("state") != "Measured" else "Limits unavailable"))
+                notices.add(field.clean(row.get("state", "Limits unavailable")))
                 continue
             age = max(0, now - row["observed_at"])
             row_stale = age >= 120 or snapshot.get("scan_failed") or row.get("state") != "Measured"
@@ -733,7 +736,8 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
             if errors:
                 notes.append(f"{name}: {', '.join(sorted(errors))}.")
     if teamclaude:
-        infos.insert(0, "TeamClaude (* stale)" if teamclaude_stale else "Source: TeamClaude.")
+        infos.insert(0, "TeamClaude: denied" if "Sign in required" in failed else "TeamClaude: failed" if failed
+                     else "TeamClaude (* stale)" if teamclaude_stale else "Source: TeamClaude.")
     if waiting:
         notes.insert(0, "* Waiting for fresh limits: " + ", ".join(waiting) + ".")
     if notes or infos:

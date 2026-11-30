@@ -404,13 +404,7 @@ def _scope_for(provider: str, process: dict, env: dict[str, str], pool: dict | N
         raise SourceError("Account unknown")
     if provider == "codex" and any(str(value).startswith(("--oss", "--local-provider")) for value in argv):
         raise SourceError("Limits unavailable")
-    try:
-        claude_seat = bool(pool and provider == "claude" and env.get("ANTHROPIC_BASE_URL")
-                           and teamclaude_origin(env["ANTHROPIC_BASE_URL"]) == teamclaude_origin(pool["url"]))
-    except (SourceError, ValueError):
-        pool, claude_seat = None, False
-    allowed = {"ANTHROPIC_BASE_URL", "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN"} if claude_seat else set()
-    if provider != "codex" and any(env.get(key) for key in OVERRIDES[provider] if key not in allowed):
+    if provider != "codex" and any(env.get(key) for key in OVERRIDES[provider]):
         raise SourceError("Account unknown")
     # Keep only absolute executable search paths. Never use a shell alias.
     path = os.pathsep.join(p for p in env.get("PATH", "").split(os.pathsep) if Path(p).is_absolute() and p)
@@ -443,6 +437,9 @@ def _scope_for(provider: str, process: dict, env: dict[str, str], pool: dict | N
         for index, value in enumerate(argv):
             if value == "--" and pool:
                 break
+            if pool and isinstance(value, str) and ((value.startswith("-c") and value != "-c")
+                                                     or (value.startswith("-p") and value != "-p")):
+                raise SourceError("Account unknown")
             if value in ("-p", "--profile"):
                 if index + 1 >= len(argv):
                     raise SourceError("Account unknown")
@@ -506,12 +503,6 @@ def _scope_for(provider: str, process: dict, env: dict[str, str], pool: dict | N
                 if data.get("apiKeyHelper") or any(data.get("env", {}).get(k) for k in OVERRIDES[provider]):
                     raise SourceError("Account unknown")
                 files.append(config)
-        if claude_seat:
-            scope = dict(pool)
-            scope["seat_files"] = [str(root / "settings.json"), str(Path(process.get("cwd") or home) / ".claude" / "settings.json"),
-                                   str(Path(process.get("cwd") or home) / ".claude" / "settings.local.json")]
-            scope["seat_stamp"] = current_stamp({**scope, "files": scope["seat_files"]})
-            return scope
         # An explicit default path changes Claude's macOS keychain namespace.
         # Preserve an absent selector as absent.
     elif provider == "agy":

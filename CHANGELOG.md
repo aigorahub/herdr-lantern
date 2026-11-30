@@ -13,9 +13,9 @@ All notable changes to Lantern, by Elves are documented here.
 
 ### Fixed
 
-- A Claude or Codex seat whose own configuration points at the configured
-  TeamClaude origin counts toward its pool row. A proxied Codex seat no longer
-  shows OpenAI: Account unknown.
+- A Codex seat whose own configuration points at the configured TeamClaude
+  origin counts toward the Codex row. It no longer shows OpenAI: Account
+  unknown.
 
 ## [0.20.0] - 2026-11-28
 
