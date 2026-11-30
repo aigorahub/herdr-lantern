@@ -393,10 +393,13 @@ known future resets). The pool rotates, so its
 note gives the range and known count per window, for example
 `session 0-95% (2 of 3 known)`. A pool with no enabled Codex subscription
 accounts adds no row after a successful read. A failed read can show an error.
+An asterisk marks a stale value or range; the waiting notice identifies the
+service awaiting fresh limits.
 
 A Codex seat started with `-c model_provider="teamclaude"` joins the TC Codx
 row when `model_providers.teamclaude.base_url` in that seat's own Codex config
-has the same origin as `LANTERN_TEAMCLAUDE_URL`. The match covers the origin
+has the same origin as `LANTERN_TEAMCLAUDE_URL`. Verified seat attribution
+requires Python 3.11 or later. The match covers the origin
 only, so the row reports the pool, never the account serving that seat. A base
 URL override on the command line prevents a verified binding. A different
 origin or missing pool setting shows `Codex seat not matched to pool`. A

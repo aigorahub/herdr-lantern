@@ -560,9 +560,10 @@ class TeamClaudeTests(unittest.TestCase):
                 self.assertIn("40%", usage.render(collector.write()))
                 self.assertNotIn("Last update failed", usage.render(collector.write()))
                 exe = root / "codex"; exe.touch(); exe.chmod(0o755)
-                (root / "config.toml").write_text('[model_providers.teamclaude]\nbase_url = "https://other.example/v1"\n')
                 process = {"argv": ["codex", "-c", 'model_provider="teamclaude"'], "executable": str(exe)}
-                with patch.object(usage, "verified_scope", side_effect=lambda *_: sources.scope_for("codex", process, {"HOME": tmp, "CODEX_HOME": tmp})):
+                settings = ({}, {}, {"teamclaude": {"base_url": "https://other.example/v1"}}, [root / "config.toml"])
+                with patch.object(sources, "codex_settings", return_value=settings), \
+                        patch.object(usage, "verified_scope", side_effect=lambda *_: sources.scope_for("codex", process, {"HOME": tmp, "CODEX_HOME": tmp})):
                     collector.scan()
                 claude = sources.configured_teamclaude_scope(env)
                 measured_claude = sources.parse_teamclaude({"aggregate": {"weeklyShared": {"utilization": .3, "knownAccounts": 1}}}, claude, time.time())
