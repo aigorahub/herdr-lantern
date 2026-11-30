@@ -653,7 +653,7 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
         infos.append("TC pool: tier-weighted Claude pool, known accounts only"
                      + (f" ({known})" if known else "") + ". Weekly reset varies by account.")
     codex_range_stale = False
-    codex = next((row for row in services.get("TC Codx", []) if row.get("windows")), None)
+    codex = next((row for row in services.get("TC Codx", []) if row.get("counts", {}).get("enabled")), None)
     if codex:
         counts, parts = codex.get("counts", {}), []
         for key in ("session", "week"):
@@ -667,7 +667,7 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
                 parts.append(f"{key} {low:g}" + (f"-{high:g}" if high != low else "") + f"%{'*' if range_stale else ''} ({known})")
             else:
                 parts.append(f"{key} -- ({known})")
-        infos.append("TC Codx: lowest enabled Codex account. Range across accounts: " + ", ".join(parts) + ".")
+        infos.append(("TC Codx: lowest enabled Codex account. Range across accounts: " if codex.get("windows") else "TC Codx: ") + ", ".join(parts) + ".")
 
     order = {name: i for i, name in enumerate(("Claude", "OpenAI", "Grok", "Google", "Fugu", "TC pool", "TC Codx"))}
     waiting = []
@@ -678,7 +678,7 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
         notices = set()
         for row in accounts:
             if not row.get("windows"):
-                notices.add(field.clean(row.get("state", "Limits unavailable")))
+                notices.add(field.clean(row.get("state", "Limits unavailable") if row.get("state") != "Measured" else "Limits unavailable"))
                 continue
             for label in ("session", "week"):
                 candidates = [value for value in row["windows"] if period(value) == label]

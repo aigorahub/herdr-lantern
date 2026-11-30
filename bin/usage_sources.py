@@ -339,8 +339,6 @@ def parse_teamclaude_codex(payload: object, scope: dict, observed: float) -> dic
             windows.append({"id": f'{key}-{counts["enabled"]}', "label": label, "minutes": minutes,
                             "remaining": round(100 * (1 - min(1, used)), 6),
                             "reset_at": reset / 1000 if reset is not None and reset > 0 else None, "reset_text": ""})
-    if counts["enabled"] and not windows:
-        raise SourceError("Limits unavailable")
     return {"account": scope["key"], "provider": "teamclaude_codex", "windows": windows,
             "counts": counts, "credits": [], "observed_at": observed, "source": "TeamClaude /teamclaude/status"}
 

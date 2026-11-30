@@ -393,6 +393,8 @@ known future resets). The pool rotates, so its
 note gives the range and known count per window, for example
 `session 0-95% (2 of 3 known)`. A pool with no enabled Codex subscription
 accounts adds no row after a successful read. A failed read can show an error.
+If enabled accounts have no readings, the row says Limits unavailable and the
+note shows zero known for each window.
 An asterisk marks a stale value or range; the waiting notice identifies the
 service awaiting fresh limits.
 

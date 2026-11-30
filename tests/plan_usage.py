@@ -508,6 +508,32 @@ for line in sys.stdin:
 
 
 class TeamClaudeTests(unittest.TestCase):
+    def test_enabled_unknown_pool_replaces_old_limits_and_recovers(self):
+        env = {"LANTERN_TEAMCLAUDE_URL": "https://proxy.example.com", "LANTERN_TEAMCLAUDE_API_KEY": "key"}
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, env, clear=True):
+            root = Path(tmp); server = {"key": "server", "lifetime": "one"}
+            scope = sources.configured_teamclaude_codex_scope(sources.configured_teamclaude_scope(env))
+            collector = usage.Collector(root / "state", root / "shared", "herdr", server)
+            self.addCleanup(collector.close)
+            collector.bindings = {scope["key"]: {"scope": scope, "tabs": set()}}
+            collector.validated = True
+            known = {"accounts": [{"type": "oauth", "provider": "codex", "quota": {"unified7d": .6}}]}
+            unknown = {"accounts": [{"type": "oauth", "provider": "codex", "quota": {}}] * 2}
+            collector.cache[scope["key"]] = {"result": sources.parse_teamclaude_codex(known, scope, time.time()), "state": "Measured"}
+            result = sources.parse_teamclaude_codex(unknown, scope, time.time())
+            future = Future(); future.set_result(result)
+            collector.pending[scope["key"]] = (future, collector.generation(collector.bindings[scope["key"]]))
+            collector.drain()
+            output = " ".join(usage.render(collector.write(), width=120).split())
+            self.assertIn("session -- (0 of 2 known)", output)
+            self.assertIn("week -- (0 of 2 known)", output)
+            self.assertIn("Limits unavailable", output)
+            self.assertNotIn("40%", output)
+            recovered = Future(); recovered.set_result(sources.parse_teamclaude_codex(known, scope, time.time()))
+            collector.pending[scope["key"]] = (recovered, collector.generation(collector.bindings[scope["key"]]))
+            collector.drain()
+            self.assertIn("40%", usage.render(collector.write()))
+
     def test_expired_higher_codex_reading_does_not_look_current(self):
         now = 1800000000
         scope = sources.configured_teamclaude_codex_scope(self.scope())
@@ -586,9 +612,12 @@ class TeamClaudeTests(unittest.TestCase):
         self.assertEqual(result["windows"][1]["reset_at"], 1800000000)
         self.assertNotIn("private-", json.dumps(result))
         self.assertEqual(sources.parse_teamclaude_codex({"accounts": []}, scope, 0)["windows"], [])
-        for payload in ({}, {"accounts": [{"type": "oauth", "provider": "codex", "quota": {"unified5h": True, "unified7d": -1}}]}, {"accounts": [{"type": "oauth", "provider": "codex", "quota": {"unified7d": "0.5"}}]}):
-            with self.assertRaises(sources.SourceError):
-                sources.parse_teamclaude_codex(payload, scope, 0)
+        with self.assertRaises(sources.SourceError):
+            sources.parse_teamclaude_codex({}, scope, 0)
+        for quota in ({"unified5h": True, "unified7d": -1}, {"unified7d": "0.5"}):
+            result = sources.parse_teamclaude_codex({"accounts": [{"type": "oauth", "provider": "codex", "quota": quota}]}, scope, 0)
+            self.assertEqual(result["windows"], [])
+            self.assertEqual(result["counts"], {"session": 0, "week": 0, "enabled": 1})
         spent = sources.parse_teamclaude_codex({"accounts": [{"type": "oauth", "provider": "codex", "quota": {"unified7d": 1.1}}]}, scope, 0)
         self.assertEqual(spent["windows"][0]["remaining"], 0)
 
