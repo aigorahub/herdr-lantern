@@ -382,7 +382,9 @@ for Codex every 60 seconds, even without an open agent tab. Both rows show
 session and week left only, and the week reset shows `--`. One line under the
 table reads `Source: TeamClaude.`, `TeamClaude (* stale)` when a shown value
 is stale, or `TeamClaude: denied` or `TeamClaude: failed` when a row has no
-readings because the key was refused or the read failed.
+readings because the key was refused or the read failed. When one row failed
+and the other shows a stale value, it reads `TC denied, * stale` or
+`TC failed, * stale`.
 
 - **Claude** uses TeamClaude's tier weights over enabled subscription accounts
   with a known tier and a reading for that window.

@@ -177,11 +177,12 @@ class Collector:
             for member in self.prior_membership:
                 by_provider.setdefault(member["provider"], set()).update(member["tabs"])
             self.prior_rows = [{"provider": provider, "tabs": len(tabs),
-                                "state": "Account unknown" if provider in sources.SUPPORTED or provider == "agy" else "Limits unavailable"}
+                                "state": "Reading usage" if provider in TEAMCLAUDE else "Account unknown" if provider in sources.SUPPORTED or provider == "agy" else "Limits unavailable"}
                                for provider, tabs in by_provider.items()]
         elif same_lifetime:
             # Migrate an earlier snapshot without measured values.
-            self.prior_rows = [{"provider": row["provider"], "tabs": row["tabs"], "state": "Account unknown"}
+            self.prior_rows = [{"provider": row["provider"], "tabs": row["tabs"],
+                                "state": "Reading usage" if row["provider"] in TEAMCLAUDE else "Account unknown"}
                                for row in cached.get("rows", [])]
         # Cached quota stays hidden until the current binding is verified.
         self.bindings = {}
@@ -736,8 +737,12 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
             if errors:
                 notes.append(f"{name}: {', '.join(sorted(errors))}.")
     if teamclaude:
-        infos.insert(0, "TeamClaude: denied" if "Sign in required" in failed else "TeamClaude: failed" if failed
-                     else "TeamClaude (* stale)" if teamclaude_stale else "Source: TeamClaude.")
+        if failed:
+            word = "denied" if "Sign in required" in failed else "failed"
+            footer = f"TC {word}, * stale" if teamclaude_stale else f"TeamClaude: {word}"
+        else:
+            footer = "TeamClaude (* stale)" if teamclaude_stale else "Source: TeamClaude."
+        infos.insert(0, footer)
     if waiting:
         notes.insert(0, "* Waiting for fresh limits: " + ", ".join(waiting) + ".")
     if notes or infos:
