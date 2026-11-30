@@ -139,10 +139,11 @@ def route_hint(provider: str, argv: object) -> str:
     if provider != "codex" or not isinstance(argv, list):
         return provider
     profile = ""
+    options = True
     for index, value in enumerate(argv):
         if value == "--":
-            break
-        if value in ("-c", "--config") and index + 1 < len(argv) and teamclaude_marker(str(argv[index + 1])):
+            options = False
+        if options and value in ("-c", "--config") and index + 1 < len(argv) and teamclaude_marker(str(argv[index + 1])):
             return "teamclaude"
         if value in ("-p", "--profile") and index + 1 < len(argv):
             profile = str(argv[index + 1])
@@ -312,12 +313,7 @@ def configured_teamclaude_scope(env: dict[str, str]) -> dict | None:
     return scope
 
 
-def configured_teamclaude_codex_scope(env: dict[str, str]) -> dict | None:
-    scope = configured_teamclaude_scope(env)
-    return _teamclaude_codex_scope(scope) if scope is not None else None
-
-
-def _teamclaude_codex_scope(configured: dict) -> dict:
+def configured_teamclaude_codex_scope(configured: dict) -> dict:
     scope = dict(configured, kind="codex", row="teamclaude_codex", url=configured["url"].removesuffix("/quota") + "/status")
     scope["key"] = runtime.digest(["teamclaude_codex", scope["url"], scope["api_key"]])
     return scope
@@ -434,7 +430,7 @@ def _scope_for(provider: str, process: dict, env: dict[str, str]) -> dict:
         root = Path(native.get("CODEX_HOME", str(root / ".codex")))
         teamclaude = route_hint(provider, argv) == "teamclaude"
         for index, value in enumerate(argv):
-            if value == "--":
+            if value == "--" and teamclaude:
                 break
             if value in ("-p", "--profile"):
                 if index + 1 >= len(argv):
@@ -445,7 +441,7 @@ def _scope_for(provider: str, process: dict, env: dict[str, str]) -> dict:
             if value in ("-c", "--config"):
                 setting = str(argv[index + 1]) if index + 1 < len(argv) else ""
                 if not (re.match(r'^(model|model_reasoning_effort|approval_policy|sandbox_mode|service_tier)\s*=', setting)
-                        or teamclaude_marker(setting)):
+                        or (teamclaude and teamclaude_marker(setting))):
                     raise SourceError("Account unknown")
             elif str(value).startswith("--config="):
                 raise SourceError("Account unknown")
@@ -454,7 +450,8 @@ def _scope_for(provider: str, process: dict, env: dict[str, str]) -> dict:
         except (ImportError, ValueError):
             raise SourceError("Account unknown") from None
         if teamclaude:
-            scope = configured_teamclaude_codex_scope(os.environ)
+            configured = configured_teamclaude_scope(os.environ)
+            scope = configured_teamclaude_codex_scope(configured) if configured else None
             config = providers.get("teamclaude")
             base_url = config.get("base_url") if isinstance(config, dict) else None
             try:
@@ -467,7 +464,7 @@ def _scope_for(provider: str, process: dict, env: dict[str, str]) -> dict:
                 if not scope or not isinstance(base_url, str) or origin(base_url) != origin(scope["url"]):
                     raise ValueError()
             except ValueError:
-                raise SourceError("Account unknown", provider="teamclaude") from None
+                raise SourceError("Codex seat not matched to pool", provider="teamclaude") from None
             scope["seat_files"] = [str(path) for path in files]
             scope["seat_stamp"] = current_stamp({**scope, "files": scope["seat_files"]})
             return scope

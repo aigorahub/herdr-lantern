@@ -351,7 +351,7 @@ class Collector:
             try:
                 configured = sources.configured_teamclaude_scope(os.environ)
                 if configured:
-                    for scope in (configured, sources._teamclaude_codex_scope(configured)):
+                    for scope in (configured, sources.configured_teamclaude_codex_scope(configured)):
                         bindings.setdefault(scope["key"], {"scope": scope, "tabs": set()})
                         configured_keys.add(scope["key"])
             except sources.SourceError as exc:

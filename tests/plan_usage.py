@@ -512,7 +512,7 @@ class TeamClaudeTests(unittest.TestCase):
         env = {"LANTERN_TEAMCLAUDE_URL": "https://proxy.example.com", "LANTERN_TEAMCLAUDE_API_KEY": "key"}
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, env, clear=True):
             root = Path(tmp); server = {"key": "server", "lifetime": "one"}
-            scope = sources.configured_teamclaude_codex_scope(env)
+            scope = sources.configured_teamclaude_codex_scope(sources.configured_teamclaude_scope(env))
             collector = usage.Collector(root / "state", root / "shared", "herdr", server)
             self.addCleanup(collector.close)
             with patch.object(runtime, "server_identity", return_value=server), \
@@ -544,7 +544,7 @@ class TeamClaudeTests(unittest.TestCase):
                     self.assertTrue(submit.called)
 
     def test_status_only_enabled_codex_subscriptions_and_known_windows(self):
-        scope = sources.configured_teamclaude_codex_scope({"LANTERN_TEAMCLAUDE_URL": "https://proxy.example.com", "LANTERN_TEAMCLAUDE_API_KEY": "key"})
+        scope = sources.configured_teamclaude_codex_scope(sources.configured_teamclaude_scope({"LANTERN_TEAMCLAUDE_URL": "https://proxy.example.com", "LANTERN_TEAMCLAUDE_API_KEY": "key"}))
         payload = {"accounts": [
             {"name": "private-one", "type": "oauth", "provider": "codex", "quota": {"unified5h": 1, "unified7d": .6, "unified7dReset": 1800000000000}},
             {"name": "private-two", "type": "oauth", "provider": "codex", "quota": {"unified5h": .05, "unified7d": .2}},
@@ -572,7 +572,7 @@ class TeamClaudeTests(unittest.TestCase):
             process = {"argv": ["codex", "-c", 'model_provider="teamclaude"'], "executable": str(exe)}
             env = {"HOME": tmp, "CODEX_HOME": tmp}
             scope = sources.scope_for("codex", process, env)
-            self.assertEqual(scope["key"], sources.configured_teamclaude_codex_scope(os.environ)["key"])
+            self.assertEqual(scope["key"], sources.configured_teamclaude_codex_scope(sources.configured_teamclaude_scope(os.environ))["key"])
             self.assertEqual(scope["seat_stamp"], sources.current_stamp({**scope, "files": scope["seat_files"]}))
             checked = {"process": dict(process, pid=42), "start": "start", "scope": scope, "hint": "teamclaude"}
             with patch.object(runtime, "process_start", return_value="start"), patch.object(runtime, "process_executable", return_value=str(exe)):
@@ -588,6 +588,24 @@ class TeamClaudeTests(unittest.TestCase):
                 self.assertEqual(caught.exception.provider, "teamclaude")
             self.assertNotEqual(sources.route_hint("codex", ["codex", "-c", 'model_provider="teamclaude\'']), "teamclaude")
             self.assertEqual(sources.route_hint("codex", ["codex", "--", "-c", 'model_provider="teamclaude"']), "codex")
+            self.assertEqual(sources.route_hint("codex", ["codex", "--", "-p", "fugu"]), "fugu")
+            with self.assertRaises(sources.SourceError):
+                sources.scope_for("codex", dict(process, argv=["codex", "--", "-c", 'model_provider="teamclaude"']), env)
+            config.write_text('[model_providers.teamclaude]\nbase_url = "https://other.example/v1"\n')
+            server = {"key": "fixture", "lifetime": "one"}
+            collector = usage.Collector(root / "state", root / "shared", "herdr", server)
+            self.addCleanup(collector.close)
+            with patch.object(runtime, "server_identity", return_value=server), \
+                    patch.object(field, "snapshot", return_value=([{"tab_id": "a"}], [{"agent": "codex", "tab_id": "a", "pane_id": "p", "agent_status": "done"}], [])), \
+                    patch.object(usage, "verified_scope", side_effect=lambda *_: sources.scope_for("codex", process, env)), \
+                    patch.object(sources, "configured_fugu_scope", return_value=None):
+                collector.scan()
+                claude = sources.configured_teamclaude_scope(os.environ)
+                result = sources.parse_teamclaude({"aggregate": {"weeklyShared": {"utilization": .3, "knownAccounts": 1}}}, claude, time.time())
+                collector.cache[claude["key"]] = {"result": result, "state": "Measured"}
+                snapshot = collector.write()
+                self.assertIn("Codex seat not matched to pool", usage.render(snapshot))
+                self.assertFalse(any("a" in entry["tabs"] for entry in snapshot["membership"] if entry["provider"] == "teamclaude_codex"))
             with patch.dict(os.environ, {}, clear=True), self.assertRaises(sources.SourceError) as missing:
                 sources.scope_for("codex", process, env)
             self.assertEqual(missing.exception.provider, "teamclaude")
@@ -667,7 +685,7 @@ class TeamClaudeTests(unittest.TestCase):
                 self.assertIn(scope["key"], collector.bindings)
                 result = sources.fetch(scope, root, threading.Event())
                 collector.cache[scope["key"]] = {"result": result, "state": "Measured"}
-                codex = sources.configured_teamclaude_codex_scope(env)
+                codex = sources.configured_teamclaude_codex_scope(sources.configured_teamclaude_scope(env))
                 collector.cache[codex["key"]] = {"result": sources.fetch(codex, root, threading.Event()), "state": "Measured"}
                 snapshot = collector.write()
                 self.assertTrue(all(row["tabs"] == 0 for row in snapshot["rows"]))

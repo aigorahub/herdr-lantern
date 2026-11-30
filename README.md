@@ -391,15 +391,16 @@ shows the lowest session and week left among them, with the weekly reset of the
 account that sets that number (`Varies` on a tie). The pool rotates, so its
 note gives the range and known count per window, for example
 `session 0-95% (2 of 3 known)`. A pool with no enabled Codex subscription
-accounts adds no row.
+accounts adds no row after a successful read. A failed read can show an error.
 
 A Codex seat started with `-c model_provider="teamclaude"` joins the TC Codx
 row when `model_providers.teamclaude.base_url` in that seat's own Codex config
 has the same origin as `LANTERN_TEAMCLAUDE_URL`. The match covers the origin
 only, so the row reports the pool, never the account serving that seat. A base
-URL override on the command line, a different origin, or a missing server
-setting prevents a verified binding, and the seat shows Account unknown under
-TC pool. A `model_provider` set only in `config.toml` stays unbound.
+URL override on the command line prevents a verified binding and shows
+Account unknown under TC pool. A different origin or missing pool setting
+shows `Codex seat not matched to pool`. A `model_provider` set only in
+`config.toml` stays unbound.
 
 The URL must be an HTTPS origin (ASCII/punycode hostname), with no path, query,
 user info or fragment;
