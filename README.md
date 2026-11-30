@@ -397,8 +397,10 @@ Excluding `teamclaude` turns this off. Excluding `claude` or `codex` hides that
 row only.
 
 A Codex seat joins the Codex row when the `base_url` of its effective model
-provider, from `-c model_provider=<name>` or `config.toml`, has the pool's
-origin (scheme, host and port). Other `-c` overrides outside Lantern's accepted
+provider, from `-c model_provider=<name>` or `config.toml`, is the pool's
+origin (scheme, host and port) followed by `/backend-api/codex`, for example
+`https://proxy.example.com/backend-api/codex` (a trailing slash is accepted).
+Other `-c` overrides outside Lantern's accepted
 settings prevent binding. Binding requires Python 3.11 or later. Codex managed
 requirements can override this local routing, and Lantern can only check the
 seat's local settings. The row still reports the pool, not the account serving

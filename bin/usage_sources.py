@@ -397,6 +397,12 @@ def teamclaude_origin(url: str) -> tuple:
     return parsed.scheme, parsed.hostname.lower(), port if port is not None else (443 if parsed.scheme == "https" else 80)
 
 
+def teamclaude_codex_origin(url: str) -> tuple:
+    if "?" in url or "#" in url or urllib.parse.urlsplit(url).path not in ("/backend-api/codex", "/backend-api/codex/"):
+        raise ValueError("Invalid Codex route")
+    return teamclaude_origin(url)
+
+
 def _scope_for(provider: str, process: dict, env: dict[str, str], pool: dict | None = None) -> dict:
     home = env.get("HOME", "")
     argv = process.get("argv")
@@ -463,7 +469,7 @@ def _scope_for(provider: str, process: dict, env: dict[str, str], pool: dict | N
         provider_config = providers.get(provider_name)
         base_url = provider_config.get("base_url") if isinstance(provider_config, dict) else None
         try:
-            matches_pool = bool(pool and isinstance(base_url, str) and teamclaude_origin(base_url) == teamclaude_origin(pool["url"]))
+            matches_pool = bool(pool and isinstance(base_url, str) and teamclaude_codex_origin(base_url) == teamclaude_origin(pool["url"]))
         except ValueError:
             matches_pool = False
         if matches_pool:

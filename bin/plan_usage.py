@@ -586,7 +586,7 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
 
     lines.append(style(gap.join(align(t, i, w) for i, (t, w) in enumerate(zip(heading, widths))).rstrip(), "1"))
     lines.append(style(gap.join("-" * w for w in widths), "2"))
-    notes = [] if show_resets else ["Widen pane for weekly reset times."]
+    notes = [] if show_resets or all(row["provider"] in TEAMCLAUDE for row in snapshot["rows"]) else ["Widen pane for weekly reset times."]
     infos = []
 
     def add(cells: list[str], codes: list[str] | None = None):

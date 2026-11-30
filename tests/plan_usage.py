@@ -523,6 +523,10 @@ class TeamClaudeTests(unittest.TestCase):
                 self.assertEqual(len(footer.splitlines()), 1)
                 self.assertIn(token, footer)
                 self.assertIn("TeamClaude", footer)
+        rows = [{"provider": "teamclaude", "state": "Reading usage"},
+                {"provider": "teamclaude_codex", "state": "Reading usage"}]
+        self.assertNotIn("Widen pane", usage.render({"rows": rows}, width=30))
+        self.assertIn("Widen pane", usage.render({"rows": rows + [{"provider": "grok", "state": "Reading usage"}]}, width=30))
 
     def test_restart_keeps_prior_pool_rows_then_reports_failed_read(self):
         env = {"LANTERN_TEAMCLAUDE_URL": "https://proxy.example.com", "LANTERN_TEAMCLAUDE_API_KEY": "key"}
@@ -665,13 +669,23 @@ class TeamClaudeTests(unittest.TestCase):
             root = Path(tmp); pool = self.scope()
             codex = root / "codex"; codex.touch(); codex.chmod(0o755)
             config = root / "config.toml"
-            config.write_text('model_provider = "custom"\n[model_providers.custom]\nbase_url = "https://proxy.example.com/v1"\n')
+            config.write_text('model_provider = "custom"\n[model_providers.custom]\nbase_url = "https://proxy.example.com/backend-api/codex"\n')
             env = {"HOME": tmp, "CODEX_HOME": tmp}
             process = {"argv": ["codex"], "executable": str(codex)}
             scope = sources.scope_for("codex", process, env, pool)
             self.assertEqual(scope["provider"], "teamclaude")
             process["argv"] += ["-c", 'model_provider="custom"']
             self.assertEqual(sources.scope_for("codex", process, env, pool)["key"], scope["key"])
+            for suffix in ("/backend-api/codex/",):
+                config.write_text(f'model_provider = "custom"\n[model_providers.custom]\nbase_url = "https://proxy.example.com{suffix}"\n')
+                self.assertEqual(sources.scope_for("codex", process, env, pool)["key"], scope["key"])
+            for url in ("https://proxy.example.com/v1", "https://other.example/backend-api/codex",
+                        "https://proxy.example.com/backend-api/codex?x=1", "https://proxy.example.com/backend-api/codex#x",
+                        "https://proxy.example.com/backend-api/codex?", "https://proxy.example.com/backend-api/codex#"):
+                with self.subTest(url=url), self.assertRaises(sources.SourceError):
+                    config.write_text(f'model_provider = "custom"\n[model_providers.custom]\nbase_url = "{url}"\n')
+                    sources.scope_for("codex", process, env, pool)
+            config.write_text('model_provider = "custom"\n[model_providers.custom]\nbase_url = "https://proxy.example.com/backend-api/codex"\n')
             for option in ('-cmodel_provider="other"', '-pother'):
                 with self.subTest(option=option), self.assertRaises(sources.SourceError):
                     sources.scope_for("codex", dict(process, argv=["codex", option]), env, pool)
