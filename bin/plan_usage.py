@@ -20,7 +20,8 @@ import usage_runtime as runtime
 import usage_sources as sources
 from terminal_readout import Readout
 
-NAMES = {"codex": "OpenAI", "claude": "Claude", "grok": "Grok", "agy": "Google", "gemini": "Google", "fugu": "Fugu", "teamclaude": "TC pool"}
+NAMES = {"codex": "OpenAI", "claude": "Claude", "grok": "Grok", "agy": "Google", "gemini": "Google", "fugu": "Fugu", "teamclaude": "TC pool",
+         "teamclaude_codex": "TC Codx"}
 CONFIG = {"version": 1, "hooks": {"enabled": False, "events": []}, "providers": [
     {"id": provider, "enabled": True, "cookieSource": "off", "source": source}
     for provider, source in (("claude", "cli"), ("grok", "oauth"))]}
@@ -41,11 +42,11 @@ def routed(hint: str):
     try:
         yield
     except sources.SourceError as exc:
-        if hint == "fugu":
-            exc.provider = "fugu"
+        if hint in ("fugu", "teamclaude"):
+            exc.provider = hint
         raise
     except field.HerdrTimeout as exc:
-        exc.provider = "fugu" if hint == "fugu" else None
+        exc.provider = hint if hint in ("fugu", "teamclaude") else None
         raise
     except (OSError, RuntimeError, ValueError, TypeError, KeyError):
         raise sources.SourceError("Account unknown", provider=hint) from None
@@ -93,7 +94,8 @@ def confirm_process(checked: dict, read_after) -> dict:
         current = next((p for p in after.get("foreground_processes", []) if p.get("pid") == pid), {})
         if (current.get("argv") != process["argv"] or runtime.process_start(pid) != checked["start"]
                 or runtime.process_executable(pid) != process["executable"]
-                or sources.current_stamp(scope) != scope["stamp"]):
+                or sources.current_stamp(scope) != scope["stamp"]
+                or ("seat_files" in scope and sources.current_stamp({**scope, "files": scope["seat_files"]}) != scope["seat_stamp"])):
             raise sources.SourceError("Account unknown")
     return dict(scope, process_identity=inspection_identity(checked))
 
@@ -145,7 +147,8 @@ def association_matches(record: dict | None, previous: dict, route: tuple | None
     pid = identity["pid"]
     try:
         return (runtime.process_start(pid) == identity["start"]
-                and runtime.process_executable(pid) == identity["executable"])
+                and runtime.process_executable(pid) == identity["executable"]
+                and (not record.get("seat_files") or sources.current_stamp({**previous[record["key"]]["scope"], "files": record["seat_files"]}) == record["seat_stamp"]))
     except Exception:
         return False
 
@@ -153,7 +156,7 @@ def association_matches(record: dict | None, previous: dict, route: tuple | None
 def desktop_confirmation_timeout(error: field.HerdrTimeout, checked: dict) -> field.HerdrTimeout:
     result = field.HerdrTimeout(str(error))
     result.checked = checked
-    result.provider = "fugu" if checked["hint"] == "fugu" else None
+    result.provider = checked["hint"] if checked["hint"] in ("fugu", "teamclaude") else None
     return result
 
 
@@ -308,7 +311,9 @@ class Collector:
             else:
                 scope = dict(result)
                 identity = scope.pop("process_identity", None)
-                record = {"key": scope["key"], "identity": identity, "route": route, "timeouts": 0}
+                seat_files, seat_stamp = scope.pop("seat_files", None), scope.pop("seat_stamp", None)
+                record = {"key": scope["key"], "identity": identity, "route": route, "timeouts": 0,
+                          "seat_files": seat_files, "seat_stamp": seat_stamp}
             if scope["provider"] in excluded:
                 continue
             associations[association] = record
@@ -344,10 +349,11 @@ class Collector:
                 notices.setdefault(("fugu", exc.state), set())
         if "teamclaude" not in excluded:
             try:
-                configured = sources.configured_teamclaude_scope(os.environ)
-                if configured:
-                    bindings.setdefault(configured["key"], {"scope": configured, "tabs": set()})
-                    configured_keys.add(configured["key"])
+                for configure in (sources.configured_teamclaude_scope, sources.configured_teamclaude_codex_scope):
+                    configured = configure(os.environ)
+                    if configured:
+                        bindings.setdefault(configured["key"], {"scope": configured, "tabs": set()})
+                        configured_keys.add(configured["key"])
             except sources.SourceError as exc:
                 notices.setdefault(("teamclaude", exc.state), set())
         for provider in sorted(pinned & {"claude", "grok", "agy"}):
@@ -463,7 +469,9 @@ class Collector:
         for key, entry in self.bindings.items():
             cached = self.cache.get(key, {})
             result = cached.get("result")
-            provider = entry["scope"]["provider"]
+            provider = entry["scope"].get("row", entry["scope"]["provider"])
+            if result and not result.get("windows") and result.get("counts", {}).get("enabled") == 0:
+                continue
             if not result:
                 state = cached.get("state", "Reading usage")
                 group = grouped.setdefault((provider, state), {"provider": provider, "state": state, "tabs": set()})
@@ -481,7 +489,7 @@ class Collector:
         if not self.validated:
             rows = self.prior_rows
         rows.sort(key=lambda row: (row["provider"], row.get("account", ""), row["state"]))
-        membership = ([{"provider": entry["scope"]["provider"], "tabs": sorted(entry["tabs"])}
+        membership = ([{"provider": entry["scope"].get("row", entry["scope"]["provider"]), "tabs": sorted(entry["tabs"])}
                        for entry in self.bindings.values()]
                       + [{"provider": provider, "tabs": sorted(tabs)} for (provider, _), tabs in self.notices.items()])
         if not self.validated:
@@ -571,9 +579,6 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
     lines.append(style(gap.join("-" * w for w in widths), "2"))
     notes = [] if show_resets else ["Widen pane for weekly reset times."]
     infos = []
-    if "TC pool" in services:
-        infos.append("TC pool: TeamClaude's tier-weighted Claude pool, known accounts only. "
-                     "Not a single login or Codex allowance; weekly reset varies by account.")
 
     def add(cells: list[str], codes: list[str] | None = None):
         parts = [textwrap.wrap(field.clean(cell, 500), width=w) or [""] for cell, w in zip(cells, widths)]
@@ -635,7 +640,26 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
             return text + (" They don't expire." if count != 1 else " It doesn't expire.")
         return text
 
-    order = {name: i for i, name in enumerate(("Claude", "OpenAI", "Grok", "Google", "Fugu"))}
+    pool = next((row for row in services.get("TC pool", []) if row.get("windows")), None)
+    if pool:
+        counts = pool.get("counts", {})
+        known = ", ".join(f"{key} {counts[key]}" for key in ("session", "week") if key in counts)
+        infos.append("TC pool: tier-weighted Claude pool, known accounts only"
+                     + (f" ({known})" if known else "") + ". Weekly reset varies by account.")
+    codex = next((row for row in services.get("TC Codx", []) if row.get("windows")), None)
+    if codex:
+        counts, parts = codex.get("counts", {}), []
+        for key in ("session", "week"):
+            values = [value["remaining"] for value in codex["windows"] if period(value) == key]
+            known = f"{counts.get(key, len(values))} of {counts.get('enabled', '?')} known"
+            if values:
+                low, high = min(values), max(values)
+                parts.append(f"{key} {low:g}" + (f"-{high:g}" if high != low else "") + f"% ({known})")
+            else:
+                parts.append(f"{key} none ({known})")
+        infos.append("TC Codx: lowest enabled Codex account. Range across accounts: " + ", ".join(parts) + ".")
+
+    order = {name: i for i, name in enumerate(("Claude", "OpenAI", "Grok", "Google", "Fugu", "TC pool", "TC Codx"))}
     waiting = []
     for name in sorted(services, key=lambda key: (order.get(key, 99), key)):
         accounts = sorted(services[name], key=lambda row: not bool(row.get("windows")))

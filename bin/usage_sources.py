@@ -131,11 +131,19 @@ def agy_keychain_stamp(home: str) -> str:
         raise SourceError("Sign in required") from None
 
 
+def teamclaude_marker(value: str) -> bool:
+    return re.fullmatch(r'''model_provider\s*=\s*(?:teamclaude|"teamclaude"|'teamclaude')\s*''', value) is not None
+
+
 def route_hint(provider: str, argv: object) -> str:
     if provider != "codex" or not isinstance(argv, list):
         return provider
     profile = ""
     for index, value in enumerate(argv):
+        if value == "--":
+            break
+        if value in ("-c", "--config") and index + 1 < len(argv) and teamclaude_marker(str(argv[index + 1])):
+            return "teamclaude"
         if value in ("-p", "--profile") and index + 1 < len(argv):
             profile = str(argv[index + 1])
         elif str(value).startswith("--profile="):
@@ -150,8 +158,8 @@ def scope_for(provider: str, process: dict, env: dict[str, str]) -> dict:
     try:
         return _scope_for(provider, process, env)
     except SourceError as exc:
-        if hint == "fugu":
-            exc.provider = "fugu"
+        if hint in ("fugu", "teamclaude"):
+            exc.provider = hint
         raise
     except (ValueError, TypeError, KeyError, AttributeError) as exc:
         raise SourceError("Account unknown", provider=hint) from None
@@ -304,10 +312,44 @@ def configured_teamclaude_scope(env: dict[str, str]) -> dict | None:
     return scope
 
 
+def configured_teamclaude_codex_scope(env: dict[str, str]) -> dict | None:
+    scope = configured_teamclaude_scope(env)
+    if scope is not None:
+        scope.update(kind="codex", row="teamclaude_codex", url=scope["url"].removesuffix("/quota") + "/status")
+        scope["key"] = runtime.digest(["teamclaude_codex", scope["url"], scope["api_key"]])
+    return scope
+
+
+def parse_teamclaude_codex(payload: object, scope: dict, observed: float) -> dict:
+    if not isinstance(payload, dict) or not isinstance(payload.get("accounts"), list):
+        raise SourceError("Limits unavailable")
+    windows, counts = [], {"session": 0, "week": 0, "enabled": 0}
+    for account in payload["accounts"]:
+        if not isinstance(account, dict) or account.get("type") != "oauth" or account.get("provider") != "codex" or account.get("disabled") is True:
+            continue
+        counts["enabled"] += 1
+        quota = account.get("quota") if isinstance(account.get("quota"), dict) else {}
+        for key, period, label, minutes in (("unified5h", "session", "Session", 300), ("unified7d", "week", "Weekly", 10080)):
+            raw = quota.get(key)
+            used = number(raw) if isinstance(raw, (int, float)) else None
+            if used is None or used < 0:
+                continue
+            raw_reset = quota.get(key + "Reset")
+            reset = number(raw_reset) if isinstance(raw_reset, (int, float)) else None
+            counts[period] += 1
+            windows.append({"id": f'{key}-{counts["enabled"]}', "label": label, "minutes": minutes,
+                            "remaining": round(100 * (1 - min(1, used)), 6),
+                            "reset_at": reset / 1000 if reset is not None and reset > 0 else None, "reset_text": ""})
+    if counts["enabled"] and not windows:
+        raise SourceError("Limits unavailable")
+    return {"account": scope["key"], "provider": "teamclaude_codex", "windows": windows,
+            "counts": counts, "credits": [], "observed_at": observed, "source": "TeamClaude /teamclaude/status"}
+
+
 def parse_teamclaude(payload: object, scope: dict, observed: float) -> dict:
     if not isinstance(payload, dict) or not isinstance(payload.get("aggregate"), dict):
         raise SourceError("Limits unavailable")
-    windows = []
+    windows, counts = [], {}
     for key, label, minutes in (("fiveHour", "Session", 300), ("weeklyShared", "Weekly", 10080)):
         raw = payload["aggregate"].get(key)
         if not isinstance(raw, dict):
@@ -320,10 +362,11 @@ def parse_teamclaude(payload: object, scope: dict, observed: float) -> dict:
         windows.append({"id": key, "label": label, "minutes": minutes,
                         "remaining": round(100 * (1 - used), 6),
                         "reset_at": None, "reset_text": ""})
+        counts["session" if key == "fiveHour" else "week"] = int(count)
     if not windows:
         raise SourceError("Limits unavailable")
     return {"account": scope["key"], "provider": "teamclaude", "windows": windows,
-            "credits": [], "observed_at": observed, "source": "TeamClaude /teamclaude/quota"}
+            "counts": counts, "credits": [], "observed_at": observed, "source": "TeamClaude /teamclaude/quota"}
 
 
 def native_claude(executable: str) -> bool:
@@ -386,7 +429,10 @@ def _scope_for(provider: str, process: dict, env: dict[str, str]) -> dict:
     profile = []
     if provider == "codex":
         root = Path(native.get("CODEX_HOME", str(root / ".codex")))
+        teamclaude = route_hint(provider, argv) == "teamclaude"
         for index, value in enumerate(argv):
+            if value == "--":
+                break
             if value in ("-p", "--profile"):
                 if index + 1 >= len(argv):
                     raise SourceError("Account unknown")
@@ -395,7 +441,8 @@ def _scope_for(provider: str, process: dict, env: dict[str, str]) -> dict:
                 profile = [str(value).split("=", 1)[1]]
             if value in ("-c", "--config"):
                 setting = str(argv[index + 1]) if index + 1 < len(argv) else ""
-                if not re.match(r'^(model|model_reasoning_effort|approval_policy|sandbox_mode|service_tier)\s*=', setting):
+                if not (re.match(r'^(model|model_reasoning_effort|approval_policy|sandbox_mode|service_tier)\s*=', setting)
+                        or teamclaude_marker(setting)):
                     raise SourceError("Account unknown")
             elif str(value).startswith("--config="):
                 raise SourceError("Account unknown")
@@ -403,6 +450,24 @@ def _scope_for(provider: str, process: dict, env: dict[str, str]) -> dict:
             data, selected, providers, files = codex_settings(root, profile)
         except (ImportError, ValueError):
             raise SourceError("Account unknown") from None
+        if teamclaude:
+            scope = configured_teamclaude_codex_scope(os.environ)
+            config = providers.get("teamclaude")
+            base_url = config.get("base_url") if isinstance(config, dict) else None
+            try:
+                def origin(url):
+                    parsed = urllib.parse.urlsplit(url)
+                    if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username is not None or parsed.password is not None:
+                        raise ValueError()
+                    port = parsed.port
+                    return parsed.scheme, parsed.hostname.lower(), port if port is not None else (443 if parsed.scheme == "https" else 80)
+                if not scope or not isinstance(base_url, str) or origin(base_url) != origin(scope["url"]):
+                    raise ValueError()
+            except ValueError:
+                raise SourceError("Account unknown", provider="teamclaude") from None
+            scope["seat_files"] = [str(path) for path in files]
+            scope["seat_stamp"] = current_stamp({**scope, "files": scope["seat_files"]})
+            return scope
         provider_config = providers.get(selected.get("model_provider", "openai")) or {}
         if not isinstance(provider_config, dict):
             raise SourceError("Account unknown")
@@ -786,7 +851,7 @@ def fugu_read(scope: dict, deadline: float, cancel: threading.Event) -> dict:
 
 def teamclaude_read(scope: dict, deadline: float, cancel: threading.Event) -> dict:
     payload = quota_read(scope["url"], {"x-api-key": scope["api_key"]}, deadline, cancel)
-    return parse_teamclaude(payload, scope, time.time())
+    return (parse_teamclaude_codex if scope.get("kind") == "codex" else parse_teamclaude)(payload, scope, time.time())
 
 
 def quota_read(url: str, headers: dict, deadline: float, cancel: threading.Event) -> object:

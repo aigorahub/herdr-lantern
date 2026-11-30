@@ -372,23 +372,43 @@ upstream Anthropic token.
 Keep it out of command arguments and tracked configuration. Restart an existing
 watcher after changing its environment.
 
-The separate **TC pool** row reads `GET /teamclaude/quota` every 60 seconds, even
-without an open agent tab. It shows TeamClaude's tier-weighted Claude subscription
-aggregate for the shared session and weekly windows, **known accounts only**.
-It is not a Codex allowance, an individual login's usage, a token/cost history,
-or a guarantee that every account is available. Unknown-tier accounts and
-third-party backends do not join TeamClaude's aggregate. Session quota covers
-only accounts with a reported session window; plans without that limit are
-omitted from the session aggregate. A missing window stays
-unknown, not 100% free. The earliest account reset is not a full pool reset, so
-this row deliberately leaves the weekly reset blank. This does not replace or
-attribute the native Claude row: a proxied agent may still show Account unknown.
+Two rows read the server every 60 seconds, even without an open agent tab.
+Each is a pool readout, never one login's usage or a cost history. A missing
+window stays unknown, never 100% free.
+
+**TC pool** reads `GET /teamclaude/quota`. It shows TeamClaude's tier-weighted
+Claude subscription aggregate for the shared session and weekly windows,
+**known accounts only**, and its note gives the known count per window.
+TeamClaude computes this aggregate itself. It leaves out Codex accounts,
+unknown-tier accounts, third-party backends, and plans without a session
+window from the session figure. It may include disabled accounts. The earliest
+account reset is not a full pool reset, so the weekly reset stays blank.
+A proxied Claude agent keeps its own Claude row and may show Account unknown.
+
+**TC Codx** reads `GET /teamclaude/status` with the same key and guards. It
+keeps enabled Codex subscription accounts and discards their names. The row
+shows the lowest session and week left among them, with the weekly reset of the
+account that sets that number (`Varies` on a tie). The pool rotates, so its
+note gives the range and known count per window, for example
+`session 0-95% (2 of 3 known)`. A pool with no enabled Codex subscription
+accounts adds no row.
+
+A Codex seat started with `-c model_provider="teamclaude"` joins the TC Codx
+row when `model_providers.teamclaude.base_url` in that seat's own Codex config
+has the same origin as `LANTERN_TEAMCLAUDE_URL`. The match covers the origin
+only, so the row reports the pool, never the account serving that seat. A base
+URL override on the command line, a different origin, or a missing server
+setting prevents a verified binding, and the seat shows Account unknown under
+TC pool. A `model_provider` set only in `config.toml` stays unbound.
 
 The URL must be an HTTPS origin (ASCII/punycode hostname), with no path, query,
 user info or fragment;
 plain HTTP is accepted only on loopback for local proxies. Reads verify TLS,
 ignore inherited forward-proxy settings, refuse redirects, limit response size,
 and stop after ten seconds. No upstream probe or model request is triggered.
+For a private CA, such as a self-signed Umbrel certificate, set
+`SSL_CERT_FILE` or `SSL_CERT_DIR` in the watcher's environment. That setting
+replaces the default trust store for every reader, so include public roots.
 Only normalized quota and a hashed binding enter the private snapshot, never
 keys, URLs, account names or the raw response. A changed URL/key drops the old
 binding; failed reads retain the previous value marked stale, as for other plans.
