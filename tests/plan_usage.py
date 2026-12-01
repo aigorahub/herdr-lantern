@@ -637,21 +637,36 @@ class TeamClaudeTests(unittest.TestCase):
             {"type": "oauth", "provider": "codex", "quota": {"unified7d": .1, "unified7dReset": (now - 1) * 1000}}]}, codex, now - 30)
         failed_row = sources.parse_teamclaude_codex({"accounts": [
             {"type": "oauth", "provider": "codex", "quota": {"unified7d": .6}}]}, codex, now)
-        cases = [([dict(claude, state="Measured"), {"provider": "teamclaude_codex", "state": state}], token, "89.9%*")
+        cases = [([dict(claude, state="Measured"), {"provider": "teamclaude_codex", "state": state}], (token,), "89.9%*")
                  for state, token in (("Last update failed", "failed"), ("Sign in required", "denied"))]
-        cases += [([dict(failed_row, state="Last update failed")], None, "40%*"),
-                  ([dict(codex_row, state="Measured")], None, "55%*")]
-        for rows, token, value in cases:
-            with self.subTest(token=token, value=value):
+        cases += [([dict(failed_row, state="Last update failed")], ("failed",), "40%*"),
+                  ([dict(failed_row, state="Last update failed"),
+                    {"provider": "teamclaude", "state": "Sign in required"}], ("failed", "denied"), "40%*"),
+                  ([dict(claude, state="Measured")], (), "89.9%*"),
+                  ([claude], (), "89.9%*"),
+                  ([dict(codex_row, state="Measured")], (), "55%*")]
+        for rows, tokens, value in cases:
+            with self.subTest(tokens=tokens, value=value):
                 output = usage.render({"rows": rows}, now=now, width=45)
                 table, footer = output.strip().split("\n\n")
                 self.assertIn(value, table)
                 self.assertEqual(len(footer.splitlines()), 1)
                 self.assertIn("stale", footer)
                 self.assertIn("*", footer)
-                if token:
-                    self.assertIn(token, footer)
+                if tokens:
+                    for token in tokens:
+                        self.assertIn(token, footer)
+                else:
+                    self.assertNotRegex(footer, r"failed|denied")
                 self.assertNotIn("Waiting for fresh limits", output)
+
+    def test_two_fractional_percentages_keep_stale_asterisks_at_21_columns(self):
+        now = 1800000000
+        row = {"provider": "teamclaude_codex", "state": "Measured", "observed_at": now - 121,
+               "windows": [{"minutes": minutes, "remaining": 89.9} for minutes in (300, 10080)]}
+        output = usage.render({"rows": [row]}, now=now, width=21)
+        self.assertTrue(any(line.count("89.9%*") == 2 for line in output.splitlines()), output)
+        self.assertTrue(all(len(line) <= 21 for line in output.splitlines()), output)
 
     def test_routed_codex_tabs_can_join_and_leave_during_a_pool_read(self):
         env = {"LANTERN_TEAMCLAUDE_URL": "https://proxy.example.com", "LANTERN_TEAMCLAUDE_API_KEY": "key"}
@@ -769,22 +784,83 @@ class TeamClaudeTests(unittest.TestCase):
                 sources.scope_for("codex", process, env, pool)
 
     @needs_tomllib
-    def test_codex_profiles_inherit_pool_url_when_only_retry_settings_change(self):
+    def test_codex_profiles_inherit_pool_url_through_deep_provider_overrides(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             codex = root / "codex"; codex.touch(); codex.chmod(0o755)
             config = root / "config.toml"
+            nested = ".".join(["nested"] * 1100)
             config.write_text(
                 'model_provider = "custom"\n[model_providers.custom]\n'
                 'base_url = "https://proxy.example.com/backend-api/codex"\n'
-                '[profiles.legacy.model_providers.custom]\nrequest_max_retries = 2\n')
-            (root / "modern.config.toml").write_text('[model_providers.custom]\nrequest_max_retries = 3\n')
+                f'[model_providers.custom.{nested}]\nold = true\n'
+                '[profiles.legacy.model_providers.custom]\nrequest_max_retries = 2\n'
+                f'[profiles.legacy.model_providers.custom.{nested}]\nnew = true\n')
+            (root / "modern.config.toml").write_text('[model_providers.custom]\nrequest_max_retries = 3\n'
+                                                     f'[model_providers.custom.{nested}]\nnew = true\n')
             for profile in ("legacy", "modern"):
                 with self.subTest(profile=profile):
                     process = {"argv": ["codex", "-p", profile], "executable": str(codex),
                                "started_ns": 2**63 - 1}
                     scope = sources.scope_for("codex", process, {"HOME": tmp, "CODEX_HOME": tmp}, self.scope())
                     self.assertEqual(scope["row"], "teamclaude_codex")
+
+    @needs_tomllib
+    def test_saved_codex_thread_commands_keep_native_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            codex = root / "codex"; codex.touch(); codex.chmod(0o755)
+            (root / "config.toml").write_text('model_provider = "custom"\n[model_providers.custom]\n'
+                                             'base_url = "https://proxy.example.com/backend-api/codex"\n')
+            env = {"HOME": tmp, "CODEX_HOME": tmp}
+            pool = self.scope()
+            for command in (["resume", "--last"], ["fork", "thread"], ["exec", "resume", "thread"],
+                            ["e", "fork", "thread"], ["agents"], ["exec", "--ignore-user-config"]):
+                with self.subTest(command=command):
+                    process = {"argv": ["codex", *command], "executable": str(codex), "started_ns": 2**63 - 1}
+                    with self.assertRaises(sources.SourceError) as native:
+                        sources.scope_for("codex", process, env)
+                    with self.assertRaisesRegex(sources.SourceError, native.exception.state):
+                        sources.scope_for("codex", process, env, pool)
+
+    @needs_tomllib
+    def test_pool_config_resolution_error_keeps_a_valid_native_scope(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            codex = root / "codex"; codex.touch(); codex.chmod(0o755)
+            (root / "config.toml").write_text('model_provider = "openai"\n')
+            process = {"argv": ["codex"], "executable": str(codex), "started_ns": 2**63 - 1}
+            env = {"HOME": tmp, "CODEX_HOME": tmp}
+            native = sources.scope_for("codex", process, env)
+            with patch.object(sources, "merge_toml_tables", side_effect=RuntimeError("pool merge failed")):
+                self.assertEqual(sources.scope_for("codex", process, env, self.scope()), native)
+
+    @needs_tomllib
+    def test_unrelated_codex_home_changes_leave_legacy_pool_seat_bound(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(tmp)
+            root = parent / "codex-home"
+            root.mkdir()
+            codex = parent / "codex"; codex.touch(); codex.chmod(0o755)
+            config = root / "config.toml"
+            config.write_text('[model_providers.custom]\nbase_url = "https://proxy.example.com/backend-api/codex"\n'
+                              '[profiles.pool]\nmodel_provider = "custom"\n')
+            started_ns = max(path.stat().st_ctime_ns for path in (parent, root, config))
+            process = {"argv": ["codex", "--profile=pool"], "executable": str(codex), "started_ns": started_ns}
+            env = {"HOME": tmp, "CODEX_HOME": str(root)}
+            pool = self.scope()
+            original = sources.scope_for("codex", process, env, pool)
+            time.sleep(.02)
+            (root / "history.jsonl").touch()
+            (parent / "other-file").touch()
+            current = sources.scope_for("codex", process, env, pool)
+            self.assertEqual(current["row"], "teamclaude_codex")
+            self.assertEqual(current["key"], original["key"])
+
+    def test_windows_filetime_start_preserves_100_nanosecond_ticks(self):
+        with patch.object(runtime.sys, "platform", "win32"):
+            self.assertEqual(runtime.process_start_ns("116444736000000011"), 1100)
+            self.assertIsNone(runtime.process_start_ns(""))
 
     @needs_tomllib
     def test_codex_route_rejects_config_replaced_just_after_parsing(self):
@@ -796,8 +872,8 @@ class TeamClaudeTests(unittest.TestCase):
                               'base_url = "https://proxy.example.com/backend-api/codex"\n')
             original = sources.codex_settings
 
-            def change_config(*args):
-                settings = original(*args)
+            def change_config(*args, **kwargs):
+                settings = original(*args, **kwargs)
                 config.write_text('model_provider = "openai"\n')
                 return settings
 
@@ -838,35 +914,51 @@ class TeamClaudeTests(unittest.TestCase):
 
     @needs_tomllib
     @unittest.skipUnless(sys.platform == "darwin" or sys.platform.startswith("linux"), "Native Codex path metadata")
-    def test_codex_home_replaced_after_launch_cannot_expose_an_old_pool_config(self):
-        for symlink in (False, True):
-            with self.subTest(symlink=symlink), tempfile.TemporaryDirectory() as tmp:
-                root = Path(tmp)
-                codex = root / "codex"; codex.touch(); codex.chmod(0o755)
-                home = root / "seat"
-                original = root / "openai" if symlink else home
-                replacement = root / "pool"
-                original.mkdir()
-                replacement.mkdir()
-                if symlink:
-                    home.symlink_to(original, target_is_directory=True)
-                (original / "config.toml").write_text('model_provider = "openai"\n')
-                (replacement / "config.toml").write_text('model_provider = "custom"\n[model_providers.custom]\n'
-                                                         'base_url = "https://proxy.example.com/backend-api/codex"\n')
-                started_ns = max(path.stat().st_ctime_ns for path in (root, original, replacement / "config.toml"))
-                process = {"argv": ["codex"], "executable": str(codex), "started_ns": started_ns}
-                env = {"HOME": tmp, "CODEX_HOME": str(home)}
-                pool = self.scope()
-                self.assertEqual(sources.scope_for("codex", process, env, pool)["provider"], "codex")
-                time.sleep(.02)
-                if symlink:
-                    home.unlink()
-                    home.symlink_to(replacement, target_is_directory=True)
-                else:
-                    home.rename(root / "old")
-                    replacement.rename(home)
-                with self.assertRaisesRegex(sources.SourceError, "Limits unavailable"):
-                    sources.scope_for("codex", process, env, pool)
+    def test_retargeting_codex_home_symlink_after_launch_cannot_expose_an_old_pool_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            codex = root / "codex"; codex.touch(); codex.chmod(0o755)
+            home, original, replacement = (root / name for name in ("seat", "openai", "pool"))
+            original.mkdir()
+            replacement.mkdir()
+            home.symlink_to(original, target_is_directory=True)
+            (original / "config.toml").write_text('model_provider = "openai"\n')
+            (replacement / "config.toml").write_text('model_provider = "custom"\n[model_providers.custom]\n'
+                                                     'base_url = "https://proxy.example.com/backend-api/codex"\n')
+            started_ns = max(path.stat().st_ctime_ns for path in (root, original, replacement / "config.toml"))
+            process = {"argv": ["codex"], "executable": str(codex), "started_ns": started_ns}
+            env = {"HOME": tmp, "CODEX_HOME": str(home)}
+            pool = self.scope()
+            self.assertEqual(sources.scope_for("codex", process, env, pool)["provider"], "codex")
+            time.sleep(.02)
+            home.unlink()
+            home.symlink_to(replacement, target_is_directory=True)
+            with self.assertRaisesRegex(sources.SourceError, "Limits unavailable"):
+                sources.scope_for("codex", process, env, pool)
+
+    @needs_tomllib
+    def test_swapped_codex_home_invalidates_the_config_read_during_confirmation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            codex = root / "codex"; codex.touch(); codex.chmod(0o755)
+            home, replacement = root / "seat", root / "replacement"
+            home.mkdir()
+            replacement.mkdir()
+            (home / "config.toml").write_text('model_provider = "custom"\n[model_providers.custom]\n'
+                                              'base_url = "https://proxy.example.com/backend-api/codex"\n')
+            (replacement / "config.toml").write_text('model_provider = "openai"\n')
+            process = {"pid": 101, "argv": ["codex"]}
+            pane = {"foreground_processes": [process]}
+            with patch.object(runtime, "process_environment", return_value={"HOME": tmp, "CODEX_HOME": str(home)}), \
+                    patch.object(runtime, "process_start", return_value="started"), \
+                    patch.object(runtime, "process_start_ns", return_value=2**63 - 1), \
+                    patch.object(runtime, "process_executable", return_value=str(codex)):
+                checked = usage.inspect_process("codex", pane, self.scope())
+                self.assertEqual(checked["scope"]["row"], "teamclaude_codex")
+                home.rename(root / "old")
+                replacement.rename(home)
+                with self.assertRaisesRegex(sources.SourceError, "Account unknown"):
+                    usage.confirm_process(checked, lambda: pane)
 
     def scope(self, **overrides):
         return sources.configured_teamclaude_scope(dict(
@@ -1012,6 +1104,28 @@ class ConfiguredFuguTests(unittest.TestCase):
         Path(process["executable"]).touch(); Path(process["executable"]).chmod(0o700)
         opened = sources.scope_for("codex", process, self.env)
         self.assertEqual(scope["key"], opened["key"])
+
+    @needs_tomllib
+    def test_deep_unrelated_codex_provider_tables_keep_the_configured_fugu_row(self):
+        table = "[model_providers.other." + ".".join(["nested"] * 1100) + "]\n"
+        (self.root / "config.toml").write_text(self.provider + table + "old = true\n")
+        (self.root / "fugu.config.toml").write_text('model_provider = "sakana"\n' + table + "new = true\n")
+        shared = self.home / "shared"
+        server = {"key": "server", "lifetime": "one"}
+        collector = usage.Collector(self.home / "state", shared, "herdr", server)
+        self.addCleanup(collector.close)
+        field.write_json(shared / "usage-preferences.json", {"excluded_providers": ["teamclaude"]})
+        with patch.dict(os.environ, self.env, clear=True), \
+                patch.object(runtime, "server_identity", return_value=server), \
+                patch.object(field, "snapshot", return_value=([], [], [])):
+            collector.scan()
+            rows = collector.write()["rows"]
+            self.assertEqual([(row["provider"], row["state"]) for row in rows], [("fugu", "Reading usage")])
+            (self.root / "config.toml").write_text("value = " + "[" * 1100 + "0" + "]" * 1100)
+            collector.scan()
+            rows = collector.write()["rows"]
+            self.assertEqual([(row["provider"], row["state"]) for row in rows], [("fugu", "Account unknown")])
+            self.assertFalse(collector.scan_error)
 
     @needs_tomllib
     def test_standalone_modern_and_legacy_profiles_use_the_same_settings(self):

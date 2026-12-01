@@ -168,13 +168,21 @@ def codex_profile_path(root: Path, name: str) -> Path:
 
 def merge_toml_tables(base: dict, override: dict) -> dict:
     merged = dict(base)
-    for key, value in override.items():
-        previous = merged.get(key)
-        merged[key] = merge_toml_tables(previous, value) if isinstance(previous, dict) and isinstance(value, dict) else value
+    pending = [(merged, override)]
+    while pending:
+        table, layer = pending.pop()
+        for key, value in layer.items():
+            previous = table.get(key)
+            if isinstance(previous, dict) and isinstance(value, dict):
+                child = dict(previous)
+                table[key] = child
+                pending.append((child, value))
+            else:
+                table[key] = value
     return merged
 
 
-def codex_settings(root: Path, profile: list[str], optional: bool = False) -> tuple | None:
+def codex_settings(root: Path, profile: list[str], optional: bool = False, *, for_pool: bool = False) -> tuple | None:
     config = root / "config.toml"
     modern = codex_profile_path(root, profile[0]) if profile else None
     files = [root / "auth.json", config]
@@ -194,7 +202,7 @@ def codex_settings(root: Path, profile: list[str], optional: bool = False) -> tu
         raise SourceError(NEEDS_PYTHON) from None
     try:
         data = tomllib.loads(config.read_text(encoding="utf-8")) if config.exists() else {}
-    except ValueError:
+    except (ValueError, RecursionError):
         if optional and not (root / "fugu.config.toml").exists():
             return None
         raise
@@ -223,7 +231,7 @@ def codex_settings(root: Path, profile: list[str], optional: bool = False) -> tu
     providers = data.get("model_providers") or {}
     if not isinstance(providers, dict):
         raise SourceError("Account unknown")
-    providers = merge_toml_tables(providers, extra)
+    providers = merge_toml_tables(providers, extra) if for_pool else dict(providers, **extra)
     return data, selected, providers, files
 
 
@@ -287,7 +295,7 @@ def configured_fugu_scope(env: dict[str, str]) -> dict | None:
     except SourceError as exc:
         exc.provider = "fugu"
         raise
-    except (OSError, ValueError, TypeError, KeyError, AttributeError, ImportError):
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, ImportError):
         raise SourceError("Account unknown", provider="fugu") from None
 
 
@@ -453,35 +461,25 @@ def codex_options(argv: list, for_pool: bool = False) -> tuple[list[str], str | 
 
 
 def codex_config_stamps(path: Path, started_ns: int, links: int = 0) -> list:
-    stamps = []
-    parent = None
     for part in (*reversed(path.parents), path):
         try:
             info = part.lstat()
         except FileNotFoundError:
-            # A legacy profile can apply only if the modern file was also
-            # absent at startup.
-            if part != path or parent is None or parent.st_mtime_ns > started_ns:
-                raise SourceError("Account unknown") from None
-            return [*stamps, []]
+            return [[]]
         is_link = stat.S_ISLNK(info.st_mode)
-        if is_link or part == path:
-            if max(info.st_mtime_ns, info.st_ctime_ns) > started_ns:
+        if not is_link and part != path:
+            continue
+        if max(info.st_mtime_ns, info.st_ctime_ns) > started_ns:
+            raise SourceError("Account unknown")
+        entry = stat_stamp(info)
+        if not is_link:
+            if not stat.S_ISREG(info.st_mode):
                 raise SourceError("Account unknown")
-            stamps.append(stat_stamp(info))
-            if is_link:
-                if links >= 40:
-                    raise SourceError("Account unknown")
-                target = part.parent / os.readlink(part) / path.relative_to(part)
-                return stamps + codex_config_stamps(target, started_ns, links + 1)
-        else:
-            # A directory move updates both the entry's ctime and its
-            # parent's mtime. Ordinary state writes inside it touch only it.
-            if parent is not None and min(parent.st_mtime_ns, info.st_ctime_ns) > started_ns:
-                raise SourceError("Account unknown")
-            stamps.append([info.st_dev, info.st_ino])
-            parent = info
-    return stamps
+            return [entry]
+        if links >= 40:
+            raise SourceError("Account unknown")
+        target = part.parent / os.readlink(part) / path.relative_to(part)
+        return [entry, *codex_config_stamps(target, started_ns, links + 1)]
 
 
 def codex_route_stamp(files: list[str], started_ns: int) -> str:
@@ -492,18 +490,23 @@ def codex_pool_scope(root: Path, argv: list, pool: dict, started_ns: int | None)
     if started_ns is None:
         return None
     try:
+        # A saved thread or app server can keep a provider chosen elsewhere.
+        if any(str(arg) in ("resume", "fork", "agents", "app-server", "exec-server", "remote-control",
+                            "--ignore-user-config")
+               for arg in argv[1:]):
+            return None
         profile, effective_provider = codex_options(argv, for_pool=True)
         files = [str(root / "config.toml")]
         if profile:
             files.append(str(codex_profile_path(root, profile[0])))
         seat_route = {"files": files, "started_ns": started_ns, "stamp": codex_route_stamp(files, started_ns)}
-        _, selected, providers, _ = codex_settings(root, profile)
+        _, selected, providers, _ = codex_settings(root, profile, for_pool=True)
         provider = providers.get(effective_provider or selected.get("model_provider", "openai"))
         base_url = provider.get("base_url") if isinstance(provider, dict) else None
         if isinstance(base_url, str) and teamclaude_origin(base_url, ("/backend-api/codex", "/backend-api/codex/")) == pool["origin"]:
             return dict(configured_teamclaude_codex_scope(pool), seat_route=seat_route)
-    except (SourceError, OSError, ValueError):
-        pass
+    except Exception:
+        return None
     return None
 
 
@@ -550,7 +553,7 @@ def _scope_for(provider: str, process: dict, env: dict[str, str], pool: dict | N
         profile, _ = codex_options(argv)
         try:
             data, selected, providers, files = codex_settings(root, profile)
-        except (ImportError, ValueError):
+        except (ImportError, ValueError, RecursionError):
             raise SourceError("Account unknown") from None
         provider_config = providers.get(selected.get("model_provider", "openai")) or {}
         if not isinstance(provider_config, dict):

@@ -200,6 +200,12 @@ def process_start_ns(marker: str) -> int | None:
         if sys.platform == "darwin":
             seconds, micros = map(int, marker.split(":"))
             return seconds * 10**9 + micros * 1000
+        if sys.platform == "win32":
+            ticks = int(marker)
+            # FILETIME counts 100 ns ticks from 1601. File stat uses Unix time.
+            unix_epoch = 116444736000000000
+            if unix_epoch <= ticks < 2**64:
+                return (ticks - unix_epoch) * 100
     except (AttributeError, OSError, ValueError, ZeroDivisionError):
         pass
     return None

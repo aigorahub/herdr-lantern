@@ -597,6 +597,8 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
         pool_widths = [8, 11, *widths[2:]]
     elif show_resets:
         pool_widths = [8, 6, 6, 16]
+    elif width < 22:
+        pool_widths = [width - 14, 6, 6]
     else:
         pool_widths = [8, width - 16, 6]
 
@@ -672,9 +674,8 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
         return text
 
     teamclaude_stale = False
-    # A pooled row with no readings and a failed read names the failure instead.
     failed = {row.get("state") for row in snapshot.get("rows", [])
-              if row["provider"] in TEAMCLAUDE and not row.get("windows")} - {"Measured", "Reading usage"}
+              if row["provider"] in TEAMCLAUDE} - {None, "Measured", "Reading usage"}
     order = {name: i for i, name in enumerate(("Claude", "OpenAI", "TC pool", "TC Codex", "Grok", "Google", "Fugu"))}
     waiting = []
     for name in sorted(services, key=lambda key: (order.get(key, 99), key)):
@@ -702,7 +703,10 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
                         selected[label] = (value, outdated, {reset})
                     elif value["remaining"] == previous[0]["remaining"]:
                         selected[label] = (previous[0], previous[1] or outdated, previous[2] | {reset})
-        values, codes = [name], ["1"]
+        label = name
+        if pooled and len(name) > pool_widths[0]:
+            label = "TC Cdx" if name == "TC Codex" else "TC Cld"
+        values, codes = [label], ["1"]
         for label in ("session", "week"):
             value, outdated, _ = selected.get(label, (None, False, set()))
             stale = stale or outdated
@@ -760,8 +764,11 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
         if configuration_errors:
             footer = ", ".join(sorted(configuration_errors)) + "."
         elif failed:
-            word = "denied" if "Sign in required" in failed else "failed"
-            footer = f"TC {word}, * stale" if teamclaude_stale else f"TeamClaude: {word}"
+            statuses = ["denied"] if "Sign in required" in failed else []
+            if failed - {"Sign in required"}:
+                statuses.append("failed")
+            status = ", ".join(statuses)
+            footer = f"TC {status}, * stale" if teamclaude_stale else f"TeamClaude: {status}"
         else:
             footer = "TeamClaude (* stale)" if teamclaude_stale else "Source: TeamClaude."
         infos.insert(0, footer)
