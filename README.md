@@ -325,8 +325,7 @@ report resets show --, and a service with none shows 0. Expires shows -- when
 Codex doesn't list every reset, a date can't be read or has passed, or another
 login of that service hasn't reported resets, even one still being read, so
 the oldest is never guessed, and No expiry when they don't expire. Panes under
-69 columns (70 with `TC Codex`) keep the table as it is and add one line,
-such as "OpenAI: 2
+69 columns keep the table as it is and add one line, such as "OpenAI: 2
 resets. The oldest expires Oct 22." Lantern never spends a reset.
 Each period shows its lowest remaining percentage across that service's
 limits and login profiles. It never adds percentages. This is a conservative
@@ -396,9 +395,13 @@ rows. Excluding `claude` hides native Claude and `TC pool`. Excluding
 A Codex seat counts toward `TC Codex` when its effective model provider's
 `base_url` uses the pool's scheme, host, and port with the path
 `/backend-api/codex`, optionally followed by a slash. Lantern checks
-`config.toml`, the selected profile, and `-c model_provider=<name>`.
-Overrides outside the supported settings prevent binding. Binding requires
-Python 3.11 or later and checks local settings only. Codex managed
+`config.toml`, the selected profile, and overrides such as
+`-c model_provider=<name>`, `--config model_provider=<name>`, or
+`--config=model_provider=<name>`. Overrides outside the supported settings
+prevent binding. Lantern checks the config files and their paths against the
+Codex process start. A change after launch or an unknown start time leaves
+the seat unbound. Restart Codex after editing its route.
+Binding requires Python 3.11 or later and checks local settings only. Codex managed
 requirements can override the local route. Unbound seats keep their usual
 OpenAI readings or notices. The row reports total pool quota regardless of
 which account serves a bound seat. Claude seats, Codex seats using a remote

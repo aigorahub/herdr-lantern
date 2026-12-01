@@ -11,8 +11,9 @@ All notable changes to Lantern, by Elves are documented here.
   The Codex pool averages enabled Codex subscription accounts with a reading
   for that window.
 - Codex seats whose effective provider points to the configured TeamClaude
-  Codex route count toward `TC Codex`. Other seats keep their usual OpenAI
-  readings or notices.
+  Codex route count toward `TC Codex` when their config predates the running
+  process. Both `-c` and inline or separate `--config` overrides are supported.
+  Other seats keep their usual OpenAI readings or notices.
 
 ### Fixed
 
