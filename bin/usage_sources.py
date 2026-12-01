@@ -157,10 +157,25 @@ def scope_for(provider: str, process: dict, env: dict[str, str], pool: dict | No
         raise SourceError("Account unknown", provider=hint) from None
 
 
+def codex_profile_path(root: Path, name: str) -> Path:
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
+        raise SourceError("Account unknown")
+    return root / f"{name}.config.toml"
+
+
+def merge_toml_tables(base: dict, override: dict) -> dict:
+    merged = dict(base)
+    for key, value in override.items():
+        previous = merged.get(key)
+        merged[key] = merge_toml_tables(previous, value) if isinstance(previous, dict) and isinstance(value, dict) else value
+    return merged
+
+
 def codex_settings(root: Path, profile: list[str], optional: bool = False) -> tuple | None:
     config = root / "config.toml"
+    modern = codex_profile_path(root, profile[0]) if profile else None
     files = [root / "auth.json", config]
-    if not config.exists() and not (profile and (root / f"{profile[0]}.config.toml").is_file()):
+    if not config.exists() and not (modern and modern.is_file()):
         if optional:
             return None
         if profile:
@@ -171,7 +186,7 @@ def codex_settings(root: Path, profile: list[str], optional: bool = False) -> tu
     except ImportError:
         # Codex settings are TOML, which Python reads from 3.11 on. Without
         # them a configured Fugu profile is only known from its own file.
-        if optional and not (profile and (root / f"{profile[0]}.config.toml").is_file()):
+        if optional and not (modern and modern.is_file()):
             return None
         raise SourceError(NEEDS_PYTHON) from None
     try:
@@ -182,11 +197,8 @@ def codex_settings(root: Path, profile: list[str], optional: bool = False) -> tu
         raise
     selected = data
     extra = {}
-    if profile:
-        if not re.fullmatch(r"[A-Za-z0-9_-]+", profile[0]):
-            raise SourceError("Account unknown")
+    if modern is not None:
         profiles = data.get("profiles") or {}
-        modern = root / f"{profile[0]}.config.toml"
         if optional and not modern.is_file() and (not isinstance(profiles, dict)
                                                   or not isinstance(profiles.get(profile[0]), dict)):
             return None
@@ -208,7 +220,7 @@ def codex_settings(root: Path, profile: list[str], optional: bool = False) -> tu
     providers = data.get("model_providers") or {}
     if not isinstance(providers, dict):
         raise SourceError("Account unknown")
-    providers = dict(providers, **extra)
+    providers = merge_toml_tables(providers, extra)
     return data, selected, providers, files
 
 
@@ -276,29 +288,41 @@ def configured_fugu_scope(env: dict[str, str]) -> dict | None:
         raise SourceError("Account unknown", provider="fugu") from None
 
 
+def teamclaude_origin(url: str, paths: tuple[str, ...]) -> str:
+    if "?" in url or "#" in url or any(not 33 <= ord(char) <= 126 for char in url):
+        raise ValueError("Invalid TeamClaude URL")
+    parsed = urllib.parse.urlsplit(url)
+    if (not re.fullmatch(r"(?:[A-Za-z0-9.-]+|\[[A-Fa-f0-9:.]+\])(?::[0-9]+)?", parsed.netloc)
+            or parsed.path not in paths
+            or parsed.scheme != "https" and not (
+                parsed.scheme == "http" and parsed.hostname in ("127.0.0.1", "::1", "localhost"))):
+        raise ValueError("Invalid TeamClaude URL")
+    # urllib decodes the request authority. Build it only from validated parts.
+    port = parsed.port
+    host = parsed.hostname
+    authority = f"[{host}]" if ":" in host else host
+    default_port = 443 if parsed.scheme == "https" else 80
+    if port is not None and port != default_port:
+        authority += f":{port}"
+    return f"{parsed.scheme}://{authority}"
+
+
 def configured_teamclaude_scope(env: dict[str, str]) -> dict | None:
     """Read only the explicitly selected proxy; never infer it from a model URL."""
     url = env.get("LANTERN_TEAMCLAUDE_URL")
     if not url:
         return None
     try:
-        parsed = urllib.parse.urlsplit(url)
-        _ = parsed.port  # Validate an explicit port before accepting the origin.
+        origin = teamclaude_origin(url, ("", "/"))
     except ValueError:
         raise SourceError("Invalid TeamClaude URL") from None
-    if (not parsed.hostname or parsed.username is not None or parsed.password is not None
-            or "?" in url or "#" in url or parsed.path not in ("", "/")
-            or any(char.isspace() or ord(char) < 32 or ord(char) > 126 for char in url)
-            or parsed.scheme != "https" and not (
-                parsed.scheme == "http" and parsed.hostname in ("127.0.0.1", "::1", "localhost"))):
-        raise SourceError("Invalid TeamClaude URL")
     credential = env.get("LANTERN_TEAMCLAUDE_API_KEY")
     if not credential:
         raise SourceError("TeamClaude API key missing")
     if any(ord(char) < 32 or ord(char) > 126 for char in credential):
         raise SourceError("Invalid TeamClaude API key")
     scope = {"provider": "teamclaude", "env": {}, "files": [],
-             "url": url.rstrip("/") + "/teamclaude/quota", "api_key": credential}
+             "origin": origin, "url": origin + "/teamclaude/quota", "api_key": credential}
     scope["stamp"] = current_stamp(scope)
     scope["key"] = runtime.digest(["teamclaude-pool-v2", scope["url"], credential])
     return scope
@@ -318,9 +342,13 @@ def teamclaude_windows(contributions: dict) -> list:
             continue
         resets = [epoch(number(reset) / 1000) for _, _, reset in values if number(reset) is not None]
         resets = [reset for reset in resets if reset is not None]
-        total = sum(weight for _, weight, _ in values)
+        # Normalize first so finite weights cannot overflow their total.
+        largest = max(weight for _, weight, _ in values)
+        weighted = [(used, weight / largest) for used, weight, _ in values]
+        total = math.fsum(weight for _, weight in weighted)
+        used = math.fsum(value * weight for value, weight in weighted) / total
         windows.append({"id": period, "label": label, "minutes": minutes,
-                        "remaining": round(100 * (1 - sum(used * weight for used, weight, _ in values) / total), 1),
+                        "remaining": round(100 * (1 - used), 1),
                         "reset_at": min(resets) if resets else None, "reset_text": ""})
     return windows
 
@@ -389,18 +417,51 @@ def current_native_claude(home: str, deleted: str) -> str:
     return str(current)
 
 
-def teamclaude_origin(url: str) -> tuple:
-    parsed = urllib.parse.urlsplit(url)
-    if parsed.scheme not in ("http", "https") or not parsed.hostname or parsed.username is not None or parsed.password is not None:
-        raise ValueError("Invalid origin")
-    port = parsed.port
-    return parsed.scheme, parsed.hostname.lower(), port if port is not None else (443 if parsed.scheme == "https" else 80)
+def codex_options(argv: list, for_pool: bool = False) -> tuple[list[str], str | None]:
+    profile, effective_provider = [], None
+    for index, value in enumerate(argv):
+        if for_pool and value == "--":
+            break
+        if for_pool and isinstance(value, str):
+            if value == "--remote" or value.startswith("--remote="):
+                raise SourceError("Account unknown")
+            if value.startswith(("-c", "-p")) and value not in ("-c", "-p"):
+                raise SourceError("Account unknown")
+        if value in ("-p", "--profile"):
+            if index + 1 >= len(argv):
+                raise SourceError("Account unknown")
+            profile = [str(argv[index + 1])]
+        elif str(value).startswith("--profile="):
+            profile = [str(value).split("=", 1)[1]]
+        if value in ("-c", "--config"):
+            setting = str(argv[index + 1]) if index + 1 < len(argv) else ""
+            match = re.fullmatch(r"""model_provider\s*=\s*(?:"([\w-]+)"|'([\w-]+)'|([\w-]+))\s*""", setting) if for_pool else None
+            if match:
+                effective_provider = next(group for group in match.groups() if group is not None)
+            elif not re.match(r'^(model|model_reasoning_effort|approval_policy|sandbox_mode|service_tier)\s*=', setting):
+                raise SourceError("Account unknown")
+        elif str(value).startswith("--config="):
+            raise SourceError("Account unknown")
+    return profile, effective_provider
 
 
-def teamclaude_codex_origin(url: str) -> tuple:
-    if "?" in url or "#" in url or urllib.parse.urlsplit(url).path not in ("/backend-api/codex", "/backend-api/codex/"):
-        raise ValueError("Invalid Codex route")
-    return teamclaude_origin(url)
+def codex_pool_scope(root: Path, argv: list, pool: dict) -> dict | None:
+    try:
+        profile, effective_provider = codex_options(argv, for_pool=True)
+        files = [str(root / "config.toml")]
+        if profile:
+            files.append(str(codex_profile_path(root, profile[0])))
+        scope = configured_teamclaude_codex_scope(pool)
+        # A missing profile file also matters: creating it supersedes a legacy profile.
+        seat_stamp = current_stamp({**scope, "files": files})
+        _, selected, providers, _ = codex_settings(root, profile)
+        provider = providers.get(effective_provider or selected.get("model_provider", "openai"))
+        base_url = provider.get("base_url") if isinstance(provider, dict) else None
+        if isinstance(base_url, str) and teamclaude_origin(base_url, ("/backend-api/codex", "/backend-api/codex/")) == pool["origin"]:
+            return dict(scope, seat_files=files, seat_stamp=seat_stamp)
+    except (SourceError, ValueError):
+        pass
+    return None
 
 
 def _scope_for(provider: str, process: dict, env: dict[str, str], pool: dict | None = None) -> dict:
@@ -439,46 +500,15 @@ def _scope_for(provider: str, process: dict, env: dict[str, str], pool: dict | N
     profile = []
     if provider == "codex":
         root = Path(native.get("CODEX_HOME", str(root / ".codex")))
-        effective_provider = None
-        for index, value in enumerate(argv):
-            if value == "--" and pool:
-                break
-            if pool and isinstance(value, str) and ((value.startswith("-c") and value != "-c")
-                                                     or (value.startswith("-p") and value != "-p")):
-                raise SourceError("Account unknown")
-            if value in ("-p", "--profile"):
-                if index + 1 >= len(argv):
-                    raise SourceError("Account unknown")
-                profile = [str(argv[index + 1])]
-            elif str(value).startswith("--profile="):
-                profile = [str(value).split("=", 1)[1]]
-            if value in ("-c", "--config"):
-                setting = str(argv[index + 1]) if index + 1 < len(argv) else ""
-                match = re.fullmatch(r"""model_provider\s*=\s*(?:"([\w-]+)"|'([\w-]+)'|([\w-]+))\s*""", setting)
-                if match and pool:
-                    effective_provider = next(group for group in match.groups() if group is not None)
-                elif not re.match(r'^(model|model_reasoning_effort|approval_policy|sandbox_mode|service_tier)\s*=', setting):
-                    raise SourceError("Account unknown")
-            elif str(value).startswith("--config="):
-                raise SourceError("Account unknown")
+        if pool:
+            pooled = codex_pool_scope(root, argv, pool)
+            if pooled:
+                return pooled
+        profile, _ = codex_options(argv)
         try:
             data, selected, providers, files = codex_settings(root, profile)
         except (ImportError, ValueError):
             raise SourceError("Account unknown") from None
-        provider_name = effective_provider or selected.get("model_provider", "openai")
-        provider_config = providers.get(provider_name)
-        base_url = provider_config.get("base_url") if isinstance(provider_config, dict) else None
-        try:
-            matches_pool = bool(pool and isinstance(base_url, str) and teamclaude_codex_origin(base_url) == teamclaude_origin(pool["url"]))
-        except ValueError:
-            matches_pool = False
-        if matches_pool:
-            scope = configured_teamclaude_codex_scope(pool)
-            scope["seat_files"] = [str(path) for path in files if path != root / "auth.json"]
-            scope["seat_stamp"] = current_stamp({**scope, "files": scope["seat_files"]})
-            return scope
-        if effective_provider:
-            raise SourceError("Account unknown")
         provider_config = providers.get(selected.get("model_provider", "openai")) or {}
         if not isinstance(provider_config, dict):
             raise SourceError("Account unknown")
@@ -938,7 +968,7 @@ def number(value: object) -> float | None:
     try:
         result = float(value)
         return result if math.isfinite(result) else None
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 
