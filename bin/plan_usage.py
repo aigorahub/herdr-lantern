@@ -72,6 +72,8 @@ def inspect_process(provider: str, before: dict, pool: dict | None = None) -> di
             raise sources.SourceError("Account unknown")
         env = runtime.process_environment(pid)
         process = dict(process, executable=runtime.process_executable(pid))
+        if pool and provider == "codex":
+            process["started_ns"] = runtime.process_start_ns(start)
         scope = sources.scope_for(provider, process, env, pool) if pool else sources.scope_for(provider, process, env)
         del env
     return {"process": process, "start": start, "scope": scope, "hint": hint}
@@ -96,7 +98,7 @@ def confirm_process(checked: dict, read_after) -> dict:
         if (current.get("argv") != process["argv"] or runtime.process_start(pid) != checked["start"]
                 or runtime.process_executable(pid) != process["executable"]
                 or sources.current_stamp(scope) != scope["stamp"]
-                or ("seat_files" in scope and sources.current_stamp({**scope, "files": scope["seat_files"]}) != scope["seat_stamp"])):
+                or ("seat_route" in scope and not seat_stamp_matches(scope["seat_route"]))):
             raise sources.SourceError("Account unknown")
     return dict(scope, process_identity=inspection_identity(checked))
 
@@ -136,6 +138,10 @@ def stamp_matches(scope: dict) -> bool:
         return False
 
 
+def seat_stamp_matches(route: dict) -> bool:
+    return sources.codex_route_stamp(route["files"], route["started_ns"]) == route["stamp"]
+
+
 def association_matches(record: dict | None, previous: dict, route: tuple | None, checked: dict | None) -> bool:
     if record is None or record["key"] not in previous or record["route"] != route:
         return False
@@ -149,7 +155,7 @@ def association_matches(record: dict | None, previous: dict, route: tuple | None
     try:
         return (runtime.process_start(pid) == identity["start"]
                 and runtime.process_executable(pid) == identity["executable"]
-                and (not record.get("seat_files") or sources.current_stamp({**previous[record["key"]]["scope"], "files": record["seat_files"]}) == record["seat_stamp"]))
+                and (not record["seat_route"] or seat_stamp_matches(record["seat_route"])))
     except Exception:
         return False
 
@@ -328,9 +334,8 @@ class Collector:
             else:
                 scope = dict(result)
                 identity = scope.pop("process_identity", None)
-                seat_files, seat_stamp = scope.pop("seat_files", None), scope.pop("seat_stamp", None)
                 record = {"key": scope["key"], "identity": identity, "route": route, "timeouts": 0,
-                          "seat_files": seat_files, "seat_stamp": seat_stamp}
+                          "seat_route": scope.pop("seat_route", None)}
             if (scope["provider"] == "teamclaude" and scope["key"] not in pool_keys) or scope["provider"] in excluded:
                 continue
             associations[association] = record
@@ -571,29 +576,30 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
                 saved["stale"] = True
     any_resets = any(saved and saved["count"] for saved in saved_by_service.values())
     teamclaude = any(row["provider"] in TEAMCLAUDE for row in snapshot["rows"])
-    service_width = 8 if "TC Codex" in services else 7
-    extra_service_width = service_width - 7
-    percent_width = 6 if teamclaude else 5
     show_resets = width >= 39
-    full_labels = width >= (50 if show_resets else 32) + extra_service_width
-    reset_columns = any_resets and full_labels and show_resets and width >= 69 + extra_service_width
+    full_labels = width >= (50 if show_resets else 32)
+    reset_columns = any_resets and full_labels and show_resets and width >= 69
     gap = "  " if full_labels else " "
-    widths = ([service_width, 12, 9] if full_labels else
-              [service_width, width - service_width - percent_width - 2, percent_width])
+    widths = [7, 12, 9] if full_labels else [7, width - 14, 5]
     heading = ["Service", "Session left", "Week left"] if full_labels else ["Service", "Sess", "Week"]
     if show_resets:
         gap = "  "
-        if full_labels:
-            widths.append(16)
-        else:
-            reset_width = min(16, width - service_width - 2 * percent_width - 6)
-            widths = [service_width, percent_width, percent_width, reset_width]
+        widths = [7, 12, 9, 16] if full_labels else [7, 5, 5, 16]
         heading.append("Week resets")
     elif not full_labels:
         lines.append("Percent left.")
     if reset_columns:
         widths += [6, 9]
         heading += ["Resets", "Expires"]
+    # The pool label and stale percentages need extra room without moving
+    # native columns or changing the widths at which reset credits appear.
+    if full_labels:
+        pool_widths = [8, 11, *widths[2:]]
+    elif show_resets:
+        pool_widths = [8, 6, 6, 16]
+    else:
+        pool_widths = [8, width - 16, 6]
+
     def align(text: str, index: int, size: int) -> str:
         if index in (1, 2, 4):
             return text.rjust(size)
@@ -604,13 +610,14 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
     notes = [] if show_resets or all(row["provider"] in TEAMCLAUDE for row in snapshot["rows"]) else ["Widen pane for weekly reset times."]
     infos = []
 
-    def add(cells: list[str], codes: list[str] | None = None):
-        parts = [textwrap.wrap(field.clean(cell, 500), width=w) or [""] for cell, w in zip(cells, widths)]
+    def add(cells: list[str], codes: list[str], pooled: bool):
+        columns = pool_widths if pooled else widths
+        spacing = " " if pooled and not full_labels else gap
+        parts = [textwrap.wrap(field.clean(cell, 500), width=w) or [""] for cell, w in zip(cells, columns)]
         for index in range(max(map(len, parts))):
             values = [part[index] if index < len(part) else "" for part in parts]
-            lines.append(gap.join(style(align(value, i, w), (codes or [""] * len(widths))[i])
-                                    if (codes or [""] * len(widths))[i] else align(value, i, w)
-                                    for i, (value, w) in enumerate(zip(values, widths))).rstrip())
+            lines.append(spacing.join(style(align(value, i, w), codes[i]) if codes[i] else align(value, i, w)
+                                      for i, (value, w) in enumerate(zip(values, columns))).rstrip())
 
     def period(value: dict) -> str | None:
         minutes = value.get("minutes")
@@ -732,7 +739,7 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
         if reset_columns:
             values += [("--*" if saved["stale"] else str(saved["count"])) if saved else "--", expiry(saved)]
             codes += ["" if saved else "2", "2" if values[-1] == "--" else ""]
-        add(values, codes)
+        add(values, codes, pooled)
         if any_resets and not reset_columns and saved and saved["count"] and not saved["stale"]:
             infos.append(reset_note(name, saved))
         if pooled:

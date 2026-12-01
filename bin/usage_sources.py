@@ -64,10 +64,13 @@ class SourceError(RuntimeError):
         self.provider = provider
 
 
+def stat_stamp(info: os.stat_result) -> list:
+    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+
+
 def stamp(path: Path) -> list:
     try:
-        stat = path.stat()
-        return [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
+        return stat_stamp(path.stat())
     except FileNotFoundError:
         return []
 
@@ -435,31 +438,71 @@ def codex_options(argv: list, for_pool: bool = False) -> tuple[list[str], str | 
             profile = [str(value).split("=", 1)[1]]
         if value in ("-c", "--config"):
             setting = str(argv[index + 1]) if index + 1 < len(argv) else ""
-            match = re.fullmatch(r"""model_provider\s*=\s*(?:"([\w-]+)"|'([\w-]+)'|([\w-]+))\s*""", setting) if for_pool else None
-            if match:
-                effective_provider = next(group for group in match.groups() if group is not None)
-            elif not re.match(r'^(model|model_reasoning_effort|approval_policy|sandbox_mode|service_tier)\s*=', setting):
-                raise SourceError("Account unknown")
         elif str(value).startswith("--config="):
+            if not for_pool:
+                raise SourceError("Account unknown")
+            setting = str(value).split("=", 1)[1]
+        else:
+            continue
+        match = re.fullmatch(r"""model_provider\s*=\s*(?:"([\w-]+)"|'([\w-]+)'|([\w-]+))\s*""", setting) if for_pool else None
+        if match:
+            effective_provider = next(group for group in match.groups() if group is not None)
+        elif not re.match(r'^(model|model_reasoning_effort|approval_policy|sandbox_mode|service_tier)\s*=', setting):
             raise SourceError("Account unknown")
     return profile, effective_provider
 
 
-def codex_pool_scope(root: Path, argv: list, pool: dict) -> dict | None:
+def codex_config_stamps(path: Path, started_ns: int, links: int = 0) -> list:
+    stamps = []
+    parent = None
+    for part in (*reversed(path.parents), path):
+        try:
+            info = part.lstat()
+        except FileNotFoundError:
+            # A legacy profile can apply only if the modern file was also
+            # absent at startup.
+            if part != path or parent is None or parent.st_mtime_ns > started_ns:
+                raise SourceError("Account unknown") from None
+            return [*stamps, []]
+        is_link = stat.S_ISLNK(info.st_mode)
+        if is_link or part == path:
+            if max(info.st_mtime_ns, info.st_ctime_ns) > started_ns:
+                raise SourceError("Account unknown")
+            stamps.append(stat_stamp(info))
+            if is_link:
+                if links >= 40:
+                    raise SourceError("Account unknown")
+                target = part.parent / os.readlink(part) / path.relative_to(part)
+                return stamps + codex_config_stamps(target, started_ns, links + 1)
+        else:
+            # A directory move updates both the entry's ctime and its
+            # parent's mtime. Ordinary state writes inside it touch only it.
+            if parent is not None and min(parent.st_mtime_ns, info.st_ctime_ns) > started_ns:
+                raise SourceError("Account unknown")
+            stamps.append([info.st_dev, info.st_ino])
+            parent = info
+    return stamps
+
+
+def codex_route_stamp(files: list[str], started_ns: int) -> str:
+    return runtime.digest([codex_config_stamps(Path(file), started_ns) for file in files])
+
+
+def codex_pool_scope(root: Path, argv: list, pool: dict, started_ns: int | None) -> dict | None:
+    if started_ns is None:
+        return None
     try:
         profile, effective_provider = codex_options(argv, for_pool=True)
         files = [str(root / "config.toml")]
         if profile:
             files.append(str(codex_profile_path(root, profile[0])))
-        scope = configured_teamclaude_codex_scope(pool)
-        # A missing profile file also matters: creating it supersedes a legacy profile.
-        seat_stamp = current_stamp({**scope, "files": files})
+        seat_route = {"files": files, "started_ns": started_ns, "stamp": codex_route_stamp(files, started_ns)}
         _, selected, providers, _ = codex_settings(root, profile)
         provider = providers.get(effective_provider or selected.get("model_provider", "openai"))
         base_url = provider.get("base_url") if isinstance(provider, dict) else None
         if isinstance(base_url, str) and teamclaude_origin(base_url, ("/backend-api/codex", "/backend-api/codex/")) == pool["origin"]:
-            return dict(scope, seat_files=files, seat_stamp=seat_stamp)
-    except (SourceError, ValueError):
+            return dict(configured_teamclaude_codex_scope(pool), seat_route=seat_route)
+    except (SourceError, OSError, ValueError):
         pass
     return None
 
@@ -501,7 +544,7 @@ def _scope_for(provider: str, process: dict, env: dict[str, str], pool: dict | N
     if provider == "codex":
         root = Path(native.get("CODEX_HOME", str(root / ".codex")))
         if pool:
-            pooled = codex_pool_scope(root, argv, pool)
+            pooled = codex_pool_scope(root, argv, pool, process.get("started_ns"))
             if pooled:
                 return pooled
         profile, _ = codex_options(argv)
