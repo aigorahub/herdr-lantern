@@ -398,14 +398,15 @@ A Codex seat counts toward `TC Codex` when its effective model provider's
 `config.toml`, the selected profile, and overrides such as
 `-c model_provider=<name>`, `--config model_provider=<name>`, or
 `--config=model_provider=<name>`. Overrides outside the supported settings
-prevent binding. Lantern checks the config files and their paths against the
-Codex process start. A change after launch or an unknown start time leaves
-the seat unbound. Restart Codex after editing its route.
+prevent binding. Lantern checks config file and symlink timestamps against
+the Codex process start. A config change after launch or an unknown start time
+leaves the seat unbound. Restart Codex after editing its route.
 Binding requires Python 3.11 or later and checks local settings only. Codex managed
 requirements can override the local route. Unbound seats keep their usual
 OpenAI readings or notices. The row reports total pool quota regardless of
-which account serves a bound seat. Claude seats, Codex seats using a remote
-app server, and seats connected only through `HTTPS_PROXY` have no pool binding.
+which account serves a bound seat. Claude seats, Codex commands that reopen
+or fork saved threads, Codex seats using a remote app server, and seats
+connected only through `HTTPS_PROXY` have no pool binding.
 
 Set the URL to an HTTPS origin using an ASCII hostname, including punycode,
 or a bracketed IPv6 literal. Use plain HTTP for loopback proxies only. Reads
@@ -419,8 +420,9 @@ location, so include public roots too.
 The private snapshot stores normalized quota and a hashed binding. A change
 to the origin or API key drops the old binding. The pool footer names the
 source and shows configuration and read errors. HTTP 401 and 403 clear the
-affected row's cached reading and report denial. Other read failures retain
-the previous value and mark it stale.
+affected row's cached reading and report denial. Other read failures keep
+the previous value, mark it stale, and report the failed refresh alongside
+`* stale` in the footer.
 
 An asterisk marks a reading when two minutes have passed since Lantern read
 TeamClaude, a refresh or Herdr scan fails, or the earliest known reset among
