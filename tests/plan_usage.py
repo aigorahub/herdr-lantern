@@ -528,7 +528,7 @@ class TeamClaudeTests(unittest.TestCase):
         self.assertNotIn("Widen pane", usage.render({"rows": rows}, width=30))
         self.assertIn("Widen pane", usage.render({"rows": rows + [{"provider": "grok", "state": "Reading usage"}]}, width=30))
 
-    def test_restart_keeps_prior_pool_rows_then_reports_failed_read(self):
+    def test_restart_keeps_prior_pool_rows_without_old_seat_counts_then_reports_failed_read(self):
         env = {"LANTERN_TEAMCLAUDE_URL": "https://proxy.example.com", "LANTERN_TEAMCLAUDE_API_KEY": "key"}
         for legacy in (False, True):
             with self.subTest(legacy=legacy), tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, env, clear=True):
@@ -539,14 +539,23 @@ class TeamClaudeTests(unittest.TestCase):
                 original.validated = True
                 original.bindings = {scope["key"]: {"scope": scope, "tabs": set()} for scope in (pool, codex)}
                 original.write(); original.close()
+                path = root / "shared" / "snapshot.json"
+                snapshot = json.loads(path.read_text())
+                for member in snapshot["membership"]:
+                    member["tabs"] = ["old-seat"]
+                for row in snapshot["rows"]:
+                    row["tabs"] = 1
                 if legacy:
-                    path = root / "shared" / "snapshot.json"
-                    snapshot = json.loads(path.read_text()); snapshot.pop("membership")
+                    snapshot.pop("membership")
                     snapshot["rows"] = [row for row in snapshot["rows"] if row["provider"] == "teamclaude"]
-                    path.write_text(json.dumps(snapshot))
+                path.write_text(json.dumps(snapshot))
+                self.assertTrue(all(row["tabs"] == 0 for row in usage.cached_snapshot(root / "shared", server)["rows"]))
                 collector = usage.Collector(root / "state", root / "shared", "herdr", server)
                 self.addCleanup(collector.close)
-                output = usage.render(collector.write())
+                before_scan = collector.write()
+                self.assertTrue(all(row["tabs"] == 0 for row in before_scan["rows"]))
+                self.assertTrue(all(not member["tabs"] for member in before_scan["membership"]))
+                output = usage.render(before_scan)
                 self.assertIn("Source", output)
                 self.assertNotIn("failed", output)
                 with patch.object(runtime, "server_identity", return_value=server), \
@@ -668,35 +677,91 @@ class TeamClaudeTests(unittest.TestCase):
         self.assertTrue(any(line.count("89.9%*") == 2 for line in output.splitlines()), output)
         self.assertTrue(all(len(line) <= 21 for line in output.splitlines()), output)
 
-    def test_routed_codex_tabs_can_join_and_leave_during_a_pool_read(self):
+    @needs_tomllib
+    def test_proxied_codex_tabs_keep_native_notices_and_pool_total_has_no_seats(self):
         env = {"LANTERN_TEAMCLAUDE_URL": "https://proxy.example.com", "LANTERN_TEAMCLAUDE_API_KEY": "key"}
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, env, clear=True):
             root = Path(tmp); server = {"key": "server", "lifetime": "one"}
+            executable = root / "codex"
+            executable.touch()
+            executable.chmod(0o755)
+            (root / "config.toml").write_text(
+                'model_provider = "proxy"\n[model_providers.proxy]\n'
+                'base_url = "https://proxy.example.com/backend-api/codex"\n'
+            )
             scope = sources.configured_teamclaude_codex_scope(sources.configured_teamclaude_scope(env))
             collector = usage.Collector(root / "state", root / "shared", "herdr", server)
             self.addCleanup(collector.close)
             tabs = []
             agent = {"agent": "codex", "tab_id": "a", "pane_id": "p", "agent_status": "done"}
+            process = {"pid": 101, "argv": ["codex"]}
+            pane = {"foreground_processes": [process]}
             with patch.object(runtime, "server_identity", return_value=server), \
                     patch.object(field, "snapshot", return_value=(tabs, [agent], [])), \
-                    patch.object(usage, "verified_scope", return_value=scope), \
+                    patch.object(field, "control", return_value={"process_info": pane}), \
+                    patch.object(runtime, "process_environment", return_value={"HOME": tmp, "CODEX_HOME": tmp}), \
+                    patch.object(runtime, "process_start", return_value="started"), \
+                    patch.object(runtime, "process_executable", return_value=str(executable)), \
                     patch.object(sources, "configured_fugu_scope", return_value=None):
                 collector.scan()
-                for tab_ids, used, remaining in ((["a"], .6, 40), ([], .4, 60)):
-                    with self.subTest(tabs=tab_ids):
+                cases = ((["a"], [], "Limits unavailable", .6, 40),
+                         (["a"], ["-c", "model_provider=proxy"], "Account unknown", .4, 60),
+                         ([], [], None, .6, 40))
+                for tab_ids, options, state, used, remaining in cases:
+                    with self.subTest(tabs=tab_ids, options=options):
                         future = Future()
                         collector.pending[scope["key"]] = future, collector.generation(collector.bindings[scope["key"]])
                         tabs[:] = [{"tab_id": tab} for tab in tab_ids]
+                        process["argv"] = ["codex", *options]
                         collector.scan()
                         payload = {"accounts": [{"type": "oauth", "provider": "codex", "quota": {"unified7d": used}}]}
                         future.set_result(sources.parse_teamclaude_codex(payload, scope, time.time()))
                         collector.drain()
                         snapshot = collector.write()
                         row = next(row for row in snapshot["rows"] if row["provider"] == "teamclaude_codex")
-                        self.assertEqual(row["tabs"], len(tab_ids))
+                        self.assertEqual(row["tabs"], 0)
                         self.assertEqual(row["windows"][0]["remaining"], remaining)
-                        self.assertIn({"provider": "teamclaude_codex", "tabs": tab_ids}, snapshot["membership"])
-                        self.assertNotIn("codex", {item["provider"] for item in snapshot["rows"]})
+                        self.assertIn({"provider": "teamclaude_codex", "tabs": []}, snapshot["membership"])
+                        native = [item for item in snapshot["rows"] if item["provider"] == "codex"]
+                        expected = [{"provider": "codex", "state": state, "tabs": 1}] if state else []
+                        self.assertEqual(native, expected)
+
+    @unittest.skipIf(os.name == "nt", "Pinned Claude requires CodexBar")
+    def test_both_busy_pool_reads_leave_a_worker_for_pinned_claude(self):
+        env = {"LANTERN_TEAMCLAUDE_URL": "https://proxy.example.com", "LANTERN_TEAMCLAUDE_API_KEY": "key"}
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, env, clear=True):
+            root = Path(tmp); server = {"key": "server", "lifetime": "one"}
+            collector = usage.Collector(root / "state", root / "shared", "herdr", server)
+            self.addCleanup(collector.close)
+            field.write_json(collector.shared / "usage-preferences.json", {"pinned_providers": ["claude"]})
+            pinned = {"key": "pinned-claude", "provider": "claude", "files": []}
+            pinned["stamp"] = sources.current_stamp(pinned)
+            release = threading.Event()
+            started = {provider: threading.Event() for provider in ("claude", "teamclaude", "teamclaude_codex")}
+
+            def fetch(scope, *_):
+                provider = scope.get("row", scope["provider"])
+                started[provider].set()
+                if provider != "claude":
+                    release.wait()
+                return {"provider": provider, "account": scope["key"], "observed_at": time.time(), "windows": []}
+
+            with patch.object(runtime, "server_identity", return_value=server), \
+                    patch.object(field, "snapshot", return_value=([], [], [])), \
+                    patch.object(usage.shutil, "which", return_value="/usr/bin/claude"), \
+                    patch.object(sources, "scope_for", return_value=pinned), \
+                    patch.object(sources, "fetch", side_effect=fetch):
+                try:
+                    collector.scan()
+                    collector.schedule()
+                    for provider in ("teamclaude", "teamclaude_codex", "claude"):
+                        self.assertTrue(started[provider].wait(2), provider)
+                    collector.pending[pinned["key"]][0].result(timeout=2)
+                    collector.drain()
+                    self.assertIn(("claude", "Measured"),
+                                  [(row["provider"], row["state"]) for row in collector.write()["rows"]])
+                finally:
+                    release.set()
 
     def test_pool_rows_preserve_native_layout_and_stale_reset_credits(self):
         now = 1800000000
@@ -743,222 +808,6 @@ class TeamClaudeTests(unittest.TestCase):
                 self.assertEqual(result["windows"], [])
         spent = sources.parse_teamclaude_codex({"accounts": [{"type": "oauth", "provider": "codex", "quota": {"unified7d": 1.1}}]}, scope, 0)
         self.assertEqual(spent["windows"][0]["remaining"], 0)
-
-    @needs_tomllib
-    def test_verified_seats_require_matching_origin_and_stable_route(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp); pool = self.scope()
-            codex = root / "codex"; codex.touch(); codex.chmod(0o755)
-            config = root / "config.toml"
-            config.write_text('model_provider = "custom"\n[model_providers.custom]\nbase_url = "https://proxy.example.com/backend-api/codex"\n')
-            env = {"HOME": tmp, "CODEX_HOME": tmp}
-            process = {"argv": ["codex"], "executable": str(codex), "started_ns": 2**63 - 1}
-            scope = sources.scope_for("codex", process, env, pool)
-            self.assertEqual(scope["provider"], "teamclaude")
-            for options in (["-c", "model_provider=custom"], ["--config", "model_provider=custom"],
-                            ["--config=model_provider=custom"]):
-                with self.subTest(options=options):
-                    routed = dict(process, argv=["codex", *options])
-                    self.assertEqual(sources.scope_for("codex", routed, env, pool)["key"], scope["key"])
-            process["argv"] += ["-c", 'model_provider="custom"']
-            for suffix in ("/backend-api/codex/",):
-                config.write_text(f'model_provider = "custom"\n[model_providers.custom]\nbase_url = "https://proxy.example.com{suffix}"\n')
-                self.assertEqual(sources.scope_for("codex", process, env, pool)["key"], scope["key"])
-            for url in ("https://proxy.example.com/v1", "https://other.example/backend-api/codex",
-                        "https://proxy.example.com/backend-api/codex?x=1", "https://proxy.example.com/backend-api/codex#x",
-                        "https://proxy.example.com/backend-api/codex?", "https://proxy.example.com/backend-api/codex#"):
-                with self.subTest(url=url), self.assertRaises(sources.SourceError):
-                    config.write_text(f'model_provider = "custom"\n[model_providers.custom]\nbase_url = "{url}"\n')
-                    sources.scope_for("codex", process, env, pool)
-            config.write_text('model_provider = "custom"\n[model_providers.custom]\nbase_url = "https://proxy.example.com/backend-api/codex"\n')
-            for option in ('-cmodel_provider="other"', '-pother'):
-                with self.subTest(option=option), self.assertRaises(sources.SourceError):
-                    sources.scope_for("codex", dict(process, argv=["codex", option]), env, pool)
-            for options in (["--remote", "ws://remote.example"], ["--remote=ws://remote.example"]):
-                with self.subTest(options=options), self.assertRaises(sources.SourceError):
-                    sources.scope_for("codex", dict(process, argv=["codex", *options]), env, pool)
-            with self.assertRaises(sources.SourceError):
-                sources.scope_for("codex", dict(process, argv=["codex", "-c", 'model_provider="custom\' ']), env, pool)
-            config.write_text('model_provider = "custom"\n[model_providers.custom]\nbase_url = "https://other.example/v1"\n')
-            with self.assertRaises(sources.SourceError):
-                sources.scope_for("codex", process, env, pool)
-
-    @needs_tomllib
-    def test_codex_profiles_inherit_pool_url_through_deep_provider_overrides(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            codex = root / "codex"; codex.touch(); codex.chmod(0o755)
-            config = root / "config.toml"
-            nested = ".".join(["nested"] * 1100)
-            config.write_text(
-                'model_provider = "custom"\n[model_providers.custom]\n'
-                'base_url = "https://proxy.example.com/backend-api/codex"\n'
-                f'[model_providers.custom.{nested}]\nold = true\n'
-                '[profiles.legacy.model_providers.custom]\nrequest_max_retries = 2\n'
-                f'[profiles.legacy.model_providers.custom.{nested}]\nnew = true\n')
-            (root / "modern.config.toml").write_text('[model_providers.custom]\nrequest_max_retries = 3\n'
-                                                     f'[model_providers.custom.{nested}]\nnew = true\n')
-            for profile in ("legacy", "modern"):
-                with self.subTest(profile=profile):
-                    process = {"argv": ["codex", "-p", profile], "executable": str(codex),
-                               "started_ns": 2**63 - 1}
-                    scope = sources.scope_for("codex", process, {"HOME": tmp, "CODEX_HOME": tmp}, self.scope())
-                    self.assertEqual(scope["row"], "teamclaude_codex")
-
-    @needs_tomllib
-    def test_saved_codex_thread_commands_keep_native_fallback(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            codex = root / "codex"; codex.touch(); codex.chmod(0o755)
-            (root / "config.toml").write_text('model_provider = "custom"\n[model_providers.custom]\n'
-                                             'base_url = "https://proxy.example.com/backend-api/codex"\n')
-            env = {"HOME": tmp, "CODEX_HOME": tmp}
-            pool = self.scope()
-            for command in (["resume", "--last"], ["fork", "thread"], ["exec", "resume", "thread"],
-                            ["e", "fork", "thread"], ["agents"], ["exec", "--ignore-user-config"]):
-                with self.subTest(command=command):
-                    process = {"argv": ["codex", *command], "executable": str(codex), "started_ns": 2**63 - 1}
-                    with self.assertRaises(sources.SourceError) as native:
-                        sources.scope_for("codex", process, env)
-                    with self.assertRaisesRegex(sources.SourceError, native.exception.state):
-                        sources.scope_for("codex", process, env, pool)
-
-    @needs_tomllib
-    def test_pool_config_resolution_error_keeps_a_valid_native_scope(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            codex = root / "codex"; codex.touch(); codex.chmod(0o755)
-            (root / "config.toml").write_text('model_provider = "openai"\n')
-            process = {"argv": ["codex"], "executable": str(codex), "started_ns": 2**63 - 1}
-            env = {"HOME": tmp, "CODEX_HOME": tmp}
-            native = sources.scope_for("codex", process, env)
-            with patch.object(sources, "merge_toml_tables", side_effect=RuntimeError("pool merge failed")):
-                self.assertEqual(sources.scope_for("codex", process, env, self.scope()), native)
-
-    @needs_tomllib
-    def test_unrelated_codex_home_changes_leave_legacy_pool_seat_bound(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            parent = Path(tmp)
-            root = parent / "codex-home"
-            root.mkdir()
-            codex = parent / "codex"; codex.touch(); codex.chmod(0o755)
-            config = root / "config.toml"
-            config.write_text('[model_providers.custom]\nbase_url = "https://proxy.example.com/backend-api/codex"\n'
-                              '[profiles.pool]\nmodel_provider = "custom"\n')
-            started_ns = max(path.stat().st_ctime_ns for path in (parent, root, config))
-            process = {"argv": ["codex", "--profile=pool"], "executable": str(codex), "started_ns": started_ns}
-            env = {"HOME": tmp, "CODEX_HOME": str(root)}
-            pool = self.scope()
-            original = sources.scope_for("codex", process, env, pool)
-            time.sleep(.02)
-            (root / "history.jsonl").touch()
-            (parent / "other-file").touch()
-            current = sources.scope_for("codex", process, env, pool)
-            self.assertEqual(current["row"], "teamclaude_codex")
-            self.assertEqual(current["key"], original["key"])
-
-    def test_windows_filetime_start_preserves_100_nanosecond_ticks(self):
-        with patch.object(runtime.sys, "platform", "win32"):
-            self.assertEqual(runtime.process_start_ns("116444736000000011"), 1100)
-            self.assertIsNone(runtime.process_start_ns(""))
-
-    @needs_tomllib
-    def test_codex_route_rejects_config_replaced_just_after_parsing(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            codex = root / "codex"; codex.touch(); codex.chmod(0o755)
-            config = root / "config.toml"
-            config.write_text('model_provider = "custom"\n[model_providers.custom]\n'
-                              'base_url = "https://proxy.example.com/backend-api/codex"\n')
-            original = sources.codex_settings
-
-            def change_config(*args, **kwargs):
-                settings = original(*args, **kwargs)
-                config.write_text('model_provider = "openai"\n')
-                return settings
-
-            process = {"pid": 101, "argv": ["codex"]}
-            pane = {"foreground_processes": [process]}
-            with patch.object(sources, "codex_settings", side_effect=change_config), \
-                    patch.object(runtime, "process_environment", return_value={"HOME": tmp, "CODEX_HOME": tmp}), \
-                    patch.object(runtime, "process_start", return_value="started"), \
-                    patch.object(runtime, "process_start_ns", return_value=2**63 - 1), \
-                    patch.object(runtime, "process_executable", return_value=str(codex)), \
-                    patch.object(field, "control", return_value={"process_info": pane}):
-                with self.assertRaisesRegex(sources.SourceError, "Account unknown"):
-                    usage.verified_scope("herdr", "codex", {"pane_id": "p"}, self.scope())
-
-    @needs_tomllib
-    def test_codex_route_written_after_launch_keeps_native_behavior(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            codex = root / "codex"; codex.touch(); codex.chmod(0o755)
-            config = root / "config.toml"
-            config.write_text('model_provider = "custom"\n[model_providers.custom]\n'
-                              'base_url = "https://proxy.example.com/backend-api/codex"\n')
-            changed_ns = config.stat().st_mtime_ns
-            process = {"pid": 101, "argv": ["codex"]}
-            pane = {"foreground_processes": [process]}
-            with patch.object(runtime, "process_environment", return_value={"HOME": tmp, "CODEX_HOME": tmp}), \
-                    patch.object(runtime, "process_start", return_value="started"), \
-                    patch.object(runtime, "process_executable", return_value=str(codex)), \
-                    patch.object(field, "control", return_value={"process_info": pane}):
-                for start_ns in (changed_ns - 1, None):
-                    with self.subTest(start_ns=start_ns), \
-                            patch.object(runtime, "process_start_ns", return_value=start_ns), \
-                            self.assertRaisesRegex(sources.SourceError, "Limits unavailable"):
-                        usage.verified_scope("herdr", "codex", {"pane_id": "p"}, self.scope())
-                with patch.object(runtime, "process_start_ns", return_value=2**63 - 1):
-                    scope = usage.verified_scope("herdr", "codex", {"pane_id": "p"}, self.scope())
-                    self.assertEqual(scope["row"], "teamclaude_codex")
-
-    @needs_tomllib
-    @unittest.skipUnless(sys.platform == "darwin" or sys.platform.startswith("linux"), "Native Codex path metadata")
-    def test_retargeting_codex_home_symlink_after_launch_cannot_expose_an_old_pool_config(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            codex = root / "codex"; codex.touch(); codex.chmod(0o755)
-            home, original, replacement = (root / name for name in ("seat", "openai", "pool"))
-            original.mkdir()
-            replacement.mkdir()
-            home.symlink_to(original, target_is_directory=True)
-            (original / "config.toml").write_text('model_provider = "openai"\n')
-            (replacement / "config.toml").write_text('model_provider = "custom"\n[model_providers.custom]\n'
-                                                     'base_url = "https://proxy.example.com/backend-api/codex"\n')
-            started_ns = max(path.stat().st_ctime_ns for path in (root, original, replacement / "config.toml"))
-            process = {"argv": ["codex"], "executable": str(codex), "started_ns": started_ns}
-            env = {"HOME": tmp, "CODEX_HOME": str(home)}
-            pool = self.scope()
-            self.assertEqual(sources.scope_for("codex", process, env, pool)["provider"], "codex")
-            time.sleep(.02)
-            home.unlink()
-            home.symlink_to(replacement, target_is_directory=True)
-            with self.assertRaisesRegex(sources.SourceError, "Limits unavailable"):
-                sources.scope_for("codex", process, env, pool)
-
-    @needs_tomllib
-    def test_swapped_codex_home_invalidates_the_config_read_during_confirmation(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp)
-            codex = root / "codex"; codex.touch(); codex.chmod(0o755)
-            home, replacement = root / "seat", root / "replacement"
-            home.mkdir()
-            replacement.mkdir()
-            (home / "config.toml").write_text('model_provider = "custom"\n[model_providers.custom]\n'
-                                              'base_url = "https://proxy.example.com/backend-api/codex"\n')
-            (replacement / "config.toml").write_text('model_provider = "openai"\n')
-            process = {"pid": 101, "argv": ["codex"]}
-            pane = {"foreground_processes": [process]}
-            with patch.object(runtime, "process_environment", return_value={"HOME": tmp, "CODEX_HOME": str(home)}), \
-                    patch.object(runtime, "process_start", return_value="started"), \
-                    patch.object(runtime, "process_start_ns", return_value=2**63 - 1), \
-                    patch.object(runtime, "process_executable", return_value=str(codex)):
-                checked = usage.inspect_process("codex", pane, self.scope())
-                self.assertEqual(checked["scope"]["row"], "teamclaude_codex")
-                home.rename(root / "old")
-                replacement.rename(home)
-                with self.assertRaisesRegex(sources.SourceError, "Account unknown"):
-                    usage.confirm_process(checked, lambda: pane)
 
     def scope(self, **overrides):
         return sources.configured_teamclaude_scope(dict(
@@ -1058,7 +907,7 @@ class TeamClaudeTests(unittest.TestCase):
                     with self.subTest(status=mode):
                         Handler.mode = mode
                         collector.cache[scope["key"]] = {"result": result, "state": "Measured"}
-                        future = collector.pool.submit(sources.fetch, scope, root, collector.cancel)
+                        future = collector.teamclaude_pool.submit(sources.fetch, scope, root, collector.cancel)
                         collector.pending[scope["key"]] = (future, collector.generation(collector.bindings[scope["key"]]))
                         with self.assertRaisesRegex(sources.SourceError, "Sign in required"):
                             future.result(timeout=5)

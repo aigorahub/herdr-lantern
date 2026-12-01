@@ -53,7 +53,7 @@ def routed(hint: str):
         raise sources.SourceError("Account unknown", provider=hint) from None
 
 
-def inspect_process(provider: str, before: dict, pool: dict | None = None) -> dict:
+def inspect_process(provider: str, before: dict) -> dict:
     """Pick the pane's one agent process and read its account scope."""
     matching = [p for p in before.get("foreground_processes", []) if isinstance(p, dict)
                 and isinstance(p.get("pid"), int) and isinstance(p.get("argv"), list) and p["argv"]
@@ -72,9 +72,7 @@ def inspect_process(provider: str, before: dict, pool: dict | None = None) -> di
             raise sources.SourceError("Account unknown")
         env = runtime.process_environment(pid)
         process = dict(process, executable=runtime.process_executable(pid))
-        if pool and provider == "codex":
-            process["started_ns"] = runtime.process_start_ns(start)
-        scope = sources.scope_for(provider, process, env, pool) if pool else sources.scope_for(provider, process, env)
+        scope = sources.scope_for(provider, process, env)
         del env
     return {"process": process, "start": start, "scope": scope, "hint": hint}
 
@@ -97,18 +95,17 @@ def confirm_process(checked: dict, read_after) -> dict:
         current = next((p for p in after.get("foreground_processes", []) if p.get("pid") == pid), {})
         if (current.get("argv") != process["argv"] or runtime.process_start(pid) != checked["start"]
                 or runtime.process_executable(pid) != process["executable"]
-                or sources.current_stamp(scope) != scope["stamp"]
-                or ("seat_route" in scope and not seat_stamp_matches(scope["seat_route"]))):
+                or sources.current_stamp(scope) != scope["stamp"]):
             raise sources.SourceError("Account unknown")
     return dict(scope, process_identity=inspection_identity(checked))
 
 
-def verified_scope(binary: str, provider: str, agent: dict, pool: dict | None = None) -> dict:
+def verified_scope(binary: str, provider: str, agent: dict) -> dict:
     pane = agent["pane_id"]
 
     def read() -> dict:
         return field.control(binary, ["pane", "process-info", "--pane", pane], 2).get("process_info", {})
-    return confirm_process(inspect_process(provider, read(), pool) if pool else inspect_process(provider, read()), read)
+    return confirm_process(inspect_process(provider, read()), read)
 
 
 CHECK_ERRORS = (sources.SourceError, OSError, RuntimeError, ValueError, TypeError, KeyError)
@@ -138,10 +135,6 @@ def stamp_matches(scope: dict) -> bool:
         return False
 
 
-def seat_stamp_matches(route: dict) -> bool:
-    return sources.codex_route_stamp(route["files"], route["started_ns"]) == route["stamp"]
-
-
 def association_matches(record: dict | None, previous: dict, route: tuple | None, checked: dict | None) -> bool:
     if record is None or record["key"] not in previous or record["route"] != route:
         return False
@@ -154,8 +147,7 @@ def association_matches(record: dict | None, previous: dict, route: tuple | None
     pid = identity["pid"]
     try:
         return (runtime.process_start(pid) == identity["start"]
-                and runtime.process_executable(pid) == identity["executable"]
-                and (not record["seat_route"] or seat_stamp_matches(record["seat_route"])))
+                and runtime.process_executable(pid) == identity["executable"])
     except Exception:
         return False
 
@@ -167,13 +159,25 @@ def desktop_confirmation_timeout(error: field.HerdrTimeout, checked: dict) -> fi
     return result
 
 
+def read_snapshot(shared: Path) -> dict:
+    snapshot = field.read_json(shared / "snapshot.json", {})
+    # Older snapshots may still carry tabs from seat attribution.
+    for key, tabs in (("membership", []), ("rows", 0)):
+        entries = snapshot.get(key)
+        if isinstance(entries, list):
+            for entry in entries:
+                if isinstance(entry, dict) and entry.get("provider") in TEAMCLAUDE:
+                    entry["tabs"] = tabs
+    return snapshot
+
+
 class Collector:
     def __init__(self, state: Path, shared: Path, binary: str, server: dict, owner_fd: int | None = None):
         self.state, self.shared, self.binary, self.server = state, shared, binary, server
         self.owner_fd = owner_fd
         runtime.private_dir(state)
         field.write_json(state / "usage-provider-config.json", CONFIG)
-        cached = field.read_json(shared / "snapshot.json", {})
+        cached = read_snapshot(shared)
         self.cache = cached.get("bindings", {})
         same_lifetime = cached.get("server") == server and bool(server.get("lifetime"))
         self.prior_membership = cached.get("membership", []) if same_lifetime else []
@@ -200,6 +204,8 @@ class Collector:
         self.validated = False
         self.cancel = threading.Event()
         self.pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="usage")
+        self.teamclaude_pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="teamclaude")
+        self.teamclaude_pending = set()
         self.pending = {}
         field.write_json(shared / "owner.json", {"pid": os.getpid(), "start": runtime.process_start(os.getpid()),
                                                   "server": server, "observed_at": time.time()})
@@ -233,21 +239,8 @@ class Collector:
             return {v for v in values if isinstance(v, str)} if isinstance(values, list) else set()
         excluded = providers("excluded_providers")
         pinned = providers("pinned_providers") - excluded
-        pool, pool_scopes, pool_notices = None, [], {}
-        pool_rows = [row for row, provider in zip(TEAMCLAUDE, ("claude", "codex")) if provider not in excluded]
-        if "teamclaude" not in excluded and pool_rows:
-            try:
-                pool = sources.configured_teamclaude_scope(os.environ)
-            except sources.SourceError as exc:
-                pool_notices[(pool_rows[0], exc.state)] = set()
-            if pool:
-                if "teamclaude" in pool_rows:
-                    pool_scopes.append(pool)
-                if "teamclaude_codex" in pool_rows:
-                    pool_scopes.append(sources.configured_teamclaude_codex_scope(pool))
-        pool_keys = {scope["key"] for scope in pool_scopes}
         for provider, rows in eligible(tabs, agents).items():
-            if provider in excluded:
+            if provider in excluded or provider in TEAMCLAUDE:
                 continue
             # This branch must precede every process and dependency inspection.
             if provider not in sources.SUPPORTED:
@@ -264,12 +257,10 @@ class Collector:
                 else:
                     notices.setdefault(notice, set()).add(agent["tab_id"])
         if world is None:
-            results = [attempt(lambda p=provider, a=agent: (verified_scope(self.binary, p, a, pool)
-                                if pool and p == "codex" else verified_scope(self.binary, p, a))) for provider, agent in checks]
+            results = [attempt(lambda p=provider, a=agent: verified_scope(self.binary, p, a)) for provider, agent in checks]
         else:
             # Every first check runs on one read; one fresh read then confirms them all.
-            results = [attempt(lambda p=provider, a=agent: (inspect_process(p, desktop.process_info(world, a["pane_id"], 2), pool)
-                                if pool and p == "codex" else inspect_process(p, desktop.process_info(world, a["pane_id"], 2))))
+            results = [attempt(lambda p=provider, a=agent: inspect_process(p, desktop.process_info(world, a["pane_id"], 2)))
                        for provider, agent in checks]
             second = attempt(desktop.read_world)
             if not isinstance(second, Exception) and second.server != world.server:
@@ -334,29 +325,39 @@ class Collector:
             else:
                 scope = dict(result)
                 identity = scope.pop("process_identity", None)
-                record = {"key": scope["key"], "identity": identity, "route": route, "timeouts": 0,
-                          "seat_route": scope.pop("seat_route", None)}
-            if (scope["provider"] == "teamclaude" and scope["key"] not in pool_keys) or scope["provider"] in excluded:
+                record = {"key": scope["key"], "identity": identity, "route": route, "timeouts": 0}
+            if scope["provider"] in excluded:
                 continue
             associations[association] = record
             entry = bindings.setdefault(scope["key"], {"scope": scope, "tabs": set()})
             entry["tabs"].add(tab)
         self.associations = associations
-        configured_keys = set(pool_keys)
-        for scope in pool_scopes:
-            bindings.setdefault(scope["key"], {"scope": scope, "tabs": set()})
+
+        pool_bindings, pool_notices = {}, {}
+        pool_rows = [row for row, provider in zip(TEAMCLAUDE, ("claude", "codex")) if provider not in excluded]
+        if "teamclaude" not in excluded and pool_rows:
+            try:
+                pool = sources.configured_teamclaude_scope(os.environ)
+            except sources.SourceError as exc:
+                pool_notices[(pool_rows[0], exc.state)] = set()
+            else:
+                if pool:
+                    for row in pool_rows:
+                        scope = pool if row == "teamclaude" else sources.configured_teamclaude_codex_scope(pool)
+                        pool_bindings[scope["key"]] = {"scope": scope, "tabs": set()}
 
         if confirmation_failed:
             for key, entry in previous.items():
                 if key in bindings:
                     continue
-                if (entry["scope"]["provider"] == "teamclaude" and key not in pool_keys) or entry["scope"]["provider"] in excluded:
+                if (entry["scope"]["provider"] == "teamclaude" and key not in pool_bindings) or entry["scope"]["provider"] in excluded:
                     self.cache.pop(key, None)
                     continue
                 if not entry["tabs"] or (key in self.configured_keys and stamp_matches(entry["scope"])):
                     bindings[key] = {"scope": entry["scope"], "tabs": set()}
                 else:
                     self.cache.pop(key, None)
+            bindings.update(pool_bindings)
             self.replace_bindings(bindings)
             if confirmation_timed_out:
                 self.notices = notices
@@ -366,6 +367,7 @@ class Collector:
             self.scan_error = True
             return
 
+        configured_keys = set(pool_bindings)
         if "fugu" not in excluded:
             try:
                 configured = sources.configured_fugu_scope(os.environ)
@@ -390,6 +392,7 @@ class Collector:
                 notices.setdefault((provider, exc.state), set())
             except (OSError, RuntimeError, ValueError, TypeError, KeyError):
                 notices.setdefault((provider, "Account unknown"), set())
+        bindings.update(pool_bindings)
         self.configured_keys = configured_keys
         self.replace_bindings(bindings)
         self.notices = notices
@@ -401,7 +404,7 @@ class Collector:
         # A returning tab set must not make work from before a drop valid again.
         for key, entry in self.bindings.items():
             current = bindings.get(key)
-            if current is None or (entry["scope"]["provider"] != "teamclaude" and entry["tabs"] - current["tabs"]):
+            if current is None or entry["tabs"] - current["tabs"]:
                 self.epochs[key] = self.epochs.get(key, 0) + 1
         self.bindings = bindings
 
@@ -424,6 +427,7 @@ class Collector:
             if not future.done():
                 continue
             del self.pending[key]
+            self.teamclaude_pending.discard(key)
             current = self.bindings.get(key)
             if not current or generation != self.generation(current):
                 continue
@@ -447,9 +451,7 @@ class Collector:
 
     def generation(self, entry: dict) -> str:
         key = entry["scope"]["key"]
-        # The configured pool reading is independent of which seats display it.
-        tabs = [] if entry["scope"]["provider"] == "teamclaude" else sorted(entry["tabs"])
-        return runtime.digest([self.server, key, tabs, self.epochs.get(key, 0)])
+        return runtime.digest([self.server, key, sorted(entry["tabs"]), self.epochs.get(key, 0)])
 
     def schedule(self, force: bool = False) -> None:
         if not self.validated or self.scan_error:
@@ -464,8 +466,12 @@ class Collector:
             cached = self.cache.get(key, {})
             identity = cached.get("result", {}).get("account")
             account = identity or key
-            provider = entry["scope"].get("row", entry["scope"]["provider"])
-            if key in self.pending or account in busy or len(self.pending) >= 2:
+            scope = entry["scope"]
+            provider = scope.get("row", scope["provider"])
+            teamclaude = scope["provider"] == "teamclaude"
+            pool_count = len(self.teamclaude_pending)
+            active_count = pool_count if teamclaude else len(self.pending) - pool_count
+            if key in self.pending or account in busy or active_count >= 2:
                 continue
             # An unresolved scope can belong to a known account. Resolve it
             # alone at this provider before allowing concurrent requests.
@@ -481,8 +487,12 @@ class Collector:
             if not force and latest.get("next_at", 0) > time.time():
                 self.cache[key] = dict(latest)
                 continue
-            self.pending[key] = (self.pool.submit(sources.fetch, dict(entry["scope"], owner_fd=self.owner_fd), self.state, self.cancel),
+            # Pool requests must leave native workers free, including when a tab opens mid-read.
+            executor = self.teamclaude_pool if teamclaude else self.pool
+            self.pending[key] = (executor.submit(sources.fetch, dict(scope, owner_fd=self.owner_fd), self.state, self.cancel),
                                  self.generation(entry))
+            if teamclaude:
+                self.teamclaude_pending.add(key)
             busy.add(account)
             provider_busy.setdefault(provider, set()).add(identity)
 
@@ -522,10 +532,11 @@ class Collector:
     def close(self) -> None:
         self.cancel.set()
         self.pool.shutdown(wait=True, cancel_futures=True)
+        self.teamclaude_pool.shutdown(wait=True, cancel_futures=True)
 
 
 def cached_snapshot(shared: Path, server: dict) -> dict:
-    value = field.read_json(shared / "snapshot.json", {})
+    value = read_snapshot(shared)
     if value.get("server") != server:
         return {"rows": [], "scan_failed": True}
     return value
