@@ -327,9 +327,9 @@ login of that service hasn't reported resets, even one still being read, so
 the oldest is never guessed, and No expiry when they don't expire. Panes under
 69 columns keep the table as it is and add one line, such as "OpenAI: 2
 resets. The oldest expires Oct 22." Lantern never spends a reset.
-Each period shows its lowest remaining percentage across that service's
-limits and login profiles. It never adds percentages. This is a conservative
-service summary. Percentage columns align to the right. Low allowances use
+Native service rows show the lowest remaining percentage for each period
+across their limits and login profiles. TeamClaude pool rows show means.
+Percentage columns align to the right. Low allowances use
 color. A warning marks stale values, failed updates, or a required sign-in.
 Unreadable extra tabs do not add warnings when that service has measured
 limits. A service with no measured limits still shows its state.
@@ -392,21 +392,11 @@ weekly reset column both show `--`. Exclude `teamclaude` to hide both pool
 rows. Excluding `claude` hides native Claude and `TC pool`. Excluding
 `codex` hides OpenAI and `TC Codex`.
 
-A Codex seat counts toward `TC Codex` when its effective model provider's
-`base_url` uses the pool's scheme, host, and port with the path
-`/backend-api/codex`, optionally followed by a slash. Lantern checks
-`config.toml`, the selected profile, and overrides such as
-`-c model_provider=<name>`, `--config model_provider=<name>`, or
-`--config=model_provider=<name>`. Overrides outside the supported settings
-prevent binding. Lantern checks config file and symlink timestamps against
-the Codex process start. A config change after launch or an unknown start time
-leaves the seat unbound. Restart Codex after editing its route.
-Binding requires Python 3.11 or later and checks local settings only. Codex managed
-requirements can override the local route. Unbound seats keep their usual
-OpenAI readings or notices. The row reports total pool quota regardless of
-which account serves a bound seat. Claude seats, Codex commands that reopen
-or fork saved threads, Codex seats using a remote app server, and seats
-connected only through `HTTPS_PROXY` have no pool binding.
+Both rows report pool totals without attributing quota to local tabs. Codex
+tabs keep their usual OpenAI readings or notices, including
+`Account unknown` when Lantern cannot verify a proxied account. The configured
+pool rows also work on Windows because the reads only need the proxy URL
+and key.
 
 Set the URL to an HTTPS origin using an ASCII hostname, including punycode,
 or a bracketed IPv6 literal. Use plain HTTP for loopback proxies only. Reads
