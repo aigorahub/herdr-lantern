@@ -6,16 +6,20 @@ All notable changes to Lantern, by Elves are documented here.
 
 ### Added
 
-- With TeamClaude configured, Plan Usage reads its Claude and Codex rows from
-  the TeamClaude pool in place of the native Claude and OpenAI rows.
-  Claude uses TeamClaude's tier weights and Codex averages its enabled
-  accounts. One line under the table names the source.
+- Configuring TeamClaude adds `TC pool` and `TC Codex` beside native Claude
+  and OpenAI in Plan Usage. The Claude pool uses TeamClaude's tier weights.
+  The Codex pool averages enabled Codex subscription accounts with a reading
+  for that window.
+- Codex seats whose effective provider points to the configured TeamClaude
+  Codex route count toward `TC Codex`. Other seats keep their usual OpenAI
+  readings or notices.
 
 ### Fixed
 
-- A Codex seat whose own configuration points at the configured TeamClaude
-  origin counts toward the Codex row. It no longer shows OpenAI: Account
-  unknown.
+- TeamClaude quota requests use a validated host and port. The pool footer
+  reports configuration errors and access denial. Pool readings remain valid
+  as tabs join or leave, and mark a window stale when its earliest known
+  included reset is due.
 
 ## [0.20.0] - 2026-11-28
 

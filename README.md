@@ -307,13 +307,13 @@ agent with `pinned_providers`. For example, use
 `{"excluded_providers":["fugu"],"pinned_providers":["claude","agy","grok"]}`.
 Excluded services are not probed. Pinned rows use the local saved logins and
 the same quota readers as open agents. They do not start agents.
-The table shows one row per service: Claude, OpenAI, Grok, Google, Fugu,
-and other open services. A configured TeamClaude pool supplies the Claude and
-Codex rows instead (see [TeamClaude proxy quota](#teamclaude-proxy-quota)).
+The table shows one row per service, including Claude, OpenAI, Grok, Google,
+Fugu, and other open services. A configured TeamClaude proxy adds two pool
+rows. See [TeamClaude proxy quota](#teamclaude-proxy-quota).
 Its columns are Service, Session left, Week left, and Week resets.
 Allowances use percentages. Weekly resets use local time,
 such as Sun 05:00 EDT, for the limit that sets the displayed weekly percentage.
-Claude shows its all-models limits in the table and lists separate
+The native Claude row shows all-models limits in the table and lists separate
 model-specific weekly quotas below. Other tied limits with different reset times show Varies. Missing or expired reset
 times show --. Panes under 39 columns retain the percentages and ask for more
 width to show resets. It omits IDs, model names, plan codes, credit balances,
@@ -325,7 +325,8 @@ report resets show --, and a service with none shows 0. Expires shows -- when
 Codex doesn't list every reset, a date can't be read or has passed, or another
 login of that service hasn't reported resets, even one still being read, so
 the oldest is never guessed, and No expiry when they don't expire. Panes under
-69 columns keep the table as it is and add one line, such as "OpenAI: 2
+69 columns (70 with `TC Codex`) keep the table as it is and add one line,
+such as "OpenAI: 2
 resets. The oldest expires Oct 22." Lantern never spends a reset.
 Each period shows its lowest remaining percentage across that service's
 limits and login profiles. It never adds percentages. This is a conservative
@@ -374,57 +375,54 @@ upstream Anthropic token.
 Keep it out of command arguments and tracked configuration. Restart an existing
 watcher after changing its environment.
 
-While opted in, the **Claude** and **Codex** rows come from the pool and
-replace the native Claude and OpenAI rows. Native Claude and Codex readers do
-not run, CodexBar is not needed for Claude, and a pinned `claude` uses the pool.
-Lantern reads `GET /teamclaude/quota` for Claude and `GET /teamclaude/status`
-for Codex every 60 seconds, even without an open agent tab. Both rows show
-session and week left only, and the week reset shows `--`. One line under the
-table reads `Source: TeamClaude.`, `TeamClaude (* stale)` when a shown value
-is stale, or `TeamClaude: denied` or `TeamClaude: failed` when a row has no
-readings because the key was refused or the read failed. When one row failed
-and the other shows a stale value, it reads `TC denied, * stale` or
-`TC failed, * stale`.
+Plan Usage adds **TC pool** and **TC Codex** alongside the native rows.
+Native Claude still uses the usual reader when open or pinned. Native OpenAI
+still shows saved reset credits from supported Codex logins.
+Lantern reads both pool endpoints every 60 seconds after a successful read,
+even when no agent tabs are open.
 
-- **Claude** uses TeamClaude's tier weights over enabled subscription accounts
-  with a known tier and a reading for that window.
-- **Codex** is the equal-weight average of enabled Codex subscription accounts
-  that have a reading for that window.
+- **TC pool** reads `GET /teamclaude/quota` and weights enabled Claude
+  subscription accounts by tier when they have a known tier and a reading for
+  that window.
+- **TC Codex** reads `GET /teamclaude/status` and averages enabled Codex
+  subscription accounts equally among those with a reading for that window.
 
-Disabled accounts, API keys and third-party backends are left out. A window
-with no reading shows `--`, and both rows stay in the table without data.
-Excluding `teamclaude` turns this off. Excluding `claude` or `codex` hides that
-row only.
+Disabled accounts, API keys, and third-party backends are excluded. The pool
+rows show session and weekly percentages. A window with no reading and the
+weekly reset column both show `--`. Exclude `teamclaude` to hide both pool
+rows. Excluding `claude` hides native Claude and `TC pool`. Excluding
+`codex` hides OpenAI and `TC Codex`.
 
-A Codex seat joins the Codex row when the `base_url` of its effective model
-provider, from `-c model_provider=<name>` or `config.toml`, is the pool's
-origin (scheme, host and port) followed by `/backend-api/codex`, for example
-`https://proxy.example.com/backend-api/codex` (a trailing slash is accepted).
-Other `-c` overrides outside Lantern's accepted
-settings prevent binding. Binding requires Python 3.11 or later. Codex managed
-requirements can override this local routing, and Lantern can only check the
-seat's local settings. The row still reports the pool, not the account serving
-that seat. Claude seats are not
-bound: managed Claude settings can override `ANTHROPIC_BASE_URL`, so Lantern
-cannot verify that a seat uses the pool. Seats started through TeamClaude's
-default proxy mode (`HTTPS_PROXY`) are not bound either. An invalid URL or
-missing key leaves the native rows in place with a note.
+A Codex seat counts toward `TC Codex` when its effective model provider's
+`base_url` uses the pool's scheme, host, and port with the path
+`/backend-api/codex`, optionally followed by a slash. Lantern checks
+`config.toml`, the selected profile, and `-c model_provider=<name>`.
+Overrides outside the supported settings prevent binding. Binding requires
+Python 3.11 or later and checks local settings only. Codex managed
+requirements can override the local route. Unbound seats keep their usual
+OpenAI readings or notices. The row reports total pool quota regardless of
+which account serves a bound seat. Claude seats, Codex seats using a remote
+app server, and seats connected only through `HTTPS_PROXY` have no pool binding.
 
-The URL must be an HTTPS origin (ASCII/punycode hostname), with no path, query,
-user info or fragment;
-plain HTTP is accepted only on loopback for local proxies. Reads verify TLS,
-ignore inherited forward-proxy settings, refuse redirects, limit response size,
-and stop after ten seconds. No upstream probe or model request is triggered.
+Set the URL to an HTTPS origin using an ASCII hostname, including punycode,
+or a bracketed IPv6 literal. Use plain HTTP for loopback proxies only. Reads
+verify TLS, ignore inherited forward-proxy settings, refuse redirects, limit
+response size, and stop after ten seconds. Pool reads require no upstream
+probe or model request.
 Reads trust Python's default CA bundle. For a private CA, such as a
 self-signed Umbrel certificate, set `SSL_CERT_FILE` (a bundle) or
 `SSL_CERT_DIR` in the watcher's environment. Each replaces its default
 location, so include public roots too.
-Only normalized quota and a hashed binding enter the private snapshot, never
-keys, URLs, account names or the raw response. A changed URL/key drops the old
-binding; failed reads retain the previous value marked stale, as for other plans.
-The freshness marker measures when Lantern read the server, not when TeamClaude
-last observed each upstream account. See TeamClaude's
-[quota contract](https://github.com/KarpelesLab/teamclaude/blob/master/docs/quota.md).
+The private snapshot stores normalized quota and a hashed binding. A change
+to the origin or API key drops the old binding. The pool footer names the
+source and shows configuration and read errors. HTTP 401 and 403 clear the
+affected row's cached reading and report denial. Other read failures retain
+the previous value and mark it stale.
+
+An asterisk marks a reading when two minutes have passed since Lantern read
+TeamClaude, a refresh or Herdr scan fails, or the earliest known reset among
+accounts included in that window is due. See
+[TeamClaude's quota contract](https://github.com/KarpelesLab/teamclaude/blob/master/docs/quota.md).
 
 Native Codex, Antigravity, and open Fugu tabs require a readable process
 environment. Those tab readings remain unmeasured on Windows. The configured
