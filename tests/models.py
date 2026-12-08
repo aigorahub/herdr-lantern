@@ -554,6 +554,23 @@ claude-opus-5-5-high-fast - Claude Opus 5.5 1M High Fast
                         result.replace("Total duration (API):  0s", "Total duration (API): error")):
             self.assertFalse(preflight.claude_cost_usage(invalid))
 
+    def test_claude_cost_view_accepts_estimated_cost_label(self):
+        # Claude Code 2.1.339 renamed the first line from "Total cost:" to "Estimated cost:".
+        result = "\n".join(("Estimated cost:        $0.0000", "Total duration (API):  0s",
+                            "Total duration (wall): 4s", "Total code changes:    0 lines added, 0 lines removed",
+                            "Usage:                 0 input, 0 output, 0 cache read, 0 cache write"))
+        self.assertTrue(preflight.claude_cost_usage(result))
+        with patch.object(preflight, "claude_capabilities", return_value=({"opus": ("claude-opus-5", {"high"})}, "CLAUDE_CODE_OAUTH_TOKEN")), \
+                patch.object(preflight, "run", return_value=json.dumps({"result": result, "subtype": "success", "is_error": False})):
+            code, payload = self.check("claude", "opus", "high")
+            self.assertEqual(code, 0)
+            self.assertEqual(payload["quota"], "unknown")
+        for invalid in ("Estimated cost: $0.00", "Failed to retrieve usage\n" + result,
+                        "Authentication failed: token expired\n" + result,
+                        result + "\nEstimated cost:        $0.0000",
+                        result.replace("$0.0000", "free")):
+            self.assertFalse(preflight.claude_cost_usage(invalid))
+
     def test_claude_cost_view_supports_documented_model_breakdown(self):
         # Claude Code costs guide: https://code.claude.com/docs/en/costs
         result = "\n".join(("Total cost: $0.55", "Total duration (API): 6m 20s",

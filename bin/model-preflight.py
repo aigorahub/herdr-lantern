@@ -247,7 +247,7 @@ def claude_cost_usage(result: str) -> bool:
              r"(?:\s*·\s*\d+ expected rebuilds?(?:\s*\((?:compaction|tool-result clearing|compaction or tool-result clearing)\))?)?"
              r"\s*·\s*" + temperature)
     patterns = {
-        "cost": r"Total cost:\s*\$\d+(?:\.\d+)?(?:\s+at your organization's configured rates|\s+\(at your organization's configured rates\))?",
+        "cost": r"(?:Total|Estimated) cost:\s*\$\d+(?:\.\d+)?(?:\s+at your organization's configured rates|\s+\(at your organization's configured rates\))?",
         "api": r"Total duration \(API\):\s*" + duration,
         "wall": r"Total duration \(wall\):\s*" + duration,
         "changes": r"Total code changes:\s*\d+ lines added,\s*\d+ lines removed",
