@@ -4,6 +4,13 @@ All notable changes to Lantern, by Elves are documented here.
 
 ## [Unreleased]
 
+### Fixed
+
+- `bin/model-preflight claude` accepts the `Estimated cost:` first line that
+  Claude Code 2.1.339 and later print for `/usage`. Before, every Claude model
+  failed with "unrecognized usage text". The older `Total cost:` form still
+  works, and error output still fails the check.
+
 ## [0.20.0] - 2026-11-28
 
 ### Added
