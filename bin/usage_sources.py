@@ -40,6 +40,7 @@ CODEXBAR_PLATFORM = "CodexBar has no build for this system"
 DEPENDENCY_STATES = (CODEXBAR_MISSING, CODEXBAR_SETTING, CODEXBAR_WINDOWS, CODEXBAR_PLATFORM)
 FUGU_KEY_MISSING = "Sakana API key missing"
 NEEDS_PYTHON = "Needs Python 3.11 or newer"
+NPM_CMD_PATH = "npm's claude.cmd can't run from a path with & ^ % or !; pin claude.exe or move npm"
 AUTO_INSTALL_LOCK = threading.Lock()
 AUTO_INSTALL_TRIED: set[str] = set()
 SUPPORTED = {"codex", "claude", "grok", "agy", "fugu", "teamclaude"}
@@ -388,6 +389,10 @@ def _scope_for(provider: str, process: dict, env: dict[str, str]) -> dict:
                 "agy": r"agy(?:\.exe)?"}
     if not re.fullmatch(expected[provider], basename) and not (provider == "claude" and native_claude(executable)):
         raise SourceError("Account unknown")
+    # npm's claude.cmd stores its own folder with an unquoted SET dp0=%~dp0, so cmd cuts a path such as C:\R&D\npm
+    # short there and the shim can't find Claude. No quoting from outside reaches that line.
+    if basename == "claude.cmd" and any(ch in executable for ch in "&^|<>%!"):
+        raise SourceError(NPM_CMD_PATH)
     native = {"HOME": home, "PATH": path}
     for key in ("USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "TMP", "TEMP", "SYSTEMROOT", "WINDIR", "PATHEXT", "PROGRAMDATA",
                 "CLAUDE_CODE_GIT_BASH_PATH", "COMSPEC", "USERPROFILE", "APPDATA", "LOCALAPPDATA"):

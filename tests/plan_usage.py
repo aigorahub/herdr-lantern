@@ -2063,9 +2063,11 @@ for line in sys.stdin:
                 # Codex takes its home from the profile folder even when USERPROFILE says otherwise; Claude follows
                 # USERPROFILE. An inherited HOME counts for neither. The lookup runs under the changed USERPROFILE,
                 # as it would in a Codex tab, and must still name the real profile.
-                asked = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); "
-                                        "import usage_runtime; print(usage_runtime.windows_profile())", str(ROOT / "bin")],
-                                       env=env, capture_output=True, text=True, check=True).stdout.strip()
+                # JSON keeps a non-ASCII profile path intact through the child's console code page.
+                asked = json.loads(subprocess.run(
+                    [sys.executable, "-c", "import json, sys; sys.path.insert(0, sys.argv[1]); "
+                     "import usage_runtime; print(json.dumps(usage_runtime.windows_profile()))", str(ROOT / "bin")],
+                    env=env, capture_output=True, text=True, check=True).stdout)
                 self.assertEqual(os.path.normcase(asked), os.path.normcase(os.environ["USERPROFILE"]))
                 self.assertEqual(sources.agent_home("codex", read), runtime.windows_profile())
                 self.assertEqual(sources.agent_home("claude", read), temporary)
@@ -2087,16 +2089,23 @@ for line in sys.stdin:
             runtime.process_environment(4)
 
     @unittest.skipUnless(os.name == "nt", "runs a batch file through cmd.exe")
-    def test_windows_batch_probe_in_a_folder_with_an_ampersand(self):
-        # npm's claude.cmd runs through cmd.exe, which splits an unquoted C:\R&D\npm path at the "&".
+    def test_windows_npm_claude_cmd_runs_from_a_plain_folder_and_is_refused_where_npm_cannot(self):
+        # npm's claude.cmd runs through cmd.exe. A folder with a space works; one with "&" breaks npm's own
+        # SET dp0=%~dp0 line, so the pin is refused with a message instead of failing every read.
         with tempfile.TemporaryDirectory() as temporary:
-            folder = Path(temporary) / "R&D"
-            folder.mkdir()
-            script = folder / "claude.cmd"
-            script.write_bytes(b"@echo off\r\necho ran %*\r\n")
-            code, output = runtime.capture([str(script), "auth", "status", "--json"], os.environ.copy(),
+            env = {"USERPROFILE": temporary, "SYSTEMROOT": os.environ["SYSTEMROOT"], "COMSPEC": os.environ["COMSPEC"]}
+            for name in ("npm dir", "R&D"):
+                folder = Path(temporary) / name
+                folder.mkdir()
+                (folder / "claude.cmd").write_bytes(b"@echo off\r\necho ran %*\r\n")
+            script = str(Path(temporary) / "npm dir" / "claude.cmd")
+            scope = sources.scope_for("claude", {"argv": [script], "executable": script}, sources.agent_env("claude", env))
+            code, output = runtime.capture([scope["executable"], "auth", "status", "--json"], scope["env"],
                                            time.monotonic() + 20)
             self.assertEqual((code, output.decode().strip()), (0, "ran auth status --json"))
+            refused = str(Path(temporary) / "R&D" / "claude.cmd")
+            with self.assertRaisesRegex(sources.SourceError, "^npm's claude.cmd can't run from a path with &"):
+                sources.scope_for("claude", {"argv": [refused], "executable": refused}, sources.agent_env("claude", env))
 
     @unittest.skipIf(os.name == "nt" or not shutil.which("cc"), "needs a C compiler on macOS or Linux")
     def test_program_path_survives_its_file_being_deleted(self):
