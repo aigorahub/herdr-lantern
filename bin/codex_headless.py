@@ -20,7 +20,9 @@ from typing import Callable, Sequence
 BIN = Path(__file__).resolve().parent
 if str(BIN) not in sys.path:
     sys.path.insert(0, str(BIN))
+from usage_runtime import FileLock
 from win_cmd import cmd_argv
+
 JOB_RE = re.compile(r"^[a-z][a-z0-9_-]{0,63}$")
 PROMPT_PREFIX = """This is a bounded, one-shot Codex job.
 Do not expose, copy, or persist authentication material.
@@ -52,14 +54,19 @@ def inside(path: Path, parent: Path) -> bool:
         return False
 
 
-def result_paths(state_dir: Path, job: str) -> tuple[Path, Path]:
+def result_paths(cwd: Path, state_dir: Path, job: str) -> tuple[Path, Path]:
+    # Linked worktrees have a .git file. A non-Git task still owns its working directory.
+    checkout = next((path for path in (cwd, *cwd.parents) if (path / ".git").exists()), cwd)
     output_dir = (state_dir / "headless").resolve()
-    output_dir.mkdir(mode=0o700, parents=True, exist_ok=True)
-    try:
-        output_dir.chmod(0o700)
-    except OSError:
-        pass
+    if inside(state_dir, checkout) or inside(output_dir, checkout):
+        raise JobError("headless result directory must be outside the product checkout")
     return output_dir / f"{job}.md", output_dir / f".{job}.partial.md"
+
+
+def require_vacant(final: Path, partial: Path) -> None:
+    for path in (final, partial):
+        if path.exists() or path.is_symlink():
+            raise JobError(f"refusing to overwrite headless result: {path}")
 
 
 def resolve_codex(argv: list[str]) -> list[str]:
@@ -146,13 +153,21 @@ def run_job(
     if not JOB_RE.fullmatch(job):
         raise JobError("job must match [a-z][a-z0-9_-]{0,63}")
 
-    if inside(state_dir, cwd):
-        raise JobError("headless result directory must be outside the product checkout")
-    final, partial = result_paths(state_dir, job)
-    for path in (final, partial):
-        if path.exists():
-            raise JobError(f"refusing to overwrite headless result: {path}")
+    final, partial = result_paths(cwd, state_dir, job)
+    # Descriptor ownership ends even on abrupt exit. Never remove a competing writer's lock.
+    lock = FileLock(final.parent / f".{job}.lock")
+    try:
+        if not lock.acquire():
+            raise JobError(f"headless job already running: {job}")
+        require_vacant(final, partial)
+        return run_reserved(mode, cwd, job, model_phrase, prompt, route_module, checker_module,
+                            runner, resolver, final, partial)
+    finally:
+        lock.close()
 
+
+def run_reserved(mode, cwd, job, model_phrase, prompt, route_module, checker_module,
+                 runner, resolver, final, partial) -> dict[str, object]:
     route_module = route_module or load_module("lantern_model_route", "model-route.py")
     checker_module = checker_module or load_module("lantern_model_preflight", "model-preflight.py")
     try:
@@ -179,6 +194,7 @@ def run_job(
             )
         except OSError as error:
             raise JobError(f"could not run Codex: {error}") from error
+        require_vacant(final, partial)
         if completed.returncode != 0:
             if temporary.exists() and temporary.stat().st_size:
                 temporary.replace(partial)
@@ -257,7 +273,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             model_phrase=model_phrase,
             prompt=prompt,
         )
-    except JobError as error:
+    except (OSError, RuntimeError) as error:
         print(f"codex-headless: {error}", file=sys.stderr)
         return 1
     print(json.dumps(report, separators=(",", ":")))

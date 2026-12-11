@@ -176,6 +176,49 @@ class CodexJobs(unittest.TestCase):
             with self.assertRaisesRegex(jobs.JobError, "refusing to overwrite"):
                 jobs.run_job(state_dir=state, **common)
 
+    def test_overlapping_jobs_cannot_share_an_output(self):
+        with tempfile.TemporaryDirectory() as root:
+            cwd = Path(root) / "repo"
+            cwd.mkdir()
+            common = dict(mode="research", cwd=cwd, state_dir=Path(root) / "state",
+                          job="one", model_phrase="default", prompt="Inspect.",
+                          route_module=route_module(), checker_module=checker_module(),
+                          resolver=lambda command: command)
+            second = Runner()
+
+            def first(command, **kwargs):
+                with self.assertRaises(jobs.JobError):
+                    jobs.run_job(runner=second, **common)
+                return Runner()(command, **kwargs)
+
+            result = jobs.run_job(runner=first, **common)
+            self.assertEqual(second.calls, [])
+            self.assertEqual(Path(result["result"]).read_text(), "saved result\n")
+            common["job"] = "two"
+            with self.assertRaisesRegex(jobs.JobError, "status 9"):
+                jobs.run_job(runner=Runner(returncode=9), **common)
+            with self.assertRaisesRegex(jobs.JobError, "refusing to overwrite"):
+                jobs.run_job(runner=second, **common)
+            self.assertEqual(second.calls, [])
+
+    def test_output_directory_cannot_be_the_checkout_or_a_sibling_inside_it(self):
+        with tempfile.TemporaryDirectory() as root:
+            checkout = Path(root) / "headless"
+            cwd = checkout / "source"
+            cwd.mkdir(parents=True)
+            (checkout / ".git").mkdir()
+            runner = Runner()
+            original = checkout.stat().st_mode
+            for state in (Path(root), checkout / "other"):
+                with self.subTest(state=state), self.assertRaisesRegex(jobs.JobError, "outside"):
+                    jobs.run_job(mode="research", cwd=cwd, state_dir=state, job="one",
+                                 model_phrase="default", prompt="Inspect.", runner=runner,
+                                 resolver=lambda command: command, route_module=route_module(),
+                                 checker_module=checker_module())
+            self.assertEqual(checkout.stat().st_mode, original)
+            self.assertFalse((checkout / "other").exists())
+            self.assertFalse(runner.calls)
+
     def test_failed_or_empty_run_is_not_reported_complete(self):
         for runner, message in ((Runner(returncode=9), "status 9"),
                                 (Runner(write_result=False), "without a final result")):
