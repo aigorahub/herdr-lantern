@@ -10,7 +10,8 @@ All notable changes to Lantern, by Elves are documented here.
   64-bit agent's program path and environment when it runs as the same
   user, and takes its home from `USERPROFILE`. Before, every such tab showed
   "Account unknown". Claude reads its own `/usage`, so it no longer waits on
-  CodexBar there; Grok still does.
+  CodexBar there; Grok still does. Claude's reset time on Windows needs
+  Python's `tzdata` package; without it the reset stays unknown.
 
 ### Fixed
 

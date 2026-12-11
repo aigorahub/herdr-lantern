@@ -1317,6 +1317,7 @@ class UsageTests(unittest.TestCase):
                 row["windows"].reverse()
                 self.assertEqual(usage.render({"rows": [row]}, now=now, width=61, zone=timezone.utc), output)
 
+    @unittest.skipIf(os.name == "nt", "Windows Python has no time zone data without tzdata, so the reset stays unknown")
     def test_claude_absent_session_does_not_copy_weekly_limit(self):
         now = 1794869400
         auth = {"loggedIn": True, "email": "test@example.invalid", "orgId": "org", "subscriptionType": "max"}
@@ -1345,6 +1346,12 @@ class UsageTests(unittest.TestCase):
                          {"result": "Current week (all models): 101% used"}, {"result": "Total cost: $0.00"}):
             with self.subTest(mutation=mutation), self.assertRaises(sources.SourceError):
                 sources.parse_claude(dict(payload, **mutation), now, auth)
+
+    def test_claude_reads_its_own_usage_on_every_system(self):
+        # Claude doesn't need CodexBar, so Windows reads it the same way.
+        auth = {"loggedIn": True, "email": "test@example.invalid", "orgId": "org", "subscriptionType": "max"}
+        payload = {"is_error": False, "num_turns": 0, "subtype": "success",
+                   "result": "Current week (all models): 61% used · resets Nov 22 at 4am (America/New_York)\n"}
         with tempfile.TemporaryDirectory() as temporary:
             home = Path(temporary)
             exe = home / "claude"

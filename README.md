@@ -398,7 +398,8 @@ last observed each upstream account. See TeamClaude's
 
 Native Codex, Claude, Antigravity, and open Fugu tabs require a readable
 process environment. On Windows, Lantern reads it only from 64-bit agents that
-run as the same user, and takes their home from `USERPROFILE`. The configured
+run as the same user, and takes their home from `USERPROFILE`. Claude's reset
+time there needs Python's `tzdata` package; without it the reset shows `--`. The configured
 Fugu profile read does not require a process environment.
 Grok on Windows says that CodexBar has no Windows build.
 Unsupported agent kinds show Limits unavailable. API credentials and custom
