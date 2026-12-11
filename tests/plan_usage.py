@@ -3600,6 +3600,23 @@ class DesktopScanTests(unittest.TestCase):
         self.assertEqual(snapshot["rows"], [])
         self.assertEqual(snapshot["membership"], [])
 
+    def test_switched_pinned_login_drops_cached_reading_on_failed_confirmation(self):
+        collector = self.collector()
+        world = desktop_world(())
+        field.write_json(collector.shared / "usage-preferences.json", {"pinned_providers": ["claude"]})
+        cli = self.root / "claude.exe"
+        cli.touch()
+        cli.chmod(0o700)
+        env = {"HOME": str(self.root), "USERPROFILE": str(self.root), "CLAUDE_CONFIG_DIR": str(self.root / "A")}
+        with patch.dict(os.environ, env, clear=True), patch.object(usage.shutil, "which", return_value=str(cli)):
+            self.scan_desktop_pair(collector, world, world)
+            prior, = collector.bindings
+            collector.cache[prior] = {"state": "Measured", "result": dict(measured(), provider="claude")}
+            os.environ["CLAUDE_CONFIG_DIR"] = str(self.root / "B")
+            self.scan_desktop_pair(collector, world, subprocess.TimeoutExpired("desktop read", 2))
+            self.assertNotIn(prior, collector.bindings)
+            self.assertNotIn(prior, collector.cache)
+
     def test_rotated_pool_key_cannot_reuse_cache_after_failed_confirmation(self):
         collector = self.collector()
         world = desktop_world(())

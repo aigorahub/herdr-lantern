@@ -126,6 +126,14 @@ def confirm_on(second: desktop.World, first: desktop.World, pane: str, checked: 
     return confirm_process(checked, read_after)
 
 
+def pinned_scope(provider: str) -> dict:
+    executable = shutil.which(provider)
+    if not executable:
+        raise sources.SourceError(f"{NAMES[provider]} CLI not found")
+    return sources.scope_for(provider, {"argv": [executable], "executable": executable},
+                             sources.agent_env(provider, dict(os.environ)))
+
+
 def stamp_matches(scope: dict) -> bool:
     try:
         return sources.current_stamp(scope) == scope["stamp"]
@@ -333,8 +341,13 @@ class Collector:
                     loaders = {"fugu": sources.configured_fugu_scope,
                                "teamclaude": sources.configured_teamclaude_scope}
                     loader = loaders.get(scope["provider"])
-                    if keep and loader:
-                        current = attempt(lambda: loader(os.environ))
+                    if keep:
+                        if loader:
+                            current = attempt(lambda: loader(os.environ))
+                        elif scope["provider"] in pinned:
+                            current = attempt(lambda: pinned_scope(scope["provider"]))
+                        else:
+                            current = None
                         keep = isinstance(current, dict) and current["key"] == key
                 else:
                     keep = not entry["tabs"] and ("stamp" not in scope or stamp_matches(scope))
@@ -370,11 +383,7 @@ class Collector:
                 notices.setdefault((provider, sources.CODEXBAR_WINDOWS), set())
                 continue
             try:
-                executable = shutil.which(provider)
-                if not executable:
-                    raise sources.SourceError(f"{NAMES[provider]} CLI not found")
-                scope = sources.scope_for(provider, {"argv": [executable], "executable": executable},
-                                          sources.agent_env(provider, dict(os.environ)))
+                scope = pinned_scope(provider)
                 bindings.setdefault(scope["key"], {"scope": scope, "tabs": set()})
                 configured_keys.add(scope["key"])
             except sources.SourceError as exc:
