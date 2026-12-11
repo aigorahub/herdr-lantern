@@ -110,6 +110,14 @@ for line in sys.stdin:
             updated["ordinaryUsageAllowed"] = True
             updated["rateLimitsByLimitId"]["active"]["primary"]["usedPercent"] = mode["after_reset"]
             path.write_text(json.dumps(updated))
+        if mode.get("turn_change"):
+            path = root / "rollout-fixture.jsonl"
+            path.write_text(path.read_text().replace('"turn"', '"next-turn"'))
+        if mode.get("block_pool"):
+            path = root / "limits.json"
+            updated = json.loads(path.read_text())
+            updated["rateLimitsByLimitId"]["active"]["rateLimitReachedType"] = "rate_limit_reached"
+            path.write_text(json.dumps(updated))
         if mode.get("drop"):
             sys.exit(1)
         result = {"outcome": mode.get("outcome", "reset")}
@@ -290,6 +298,36 @@ for line in sys.stdin:
         self.assertIsNone(result["ordinary_usage_allowed"])
         self.assertEqual(len(self.calls()), 2)
         self.assertEqual(self.calls()[0], self.calls()[1])
+
+    def test_lost_reply_recovery_does_not_resume_new_turn(self):
+        self.register()
+        self.mode.write_text('{"after_reset":10,"drop":true}')
+        self.assertEqual(self.attempt()["outcome"], "pending")
+        self.turn(spent=True, turn_id="new-turn")
+        result = self.attempt()
+        self.assertEqual(result["outcome"], "restored")
+        self.assertFalse(result["resume"])
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_turn_changed_during_reset_keeps_debit_without_resume(self):
+        self.register()
+        self.mode.write_text('{"after_reset":10,"turn_change":true}')
+        result = self.attempt()
+        self.assertTrue(result["reset_used"])
+        self.assertFalse(result["resume"])
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_low_permission_cannot_override_blocked_pool(self):
+        self.register()
+        self.clean_pushed_boundary()
+        self.turn(spent=False)
+        self.write_limits(used=95, ordinary=True, reached="rate_limit_reached")
+        self.assertFalse(self.early_attempt()["resume"])
+        self.assertFalse(self.calls())
+        self.write_limits(used=95, ordinary=True)
+        self.mode.write_text('{"after_reset":10,"block_pool":true,"outcome":"nothingToReset"}')
+        self.assertFalse(self.early_attempt()["resume"])
+        self.assertEqual(len(self.calls()), 1)
 
     def test_rolled_window_closes_lost_reply_without_freeing_its_reservation(self):
         self.register()
