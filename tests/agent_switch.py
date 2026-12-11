@@ -39,7 +39,17 @@ if args == ['tab', 'list']:
 elif args == ['agent', 'list']:
     value = {'agents': [{'pane_id': 'p1', 'tab_id': 't1', 'name': 'old', 'agent': 'claude', 'agent_session': fixture['session'], 'agent_status': fixture['status']}]}
 elif args == ['workspace', 'list']:
-    value = {'workspaces': [{'workspace_id': 'w1', 'cwd': '/repo with spaces'}]}
+    value = {'workspaces': [{'workspace_id': 'w1', 'cwd': fixture.get('cwd', '/repo with spaces')}]}
+elif args[:2] == ['agent', 'get']:
+    value = {'agent': {'pane_id': fixture.get('pane', 'p2'), 'agent': 'codex',
+                       'agent_status': 'idle', 'interactive_ready': True}}
+elif args[:2] == ['agent', 'read']:
+    print(fixture.get('screen', '> '))
+    sys.exit(0)
+elif args[:2] == ['agent', 'prompt']:
+    print('agent send-keys p2 Enter')
+    print('agent wait p2')
+    sys.exit(0)
 elif args[:2] == ['tab', 'create']:
     value = {'root_pane': {'pane_id': 'p2'}}
 else:
@@ -121,6 +131,11 @@ sys.exit(0 if fixture['available'] else 3)
         self.assertEqual(start[start.index('--pane') + 1], 'p2')
         self.assertIn('test-model', start)
         prompt = next(row for row in commands if row[:2] == ['agent', 'prompt'])
+        self.assertEqual(prompt[2], "p2")
+        self.assertIn("Load the herdr skill", prompt[3])
+        self.assertIn("new tab", prompt[3])
+        self.assertEqual(len([r for r in commands if r[:2] == ["agent", "prompt"]]), 1)
+        self.assertTrue(any(r[:3] == ["agent", "read", "p2"] for r in commands[:commands.index(prompt)]))
         self.assertNotIn('\n', prompt[3])
         encoded = re.search(r'Context file path \(base64 UTF-8\): ([A-Za-z0-9+/=]+)$', prompt[3])
         self.assertIsNotNone(encoded, prompt[3])
@@ -132,6 +147,24 @@ sys.exit(0 if fixture['available'] else 3)
             self.assertEqual(path.stat().st_mode & 0o777, 0o600)
         self.assertFalse(any('close' in row or 'stop' in row for row in commands))
         self.assertNotEqual(self.start(offer)[0], 0)
+
+    def test_wrong_pane_or_login_requires_inspection_without_replay(self):
+        for pane, screen in (("other", "> "), ("p2", "Sign in to continue\n> ")):
+            with self.subTest(pane=pane):
+                self.change(pane=pane, screen=screen)
+                offer = self.configure_offer()
+                code, result = self.start(offer)
+                self.assertNotEqual(code, 0)
+                self.assertEqual(result["replacement_pane"], "p2")
+                self.assertNotEqual(self.start(offer)[0], 0)
+        self.assertFalse(any(r[:2] == ["agent", "prompt"] for r in self.commands()))
+        self.assertEqual(len([r for r in self.commands() if r[:2] == ["tab", "create"]]), 2)
+
+    def test_changed_work_location_invalidates_offer(self):
+        offer = self.configure_offer()
+        self.change(cwd="/different")
+        self.assertNotEqual(self.start(offer)[0], 0)
+        self.assertFalse(any(r[:2] == ["tab", "create"] for r in self.commands()))
 
     def test_unavailable_claude_route_does_not_invent_a_quota_measurement(self):
         self.assertEqual(self.run_cli('configure', 'claude', '--kind', 'claude', '--model', 'test-model')[0], 0)

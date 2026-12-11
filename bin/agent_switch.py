@@ -57,11 +57,16 @@ def target(binary: str, pane: str) -> tuple[dict, dict, dict]:
     return agent, tab, workspace
 
 
-def identity(agent: dict, tab: dict) -> dict:
-    return {key: agent.get(key) for key in ("pane_id", "tab_id", "name", "agent", "agent_session", "terminal_id", "completion_seq", "state_change_seq")} | {"workspace_id": tab["workspace_id"]}
+def identity(agent: dict, tab: dict, workspace: dict) -> dict:
+    keys = ("pane_id", "tab_id", "name", "agent", "agent_session", "terminal_id",
+            "completion_seq", "state_change_seq")
+    return {key: agent.get(key) for key in keys} | {
+        "workspace_id": tab["workspace_id"],
+        "cwd": agent.get("cwd") or tab.get("cwd") or workspace.get("cwd"),
+    }
 
 
-def command(binary: str, args: list[str], *, mutate: bool = False) -> dict:
+def invoke(binary: str, args: list[str], *, mutate: bool = False) -> str:
     env = field.herdr_environment(binary)
     if mutate:
         env["HERDR_HELPER_OK"] = "1"
@@ -69,11 +74,36 @@ def command(binary: str, args: list[str], *, mutate: bool = False) -> dict:
                           encoding="utf-8", errors="replace", timeout=90, env=env)
     if proc.returncode:
         raise ValueError(f"Herdr {' '.join(args[:2])} failed: {proc.stderr.strip()}")
-    value = json.loads(proc.stdout) if proc.stdout.strip() else {"result": {}}
-    result = value.get("result")
+    return proc.stdout
+
+
+def command(binary: str, args: list[str], *, mutate: bool = False) -> dict:
+    value = json.loads(invoke(binary, args, mutate=mutate))
+    result = value.get("result") if isinstance(value, dict) else None
     if not isinstance(result, dict):
         raise ValueError("Herdr returned invalid data")
     return result
+
+
+def verify_destination(binary: str, pane: str, slug: str, kind: str) -> None:
+    def ready() -> dict:
+        agent = command(binary, ["agent", "get", slug]).get("agent")
+        if (not isinstance(agent, dict) or agent.get("pane_id") != pane
+                or agent.get("agent") != kind or agent.get("name", slug) != slug
+                or agent.get("interactive_ready") is not True
+                or agent.get("agent_status") not in ("idle", "done")):
+            raise ValueError("Replacement pane is not ready. Inspect it before continuing.")
+        return agent
+
+    before = ready()
+    screen = invoke(binary, ["agent", "read", pane, "--lines", "60", "--format", "text"])
+    if (not re.search(r"(?m)^[ \t]*[>❯›❱](?:[ \t]|$)", screen)
+            or re.search(r"(?i)\b(sign[ -]?in|log[ -]?in|select an account|choose an account|"
+                         r"trust (?:this|the)|approve|allow access|press enter|confirm|choose a theme)\b", screen)):
+        raise ValueError("No usable input prompt. Inspect the replacement pane.")
+    after = ready()
+    if any(before.get(key) != after.get(key) for key in ("terminal_id", "agent_session", "completion_seq")):
+        raise ValueError("Replacement changed during startup")
 
 
 def main() -> int:
@@ -95,6 +125,7 @@ def main() -> int:
     start.add_argument("--context-file", type=Path, required=True)
     args = parser.parse_args()
     lock = None
+    replacement = {}
     try:
         if not args.state_dir:
             raise ValueError("--state-dir or LANTERN_HERD_STATE_DIR is required")
@@ -118,7 +149,7 @@ def main() -> int:
             return 0
         binary = field.resolve_herdr(args.herdr)
         agent, tab, workspace = target(binary, args.pane)
-        source = identity(agent, tab)
+        source = identity(agent, tab, workspace)
         offer_path = state / ("switch-" + hashlib.sha256(args.pane.encode()).hexdigest() + ".json")
         if args.action == "offer":
             alternatives = []
@@ -157,39 +188,55 @@ def main() -> int:
                          if item.get("route") == args.route), {})
         if selected.get("resolved") != resolved:
             raise ValueError("Resolved route changed; inspect a new offer before selecting a model")
-        cwd = workspace.get("cwd") or tab.get("cwd")
+        cwd = source["cwd"]
+        if not source["agent_session"] and not (source["terminal_id"] and
+                (source["completion_seq"] is not None or source["state_change_seq"] is not None)):
+            raise ValueError("Cannot verify the source session on this Herdr version")
         if not isinstance(cwd, str) or not cwd:
             raise ValueError("Source workspace has no working directory")
         # The source may have resumed while the route catalog was loading.
-        latest, latest_tab, _ = target(binary, args.pane)
-        if identity(latest, latest_tab) != source:
+        if identity(*target(binary, args.pane)) != source:
             raise ValueError("Source session changed; inspect the source limit again")
         slug = "continue-" + uuid.uuid4().hex[:10]
         context_path = (state / (slug + "-context.json")).resolve()
         field.write_json(context_path, {"context": context, "source": source})
+        # Tab creation can succeed even when its reply is lost. Reconcile by the unique label.
+        replacement.update(replacement_label=slug)
+        offered.update(started=True, replacement_route=args.route, context_file=str(context_path), **replacement)
+        field.write_json(offer_path, offered)
         created = command(binary, ["tab", "create", "--workspace", tab["workspace_id"],
                                   "--cwd", cwd, "--label", slug, "--no-focus"], mutate=True)
-        pane = created["root_pane"]["pane_id"]
-        offered.update(started=True, replacement_pane=pane, replacement_route=args.route,
-                       context_file=str(context_path))
+        root = created["root_pane"]
+        pane = root["pane_id"]
+        if (not isinstance(pane, str) or not pane or pane == args.pane
+                or root.get("workspace_id", tab["workspace_id"]) != tab["workspace_id"]):
+            raise ValueError("Unexpected replacement pane")
+        replacement.update(replacement_pane=pane)
+        offered.update(replacement)
         field.write_json(offer_path, offered)
-        command(binary, ["agent", "start", slug, "--kind", resolved["kind"], "--pane", pane,
+        invoke(binary, ["agent", "start", slug, "--kind", resolved["kind"], "--pane", pane,
                          "--", *resolved["argv"], *PERMISSIONS[resolved["kind"]]], mutate=True)
+        verify_destination(binary, pane, slug, resolved["kind"])
         # cmd.exe truncates multiline arguments and expands percent signs.
         # Keep task text in a private file and send only a safe path token.
         encoded_path = base64.b64encode(str(context_path).encode("utf-8")).decode("ascii")
-        prompt = ("Continue the task in this existing workspace. Read its AGENTS.md first. "
+        prompt = ("You are in a Herdr workspace. Load the herdr skill and use it for Herdr commands. "
+                  "Check HERDR_ENV is 1 before using Herdr. If absent, report it and stop. "
+                  "List peers with herdr agent list and the workspace tab list. Prompt only idle or done "
+                  "peers with --wait and read their reply. Leave working agents and permissions to their manager. "
+                  "Keep this tab as one pane. Use a new tab in the same workspace for extra work. "
+                  "This overrides the skill's split default. Continue the task. Read AGENTS.md first. "
                   "The prior agent remains available in pane " + args.pane + ". "
                   "Do not stop, close, or send messages to that agent. "
                   "Decode this base64 UTF-8 absolute path and read its JSON context field "
                   "for the complete task and progress. Context file path (base64 UTF-8): " + encoded_path)
-        command(binary, ["agent", "prompt", slug, prompt, "--wait"], mutate=True)
+        invoke(binary, ["agent", "prompt", pane, prompt, "--wait"], mutate=True)
         print(json.dumps({"source_pane": args.pane, "replacement_pane": pane,
                           "route": args.route, "model": resolved["model"],
                           "original_preserved": True}))
         return 0
     except (ValueError, OSError, KeyError, TypeError, RuntimeError, subprocess.TimeoutExpired) as exc:
-        print(json.dumps({"error": str(exc)}), file=sys.stderr)
+        print(json.dumps({"error": str(exc), **replacement}), file=sys.stderr)
         return 2
     finally:
         if lock is not None:

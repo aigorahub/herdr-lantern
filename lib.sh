@@ -758,8 +758,8 @@ helper_relay_agent_prompt() {
     # went in. A pane that has not moved at all is the one answer that means
     # it did not.
     _helper_after=$("$_helper_real" agent read "$_helper_target" --lines 60 2>/dev/null) ||
-        _helper_after=
-    if [ "$_helper_after" = "$_helper_before" ]; then
+        return "$_helper_status"
+    if [ -z "$_helper_after" ] || [ "$_helper_after" = "$_helper_before" ]; then
         printf '%s\n' "lantern: Enter did not submit the message in $_helper_target" >&2
         return 1
     fi

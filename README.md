@@ -1138,11 +1138,18 @@ sh "$HERDR_PLUGIN_ROOT/bin/agent-switch" start --pane <pane-id> --token <offer-t
 ```
 
 The command checks the route again before it creates a tab. It refuses a
-working source agent, a changed source session, a changed configured route,
+working source agent, a changed source session or directory, a changed configured route,
 a used offer, or an unavailable route. The command keeps an exact private copy of the task context and sends a
 single-line file reference to the new agent. This preserves multiline text
 across Windows command wrappers. The original transcript stays in its original tab. The command does
 not send that full transcript to another provider.
+
+A switch requires a session ID or a terminal ID with a turn sequence.
+Legacy lists without these fields support inspection only. Lantern reserves
+the offer before tab creation. It checks the exact replacement and its
+visible input prompt before sending one workspace brief and task reference.
+If the result is uncertain, inspect the returned tab label or pane ID and
+the saved offer before continuing. Never repeat an uncertain prompt.
 
 State uses `LANTERN_HERD_STATE_DIR`. Outside Lantern, pass `--state-dir <path>`
 before the command. Use `--herdr <path>` to select the Herdr wrapper.

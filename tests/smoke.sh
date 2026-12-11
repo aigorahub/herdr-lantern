@@ -1401,6 +1401,7 @@ case "$1 $2" in
     exit 0
     ;;
 "agent read")
+    if [ -n "${FAKE_READ_FAIL:-}" ] && grep -q submitted "$FAKE_PANE"; then exit 1; fi
     cat "$FAKE_PANE" 2>/dev/null
     exit 0
     ;;
@@ -1421,6 +1422,10 @@ chmod +x "$fake_prompt/herdr"
 export HERDR_REAL="$fake_prompt/herdr"
 export HERDR_HELPER_OK=1
 export FAKE_PANE="$fake_prompt/pane.txt"
+: >"$FAKE_PANE"
+if FAKE_READ_FAIL=1 sh "$root/bin/herdr" agent prompt w1:p1 "verify once" >/dev/null 2>&1; then
+    fail "unreadable post-send pane accepted as delivery"
+fi
 : >"$FAKE_PANE"
 out=$(sh "$root/bin/herdr" agent prompt w1:p1 "hello there") ||
     fail "prompt relay should succeed after Enter fallback"
