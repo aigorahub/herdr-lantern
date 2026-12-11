@@ -329,6 +329,41 @@ for line in sys.stdin:
         self.assertFalse(self.early_attempt()["resume"])
         self.assertEqual(len(self.calls()), 1)
 
+    def test_pending_recovery_cannot_authorize_another_worktree(self):
+        self.register()
+        self.clean_pushed_boundary()
+        self.turn(spent=False)
+        self.write_limits(used=95, ordinary=True)
+        self.mode.write_text('{"drop":true,"after_reset":5}')
+        self.assertEqual(self.early_attempt()["outcome"], "pending")
+        self.worktree = self.root
+        result = self.early_attempt()
+        self.assertEqual(result["outcome"], "restored")
+        self.assertFalse(result["resume"])
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_replacement_lead_cannot_resume_an_old_debit(self):
+        self.register()
+        self.mode.write_text('{"drop":true,"after_reset":5}')
+        self.assertEqual(self.attempt()["outcome"], "pending")
+        self.world.terminals["lead1"]["created_ms"] += 1
+        self.register()
+        self.assertFalse(self.attempt()["resume"])
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_pool_block_retains_pending_debit(self):
+        self.grant(2)
+        self.register()
+        self.clean_pushed_boundary()
+        self.turn(spent=False)
+        self.write_limits(used=95, ordinary=True)
+        self.mode.write_text('{"drop":true,"block_pool":true,"after_reset":94}')
+        self.assertEqual(self.early_attempt()["outcome"], "pending")
+        self.assertFalse(self.early_attempt()["resume"])
+        self.write_limits(used=94, ordinary=True)
+        self.assertEqual(self.early_attempt()["outcome"], "restored")
+        self.assertEqual(len(self.calls()), 1)
+
     def test_rolled_window_closes_lost_reply_without_freeing_its_reservation(self):
         self.register()
         self.mode.write_text('{"drop":true}')
