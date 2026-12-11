@@ -4,6 +4,14 @@ All notable changes to Lantern, by Elves are documented here.
 
 ## [Unreleased]
 
+### Changed
+
+- Team leads merge a pull request once its reviewers and required checks are
+  green. `manager-duty.md`, the desktop and legacy team briefs, and the README
+  no longer list merge with the actions that need authority from the current
+  request. Deployment, publication and financial actions still do. Elves runs
+  keep the Elves merge rule, and the Lantern helper still never merges.
+
 ### Fixed
 
 - `bin/model-preflight claude` accepts the `Estimated cost:` first line that

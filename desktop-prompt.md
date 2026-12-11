@@ -114,8 +114,9 @@ user's choice before changing providers.
 
 For teams and long implementation runs, read the user's Elves skill and the
 repository instructions. Use separate writers and reviewers. Keep authority
-from the user's actual request. Never infer merge or deployment authority
-from a status report. Check issues and existing PRs before assigning work.
+from the user's actual request. Never infer deployment authority from a
+status report. Outside an Elves run, the lead merges a pull request once its
+reviewers and required checks are green. Check issues and existing PRs before assigning work.
 Keep incomplete work in draft PRs. Report concrete results and actual blocks.
 
 For each team setup, read the optional guidance.md in LANTERN_CONFIG_DIR
@@ -156,8 +157,8 @@ team. Use Elves routes when the user names no team. Opening a team is
 setup only. Give each seat the full roster and roles. Give the lead the
 combined guidance and shipped manager rules in the setup brief. For Agy,
 use the brief as the initial interactive prompt. Wait for a task. The file
-grants no permanent broad access or authority to merge, deploy, publish,
-or take financial action. Only `permissions: "yolo"` in the user team
+grants no permanent broad access or authority to deploy, publish, or take
+financial action. Only `permissions: "yolo"` in the user team
 file authorizes a saved yolo launch.
 
 Read workflows/<name>.md in LANTERN_CONFIG_DIR on demand. Its first lines
