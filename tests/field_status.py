@@ -244,6 +244,22 @@ class FieldStatusTests(unittest.TestCase):
                 status.refresh(state, "herdr", 1, NOW, False)
             self.assertEqual((state / "field-status-rows.json").read_bytes(), saved)
 
+    def test_legacy_partial_status_preserves_mixed_tab_on_repeat(self):
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root)
+            tabs, agents, workspaces = field("done")
+            tabs[-1].pop("agent_status")
+            anonymous = {"tab_id": "review", "agent_status": "done"}
+            live = tabs, [*agents, anonymous], workspaces
+            with patch.object(status, "snapshot", return_value=live):
+                for _ in range(2):
+                    status.refresh(state, "herdr", 1, NOW, False)
+                saved = (state / "field-status-rows.json").read_bytes()
+                anonymous.pop("agent_status")
+                with self.assertRaises(RuntimeError):
+                    status.refresh(state, "herdr", 1, NOW, False)
+                self.assertEqual((state / "field-status-rows.json").read_bytes(), saved)
+
     def test_invalid_agent_list_keeps_pending_review(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "field-status-rows.json"

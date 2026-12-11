@@ -104,8 +104,9 @@ if python_cmd=$(helper_detect_python); then
     candidates=$(printf '%s' "$inventory" | $python_cmd "$plugin_root/bin/lantern_session.py" \
         home-candidates --pane "$pane" --title "$pane_title") || die "invalid pane inventory"
     candidates=$(printf '%s' "$candidates" | tr -d '\r')
-elif [ -n "$pane$workspace" ] || [ -z "$inventory" ] ||
-    printf '%s' "$inventory" | grep -qF "$pane_title"; then
+elif [ -n "$pane$workspace" ] ||
+    ! printf '%s' "$inventory" | grep -qE '"panes"[[:space:]]*:[[:space:]]*\[' ||
+    printf '%s' "$inventory" | grep -qE '"label"[[:space:]]*:[[:space:]]*"Lantern"'; then
     die "Python 3 is required to verify an existing Lantern home"
 fi
 while IFS= read -r running; do

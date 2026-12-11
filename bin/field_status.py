@@ -614,9 +614,13 @@ def live_field(state_dir: Path, binary: str, timeout: float, now: datetime) -> F
         raise RuntimeError("Incomplete Field Status inventory. Refresh again.")
     path = state_dir / "field-status-rows.json"
     previous = read_json(path, {"rows": []})
-    if any(row.get("pane_id") and row.get("tab_id") in anonymous_tabs for row in previous.get("rows", [])):
+    if any(row.get("pane_id") and row["pane_id"] not in known and row.get("tab_id") in anonymous_tabs
+           for row in previous.get("rows", [])):
         raise RuntimeError("Missing pane identity. Refresh again.")
-    rows = reconcile(rows_for(tabs, agents, workspaces), previous, now)
+    live = rows_for(tabs, agents, workspaces)
+    if any(row["has_agent"] and not row["pane_id"] and row["raw_status"] == "unknown" for row in live):
+        raise RuntimeError("Missing agent status. Refresh again.")
+    rows = reconcile(live, previous, now)
     apply_outcomes(rows, acceptance_state(state_dir))
     home_pane_id = clean(read_json(state_dir / "views.json", {}).get("home_pane_id"))
     if previous.get("rows") != rows:
