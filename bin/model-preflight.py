@@ -392,8 +392,7 @@ def fugu_models() -> dict[str, set[str]]:
         if not isinstance(slug, str) or not slug or not isinstance(levels, list):
             fail("availability check failed: Fugu catalog has an invalid model")
         if slug not in model_catalog.RETIRED_FUGU:
-            models[slug] = {level["effort"] for level in levels if isinstance(level, dict)
-                            and isinstance(level.get("effort"), str) and level["effort"]}
+            models[slug] = model_catalog.fugu_efforts(levels)
     if not models:
         fail("availability check failed: Fugu catalog is empty")
     return models

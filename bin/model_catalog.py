@@ -10,6 +10,11 @@ import tempfile
 RETIRED_FUGU = {"fugu-ultra-v1.0"}
 
 
+def fugu_efforts(levels: list) -> set[str]:
+    return {row["effort"] for row in levels if isinstance(row, dict)
+            and isinstance(row.get("effort"), str) and row["effort"].strip()}
+
+
 def listed_codex_models(text: str) -> list[dict[str, object]]:
     try:
         catalog = json.loads(text)

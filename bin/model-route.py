@@ -278,7 +278,8 @@ def grok_route(phrase: str) -> dict[str, object]:
         return {"kind": "grok", "model": model_id, "effort": effort, "fast": fast, "argv": argv}
     parsed = parse_phrase(phrase, keep_effort=False)
     terms = (*parsed.terms, "fast") if parsed.fast else parsed.terms
-    exact = next((name for name, _ in rows if tuple(words(name)) == tuple(words(phrase))), None)
+    named = parse_phrase(phrase, keep_effort=True).terms
+    exact = next((name for name, _ in rows if tuple(words(name)) == named), None)
     model_id = exact or choose(rows, terms)
     argv = ["-m", model_id]
     if parsed.effort:
@@ -335,7 +336,7 @@ def read_fugu_catalog() -> list[dict[str, object]]:
 
 
 def fugu_effort(model: dict[str, object], requested: str | None) -> str:
-    levels = {str(level.get("effort")) for level in model.get("supported_reasoning_levels", [])}
+    levels = model_catalog.fugu_efforts(model.get("supported_reasoning_levels", []))
     slug = str(model.get("slug"))
     if requested and requested not in levels:
         fail(f"{slug} does not support effort {requested}")
