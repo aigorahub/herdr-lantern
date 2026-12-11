@@ -1026,7 +1026,9 @@ def parse_claude(payload: object, observed: float, auth: dict) -> dict:
         raise SourceError("Last update failed")
     if not auth.get("loggedIn") or not isinstance(auth.get("email"), str) or not auth["email"].strip():
         raise SourceError("Account unknown")
+    # Claude Code 2.1.345 added "· day 1 of 7" between the use and the reset; other "·" notes are skipped too.
     pattern = re.compile(r"^(Current session|Current week \(([^)]+)\)):\s*(\d+(?:\.\d+)?)% used"
+                         r"(?:\s*[·•](?!\s*resets\b)[^·•\n]*)*"
                          r"(?:\s*[·•-]\s*resets\s+(.+))?$", re.I | re.M)
     windows = []
     for match in pattern.finditer(payload["result"]):
