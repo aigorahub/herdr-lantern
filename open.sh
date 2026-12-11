@@ -72,8 +72,7 @@ if [ -n "$workspace" ]; then
         helper_setup_views "$plugin_root" "$state_dir" "$workspace" "$pane" "$HOME" "$herdr" || true
         exit 0
     fi
-    # The chat quit between the check and the focus. Seat a new one, and
-    # keep the id so step 5 does not offer the same dead pane again.
+    # Rediscover before replacing. A failed focus alone does not prove exit.
     workspace=
 fi
 
@@ -115,7 +114,7 @@ fi
 if [ -z "$root_pane" ]; then
     running=$(helper_lantern_pane_in_workspace "$herdr" "$workspace" "$pane_title") ||
         running=
-    if [ -n "$running" ] && [ "$running" != "$pane" ]; then
+    if [ -n "$running" ]; then
         printf '%s\n' "$workspace" >"$workspace_file" || true
         printf '%s\n' "$running" >"$pane_file" || true
         "$herdr" workspace focus "$workspace" >/dev/null 2>&1 || true
@@ -123,7 +122,9 @@ if [ -z "$root_pane" ]; then
             helper_setup_views "$plugin_root" "$state_dir" "$workspace" "$running" "$HOME" "$herdr" || true
             exit 0
         fi
-        # It went away too. Seat a new one below.
+        if helper_lantern_pane_workspace "$herdr" "$running" "$pane_title" >/dev/null; then
+            die "the existing Lantern home is live but could not be focused"
+        fi
     fi
 fi
 

@@ -20,6 +20,15 @@ cat >"$fake" <<'EOF'
 #!/bin/sh
 printf '<%s>\n' "$*" >>"$FAKE_HERDR_LOG"
 case "${1:-} ${2:-}" in
+"status --json")
+    instance=one
+    if [ -e "$FAKE_PANE_CLOSED" ] && [ "${FAKE_FAILURE:-}" = restart ]; then instance=two; fi
+    printf '{"server":{"running":true,"transport":"herdr-core","id":"%s","started_at":"start"}}\n' "$instance"
+    ;;
+"pane list")
+    [ "${FAKE_FAILURE:-}" != offline ] || exit 1
+    printf '%s\n' '{"result":{"panes":[]}}'
+    ;;
 "pane get")
     [ ! -e "$FAKE_PANE_CLOSED" ] || exit 1
     printf '%s\n' '{"result":{"pane":{"label":"Lantern","pane_id":"w9:p9","workspace_id":"w9"}}}'
@@ -53,6 +62,9 @@ case "${1:-} ${2:-}" in
 "pane close")
     [ -s "$LANTERN_EVENING_HANDOFF" ] || exit 9
     grep -qF "handoff-id: $LANTERN_EVENING_ID" "$LANTERN_EVENING_HANDOFF" || exit 9
+    if [ "${FAKE_FAILURE:-}" = changed ]; then
+        printf '%s\n' '{"pane_id":"w9:p9","workspace_id":"w9","codex_session_id":"01999999-9999-7999-8999-999999999997"}' >"$HERDR_PLUGIN_STATE_DIR/herd/lantern-codex-session.json"
+    fi
     : >"$FAKE_PANE_CLOSED"
     ;;
 esac
@@ -117,6 +129,18 @@ if grep -qE '<(session|server) (stop|delete)' "$log"; then
 fi
 grep -qF 'exact saved Codex session was deleted' "$tmp/evening.out" ||
     fail "evening did not report exact-session cleanup"
+
+for failure in offline restart changed; do
+    before_delete=$(wc -l <"$codex_log")
+    rm -f "$closed"
+    if FAKE_FAILURE=$failure FAKE_HERDR_LOG=$log FAKE_PANE_CLOSED=$closed FAKE_CODEX_LOG=$codex_log \
+        HERDR_PLUGIN_ROOT=$root HERDR_PLUGIN_STATE_DIR=$state HERDR_BIN_PATH=$fake \
+        CODEX_BIN_PATH=$fake_codex sh "$root/evening.sh" >"$tmp/$failure.out" 2>"$tmp/$failure.err"; then
+        fail "cleanup accepted $failure evidence"
+    fi
+    [ -e "$closed" ] || fail "missing close in $failure check"
+    [ "$(wc -l <"$codex_log")" -eq "$before_delete" ] || fail "deleted history after $failure"
+done
 
 state_fail=$tmp/state-fail
 mkdir -p "$state_fail"

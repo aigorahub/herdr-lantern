@@ -1013,6 +1013,7 @@ case "$1 $2" in
         "$STUB_WS_LABEL" "$3"
     ;;
 "pane get")
+    if [ -f "$STUB_LOG.miss" ]; then rm "$STUB_LOG.miss"; exit 1; fi
     [ "$3" = "$STUB_PANE" ] || exit 1
     printf '{"result":{"pane":{"label":"%s","pane_id":"%s","scroll":{"viewport_rows":32},"tab_id":"%s:t2","workspace_id":"%s"}}}\n' \
         "$STUB_PANE_LABEL" "$3" "${3%%:*}" "${3%%:*}"
@@ -1168,6 +1169,12 @@ run_open || fail "duplicate guard"
 logged 'plugin pane focus w7:p2' || fail "an existing chat should be focused"
 if logged 'plugin pane open'; then fail "must not seat a second chat in w7"; fi
 [ "$(cat "$open_state/pane.id")" = w7:p2 ] || fail "duplicate guard pane state"
+reset_open
+printf 'w7:p2\n' >"$open_state/pane.id"
+: >"$STUB_LOG.miss"
+run_open || fail "rediscover the saved pane"
+logged 'plugin pane focus w7:p2' || fail "recovered home was skipped"
+if logged 'plugin pane open'; then fail "duplicated home after failed lookup"; fi
 STUB_WS_EXTRA=
 STUB_PANE_EXTRA=
 STUB_PANE=

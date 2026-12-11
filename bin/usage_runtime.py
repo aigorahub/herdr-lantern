@@ -115,7 +115,11 @@ def server_identity(binary: str, timeout: float) -> dict:
         raise RuntimeError("Herdr server status timed out") from None
     if proc.returncode:
         raise RuntimeError("Herdr server status unavailable")
-    server = json.loads(proc.stdout).get("server", {})
+    return status_identity(json.loads(proc.stdout))
+
+
+def status_identity(status: dict) -> dict:
+    server = status.get("server", {})
     if server.get("running") and server.get("transport") == "herdr-core":
         return core_identity(server.get("id"), server.get("started_at"))
     endpoint = server.get("socket")

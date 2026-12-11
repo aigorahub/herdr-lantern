@@ -23,6 +23,14 @@ pane_file=$state_dir/pane.id
 [ -s "$pane_file" ] || die "no remembered Lantern home pane"
 workspace=$(sed -n '1p' "$workspace_file")
 pane=$(sed -n '1p' "$pane_file")
+session_helper=$plugin_root/bin/lantern_session.py
+helper_python=$(helper_detect_python) || helper_python=
+server_identity() {
+    [ -n "$helper_python" ] || return 1
+    server_json=$("$herdr" status --json 2>/dev/null) || return 1
+    printf '%s' "$server_json" | $helper_python "$session_helper" server-from-json
+}
+original_server=$(server_identity) || original_server=
 live_workspace=$(helper_lantern_pane_workspace "$herdr" "$pane" Lantern) ||
     die "the remembered Lantern pane is not live"
 [ "$live_workspace" = "$workspace" ] ||
@@ -32,7 +40,6 @@ handoff_dir=$state_dir/herd
 handoff=$handoff_dir/evening-handoff.md
 handoff_native=$(helper_native_path "$handoff")
 session_receipt=$handoff_dir/lantern-codex-session.json
-session_helper=$plugin_root/bin/lantern_session.py
 (umask 077; mkdir -p "$handoff_dir") || die "could not create private handoff directory"
 [ ! -L "$handoff" ] || die "refusing to replace a symlinked handoff"
 handoff_id="$(date -u +%Y%m%dT%H%M%SZ)-$$"
@@ -86,7 +93,6 @@ done
 
 # Capture cleanup evidence while the exact pane is still live. Failure is not
 # permission to guess: the pane may exit, but its saved Codex session remains.
-helper_python=$(helper_detect_python) || helper_python=
 cleanup_ready=1
 cleanup_reason=
 session_id=
@@ -116,6 +122,11 @@ fi
 # The current user command authorized evening shutdown. This is deliberately
 # last: pane close may also remove the empty home tab/workspace. It never stops
 # the Herdr server, so other workspaces and their processes survive UI exit.
+[ -n "$original_server" ] && current_server=$(server_identity) &&
+    [ "$current_server" = "$original_server" ] ||
+    die "Herdr server identity is uncertain. Home remains open."
+live_workspace=$(helper_lantern_pane_workspace "$herdr" "$pane" Lantern) &&
+    [ "$live_workspace" = "$workspace" ] || die "Lantern home changed during handoff"
 "$herdr" pane close "$pane" ||
     die "handoff is safe at $handoff, but the Lantern home pane did not close"
 printf 'evening handoff saved: %s\n' "$handoff"
@@ -125,7 +136,13 @@ pane_exited=0
 attempt=0
 while [ "$attempt" -lt 120 ]; do
     if ! "$herdr" pane get "$pane" >/dev/null 2>&1; then
-        pane_exited=1
+        # The lookup can also fail on a transport error or server restart.
+        if [ -n "$original_server" ] &&
+            inventory=$("$herdr" pane list 2>/dev/null) &&
+            printf '%s' "$inventory" | $helper_python "$session_helper" pane-absent --pane "$pane" &&
+            current_server=$(server_identity) && [ "$current_server" = "$original_server" ]; then
+            pane_exited=1
+        fi
         break
     fi
     attempt=$((attempt + 1))
@@ -139,7 +156,7 @@ fi
 if [ "$cleanup_ready" = 1 ]; then
     if deleted_id=$($helper_python "$session_helper" delete \
         --path "$session_receipt" --pane "$pane" --workspace "$workspace" \
-        --pid "$codex_pid" --codex "${CODEX_BIN_PATH:-codex}" --timeout 30); then
+        --expected-session "$session_id" --pid "$codex_pid" --codex "${CODEX_BIN_PATH:-codex}" --timeout 30); then
         [ "$deleted_id" = "$session_id" ] ||
             die "Codex deletion returned an unexpected identity; cleanup is unverified"
         printf 'Codex desktop history removed for exact exited session: %s\n' "$session_id"
@@ -156,7 +173,7 @@ if [ "$cleanup_ready" != 1 ]; then
         exit 0
     fi
     printf 'WARNING: %s\n' "$cleanup_reason" >&2
-    printf 'Lantern home exited, but Codex history cleanup was not completed.\n' >&2
+    printf 'Codex history cleanup was not completed.\n' >&2
     exit 1
 fi
 printf 'Lantern home exited and its exact saved Codex session was deleted.\n'
