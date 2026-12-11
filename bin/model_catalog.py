@@ -7,6 +7,9 @@ import re
 import tempfile
 
 
+RETIRED_FUGU = {"fugu-ultra-v1.0"}
+
+
 def listed_codex_models(text: str) -> list[dict[str, object]]:
     try:
         catalog = json.loads(text)

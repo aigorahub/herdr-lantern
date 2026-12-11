@@ -239,7 +239,9 @@ def cursor_route(phrase: str) -> dict[str, object]:
         return {"kind": "cursor", "model": model_id, "effort": "high", "fast": True, "argv": ["--model", model_id]}
     parsed = parse_phrase(phrase, keep_effort=True)
     model_id = choose(rows, parsed.terms)
-    return {"kind": "cursor", "model": model_id, "effort": parsed.effort, "fast": parsed.fast, "argv": ["--model", model_id]}
+    chosen = parse_phrase(model_id, keep_effort=True)
+    return {"kind": "cursor", "model": model_id, "effort": chosen.effort or parsed.effort,
+            "fast": chosen.fast or parsed.fast, "argv": ["--model", model_id]}
 
 
 def grok_catalog() -> list[tuple[str, set[str]]]:
@@ -275,13 +277,14 @@ def grok_route(phrase: str) -> dict[str, object]:
         argv = ["-m", model_id, "--reasoning-effort", effort]
         return {"kind": "grok", "model": model_id, "effort": effort, "fast": fast, "argv": argv}
     parsed = parse_phrase(phrase, keep_effort=False)
-    model_id = choose(rows, parsed.terms)
-    if parsed.fast and "fast" not in candidate_tokens(model_id):
-        fail(f"{model_id} does not list a fast variant")
+    terms = (*parsed.terms, "fast") if parsed.fast else parsed.terms
+    exact = next((name for name, _ in rows if tuple(words(name)) == tuple(words(phrase))), None)
+    model_id = exact or choose(rows, terms)
     argv = ["-m", model_id]
     if parsed.effort:
         argv.extend(["--reasoning-effort", parsed.effort])
-    return {"kind": "grok", "model": model_id, "effort": parsed.effort, "fast": parsed.fast, "argv": argv}
+    return {"kind": "grok", "model": model_id, "effort": parsed.effort,
+            "fast": "fast" in words(model_id), "argv": argv}
 
 
 def fugu_catalog_path() -> str:
@@ -359,7 +362,7 @@ def fugu_result(model: dict[str, object], effort: str) -> dict[str, object]:
 def fugu_route(phrase: str) -> dict[str, object]:
     # The installed catalog can still list this retired slug. Do not route it.
     models = [model for model in read_fugu_catalog()
-              if model.get("slug") != "fugu-ultra-v1.0"]
+              if model.get("slug") not in model_catalog.RETIRED_FUGU]
     by_slug = {str(model.get("slug")): model for model in models}
     normalized = phrase.strip().lower()
     if normalized == "default":
@@ -381,6 +384,8 @@ def fugu_route(phrase: str) -> dict[str, object]:
     terms = tuple(token for token in tokens if token not in {*effort_words, "fast", *STOP_WORDS})
     if not terms:
         fail("model phrase does not name a model family")
+    if terms == ("fugu",) and "fugu" not in by_slug:
+        fail("Fugu catalog has no regular fugu model")
     ultra_preference = ("fugu-ultra-v2.0", "fugu-ultra", "fugu-ultra-v1.1")
     versioned = any(
         token[:1].isdigit() or (token.startswith("v") and any(char.isdigit() for char in token))
