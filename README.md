@@ -396,15 +396,20 @@ The freshness marker measures when Lantern read the server, not when TeamClaude
 last observed each upstream account. See TeamClaude's
 [quota contract](https://github.com/KarpelesLab/teamclaude/blob/master/docs/quota.md).
 
-Native Codex, Antigravity, and open Fugu tabs require a readable process
-environment. Those tab readings remain unmeasured on Windows. The configured
-Fugu profile read does not require a process environment and works on Windows.
-Claude and Grok on Windows say that CodexBar has no Windows build.
+Native Codex, Claude, Antigravity, and open Fugu tabs require a readable
+process environment. On Windows, Lantern reads it only from 64-bit agents that
+run as the same user. It finds each agent's home the way the agent does: Codex
+from the Windows profile folder, Claude from `USERPROFILE`. Claude's reset
+time there needs Python's `tzdata` package; without it the reset shows `--`. The configured
+Fugu profile read does not require a process environment.
+A pinned npm `claude.cmd` in a folder whose path has `&`, `^`, `%`, or `!` is
+refused with a message: npm's own launcher can't run there.
+Grok on Windows says that CodexBar has no Windows build.
 Unsupported agent kinds show Limits unavailable. API credentials and custom
 provider settings can prevent Codex or Claude subscription readings.
 
-Codex uses its native app server. Claude and Grok require CodexBar CLI
-0.74.0. The first time a Claude or Grok row needs it, Plan Usage installs
+Codex uses its native app server and Claude its own `/usage`. Grok requires
+CodexBar CLI 0.74.0. The first time a Grok row needs it, Plan Usage installs
 the pinned CLI into private Lantern state, once per run, the same way
 `sh bin/plan-usage install` does. The installer checks the release digest.
 It uses the system's CA certificates when Python ships without any.

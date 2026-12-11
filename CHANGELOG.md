@@ -4,6 +4,18 @@ All notable changes to Lantern, by Elves are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- Plan Usage measures Codex and Claude tabs on Windows. Lantern reads a
+  64-bit agent's program path and environment when it runs as the same
+  user, and finds its home the way the agent does: Codex from the Windows
+  profile folder, Claude from `USERPROFILE`. A pinned Claude row also accepts
+  npm's `claude.cmd`, except from a folder whose path has `&`, `^`, `%`, or
+  `!`, where npm's own launcher can't run. Before, every such tab showed
+  "Account unknown". Claude reads its own `/usage`, so it no longer waits on
+  CodexBar there; Grok still does. Claude's reset time on Windows needs
+  Python's `tzdata` package; without it the reset stays unknown.
+
 ### Changed
 
 - Team leads merge a pull request once its reviewers and required checks are

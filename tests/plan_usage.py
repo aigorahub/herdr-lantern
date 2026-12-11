@@ -856,7 +856,8 @@ class UsageTests(unittest.TestCase):
                     collector.scan()
                 fugu.assert_not_called()
                 teamclaude.assert_not_called()
-                expected = {"agy-login"} if os.name == "nt" else {"grok-login", "claude-login", "agy-login"}
+                # Claude reads its own /usage, so only Grok waits on CodexBar, which has no Windows build.
+                expected = {"claude-login", "agy-login"} if os.name == "nt" else {"grok-login", "claude-login", "agy-login"}
                 self.assertEqual(set(collector.bindings), expected)
                 self.assertEqual(collector.configured_keys, expected)
                 for binding in collector.bindings.values():
@@ -872,8 +873,7 @@ class UsageTests(unittest.TestCase):
                 self.assertIn("09:00", output)
                 self.assertNotIn("Fugu", output)
                 if os.name == "nt":
-                    self.assertEqual(collector.notices, {
-                        (provider, sources.CODEXBAR_WINDOWS): set() for provider in ("claude", "grok")})
+                    self.assertEqual(collector.notices, {("grok", sources.CODEXBAR_WINDOWS): set()})
                 for invalid in ({"excluded_providers": None, "pinned_providers": [{}]},):
                     field.write_json(root / "shared/usage-preferences.json", invalid)
                     with patch.object(runtime, "server_identity", return_value=server), \
@@ -1258,7 +1258,8 @@ class UsageTests(unittest.TestCase):
                         patch.object(usage, "verified_scope", side_effect=sources.SourceError("Account unknown")):
                     collector.scan()
                 rows = {row["provider"]: row["state"] for row in collector.write()["rows"]}
-                self.assertEqual(rows, {"agy": "Account unknown", "claude": "CodexBar has no Windows build", "grok": "CodexBar has no Windows build"})
+                # Claude reads its own /usage, so on Windows only Grok stops at the missing CodexBar build.
+                self.assertEqual(rows, {"agy": "Account unknown", "claude": "Account unknown", "grok": "CodexBar has no Windows build"})
             finally:
                 collector.close()
 
@@ -1390,7 +1391,7 @@ class UsageTests(unittest.TestCase):
                 row["windows"].reverse()
                 self.assertEqual(usage.render({"rows": [row]}, now=now, width=61, zone=timezone.utc), output)
 
-    @unittest.skipIf(os.name == "nt", "Windows reads Claude through CodexBar, not claude /usage")
+    @unittest.skipIf(os.name == "nt", "Windows Python has no time zone data without tzdata, so the reset stays unknown")
     def test_claude_absent_session_does_not_copy_weekly_limit(self):
         now = 1794869400
         auth = {"loggedIn": True, "email": "test@example.invalid", "orgId": "org", "subscriptionType": "max"}
@@ -1423,11 +1424,20 @@ class UsageTests(unittest.TestCase):
                          {"result": "Current week (all models): 101% used"}, {"result": "Total cost: $0.00"}):
             with self.subTest(mutation=mutation), self.assertRaises(sources.SourceError):
                 sources.parse_claude(dict(payload, **mutation), now, auth)
+
+    def test_claude_reads_its_own_usage_on_every_system(self):
+        # Claude doesn't need CodexBar, so Windows reads it the same way: npm's claude.cmd launcher, a home from
+        # USERPROFILE (Windows sets no HOME), and SYSTEMROOT, without which a Windows child has no network.
+        auth = {"loggedIn": True, "email": "test@example.invalid", "orgId": "org", "subscriptionType": "max"}
+        payload = {"is_error": False, "num_turns": 0, "subtype": "success",
+                   "result": "Current week (all models): 61% used · resets Nov 22 at 4am (America/New_York)\n"}
         with tempfile.TemporaryDirectory() as temporary:
             home = Path(temporary)
-            exe = home / "claude"
+            exe = home / ("claude.cmd" if os.name == "nt" else "claude")
             exe.touch(); exe.chmod(0o700)
-            scope = sources.scope_for("claude", {"argv": ["claude"], "executable": str(exe)}, {"HOME": str(home)})
+            env = {"USERPROFILE" if os.name == "nt" else "HOME": str(home), "SYSTEMROOT": "C:\\Windows"}
+            scope = sources.scope_for("claude", {"argv": [str(exe)], "executable": str(exe)}, sources.agent_env("claude", env))
+            self.assertEqual(scope["env"]["SYSTEMROOT"], "C:\\Windows")
             with patch.object(sources, "resolve_codexbar", side_effect=AssertionError("direct claude read")), \
                     patch.object(sources, "auth_status", return_value=auth), \
                     patch.object(runtime, "capture", return_value=(0, json.dumps(payload).encode())) as probe:
@@ -2111,6 +2121,65 @@ for line in sys.stdin:
                     patch.object(runtime, "process_executable", return_value=str(exe)):
                 scope = usage.verified_scope("herdr", "claude", {"pane_id": "p"})
             self.assertEqual((scope["provider"], scope["executable"]), ("claude", str(exe)))
+
+    @unittest.skipUnless(os.name == "nt", "reads a Windows process's own environment block")
+    def test_windows_agent_environment_and_program_are_read(self):
+        # Without this read, every Codex and Claude tab on Windows showed Account unknown.
+        with tempfile.TemporaryDirectory() as temporary:
+            env = {key: value for key, value in os.environ.items() if key.upper() not in ("HOME", "USERPROFILE")}
+            env.update({"Lantern_Probe": "seen", "HOME": "C:\\elsewhere", "USERPROFILE": temporary})
+            child = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE, env=env)
+            try:
+                read = runtime.process_environment(child.pid)
+                self.assertEqual(read["LANTERN_PROBE"], "seen")
+                self.assertEqual(os.path.normcase(os.path.realpath(runtime.process_executable(child.pid))),
+                                 os.path.normcase(os.path.realpath(sys.executable)))
+                # Codex takes its home from the profile folder even when USERPROFILE says otherwise; Claude follows
+                # USERPROFILE. An inherited HOME counts for neither. The lookup runs under the changed USERPROFILE,
+                # as it would in a Codex tab, and must still name the real profile.
+                # JSON keeps a non-ASCII profile path intact through the child's console code page.
+                asked = json.loads(subprocess.run(
+                    [sys.executable, "-c", "import json, sys; sys.path.insert(0, sys.argv[1]); "
+                     "import usage_runtime; print(json.dumps(usage_runtime.windows_profile()))", str(ROOT / "bin")],
+                    env=env, capture_output=True, text=True, check=True).stdout)
+                self.assertEqual(os.path.normcase(asked), os.path.normcase(os.environ["USERPROFILE"]))
+                self.assertEqual(sources.agent_home("codex", read), runtime.windows_profile())
+                self.assertEqual(sources.agent_home("claude", read), temporary)
+            finally:
+                child.stdin.close()
+                child.wait()
+        # A 32-bit program's memory has another layout, so it is never read.
+        wow64 = Path(os.environ["SYSTEMROOT"]) / "SysWOW64" / "cmd.exe"
+        if wow64.is_file():
+            child = subprocess.Popen([str(wow64), "/c", "pause"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+            try:
+                with self.assertRaisesRegex(RuntimeError, "Account unknown"):
+                    runtime.process_environment(child.pid)
+            finally:
+                child.kill()
+                child.wait()
+        # A process Lantern can't open (System, pid 4) is refused.
+        with self.assertRaisesRegex(RuntimeError, "Account unknown"):
+            runtime.process_environment(4)
+
+    @unittest.skipUnless(os.name == "nt", "runs a batch file through cmd.exe")
+    def test_windows_npm_claude_cmd_runs_from_a_plain_folder_and_is_refused_where_npm_cannot(self):
+        # npm's claude.cmd runs through cmd.exe. A folder with a space works; one with "&" breaks npm's own
+        # SET dp0=%~dp0 line, so the pin is refused with a message instead of failing every read.
+        with tempfile.TemporaryDirectory() as temporary:
+            env = {"USERPROFILE": temporary, "SYSTEMROOT": os.environ["SYSTEMROOT"], "COMSPEC": os.environ["COMSPEC"]}
+            for name in ("npm dir", "R&D"):
+                folder = Path(temporary) / name
+                folder.mkdir()
+                (folder / "claude.cmd").write_bytes(b"@echo off\r\necho ran %*\r\n")
+            script = str(Path(temporary) / "npm dir" / "claude.cmd")
+            scope = sources.scope_for("claude", {"argv": [script], "executable": script}, sources.agent_env("claude", env))
+            code, output = runtime.capture([scope["executable"], "auth", "status", "--json"], scope["env"],
+                                           time.monotonic() + 20)
+            self.assertEqual((code, output.decode().strip()), (0, "ran auth status --json"))
+            refused = str(Path(temporary) / "R&D" / "claude.cmd")
+            with self.assertRaisesRegex(sources.SourceError, "^npm's claude.cmd can't run from a path with &"):
+                sources.scope_for("claude", {"argv": [refused], "executable": refused}, sources.agent_env("claude", env))
 
     @unittest.skipIf(os.name == "nt" or not shutil.which("cc"), "needs a C compiler on macOS or Linux")
     def test_program_path_survives_its_file_being_deleted(self):
