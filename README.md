@@ -82,6 +82,14 @@ Run `lantern-app open` to add the pane to an existing Lantern tab. If that
 tab has extra panes, move them to another tab first. Use Up and Down Arrow to
 scroll a readout. In Memory & Disk, use Left and Right Arrow to see long names.
 
+Opening Lantern in the desktop app also clones the active layout, tab bar, and
+tab context menu into personal copies (if not already enabled) so right-clicking
+any tab offers **Copy terminal ID** first and `⌘-click` on macOS copies that
+tab's focused (or first) terminal address immediately without switching tabs.
+Terminal-body right-click stays untouched. Manage or roll back this setup with
+`sh bin/lantern-app tab-copy status`, `sh bin/lantern-app tab-copy revert`, or
+`sh bin/lantern-app tab-copy enable`.
+
 Lantern reads your existing `helper.conf` and spawn
 defaults. It keeps the old Lantern chat and all existing agents. New work
 uses the app's own spaces and terminals. Existing direct connections to old
