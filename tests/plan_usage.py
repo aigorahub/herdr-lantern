@@ -2061,10 +2061,13 @@ for line in sys.stdin:
                 self.assertEqual(os.path.normcase(os.path.realpath(runtime.process_executable(child.pid))),
                                  os.path.normcase(os.path.realpath(sys.executable)))
                 # Codex takes its home from the profile folder even when USERPROFILE says otherwise; Claude follows
-                # USERPROFILE. An inherited HOME counts for neither.
-                profile = runtime.windows_profile()
-                self.assertNotEqual(os.path.normcase(profile), os.path.normcase(temporary))
-                self.assertEqual(sources.agent_home("codex", read), profile)
+                # USERPROFILE. An inherited HOME counts for neither. The lookup runs under the changed USERPROFILE,
+                # as it would in a Codex tab, and must still name the real profile.
+                asked = subprocess.run([sys.executable, "-c", "import sys; sys.path.insert(0, sys.argv[1]); "
+                                        "import usage_runtime; print(usage_runtime.windows_profile())", str(ROOT / "bin")],
+                                       env=env, capture_output=True, text=True, check=True).stdout.strip()
+                self.assertEqual(os.path.normcase(asked), os.path.normcase(os.environ["USERPROFILE"]))
+                self.assertEqual(sources.agent_home("codex", read), runtime.windows_profile())
                 self.assertEqual(sources.agent_home("claude", read), temporary)
             finally:
                 child.stdin.close()
