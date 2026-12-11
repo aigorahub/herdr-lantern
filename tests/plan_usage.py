@@ -1342,6 +1342,10 @@ class UsageTests(unittest.TestCase):
         self.assertIn("88%", usage.render({"rows": [row]}, now=now, width=61, zone=timezone.utc))
         legacy = dict(payload, result="Current week (all models): 82% used - resets Aug 23 at 4:59am")
         self.assertEqual(sources.parse_claude(legacy, now, auth)["windows"][0]["remaining"], 18)
+        # Claude Code 2.1.345 puts the week's day between the use and the reset.
+        dated = dict(payload, result="Current week (all models): 68% used · day 1 of 7 · resets Nov 22 at 4am (America/New_York)")
+        week = sources.parse_claude(dated, now, auth)["windows"][0]
+        self.assertEqual((week["id"], week["remaining"], week["reset_at"]), ("secondary", 32, 1795338000))
         for mutation in ({"is_error": True}, {"num_turns": 1}, {"num_turns": False}, {"subtype": "error"},
                          {"result": "Current week (all models): 101% used"}, {"result": "Total cost: $0.00"}):
             with self.subTest(mutation=mutation), self.assertRaises(sources.SourceError):

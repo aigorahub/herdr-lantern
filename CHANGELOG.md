@@ -13,12 +13,25 @@ All notable changes to Lantern, by Elves are documented here.
   CodexBar there; Grok still does. Claude's reset time on Windows needs
   Python's `tzdata` package; without it the reset stays unknown.
 
+### Changed
+
+- Team leads merge a pull request once its reviewers and required checks are
+  green. `manager-duty.md`, the desktop and legacy team briefs, and the README
+  no longer list merge with the actions that need authority from the current
+  request. Deployment, publication and financial actions still do. Elves runs
+  keep the Elves merge rule, and the Lantern helper still never merges.
+
 ### Fixed
 
 - `bin/model-preflight claude` accepts the `Estimated cost:` first line that
   Claude Code 2.1.339 and later print for `/usage`. Before, every Claude model
   failed with "unrecognized usage text". The older `Total cost:` form still
   works, and error output still fails the check.
+- Plan Usage reads Claude's week again. Claude Code 2.1.345 prints
+  `Current week (all models): 68% used · day 1 of 7 · resets …`, and the
+  added `· day 1 of 7` stopped the line from matching, so every Claude read
+  came back with no limits. That note is now allowed right after the
+  percentage; every other form reads as before.
 
 ## [0.20.0] - 2026-11-28
 
