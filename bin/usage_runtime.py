@@ -191,6 +191,31 @@ def process_start(pid: int) -> str:
     return ""
 
 
+def process_start_ns(marker: str) -> int | None:
+    """Convert an observed process start marker to wall-clock nanoseconds."""
+    try:
+        if sys.platform.startswith("linux"):
+            started = int(marker) * 10**9 // os.sysconf("SC_CLK_TCK")
+            # Reading realtime first and using the start tick's lower bound
+            # avoids accepting writes inside the uncertainty of the conversion.
+            now = time.time_ns()
+            uptime = time.clock_gettime_ns(time.CLOCK_BOOTTIME)
+            if 0 <= started <= uptime:
+                return now - uptime + started
+        if sys.platform == "darwin":
+            seconds, micros = map(int, marker.split(":"))
+            return seconds * 10**9 + micros * 1000
+        if sys.platform == "win32":
+            ticks = int(marker)
+            # FILETIME counts 100 ns ticks from 1601. File stat uses Unix time.
+            unix_epoch = 116444736000000000
+            if unix_epoch <= ticks < 2**64:
+                return (ticks - unix_epoch) * 100
+    except (AttributeError, OSError, ValueError, ZeroDivisionError):
+        pass
+    return None
+
+
 def process_executable(pid: int) -> str:
     """Path of the program a process runs, even after an updater deleted it.
 
