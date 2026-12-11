@@ -15,7 +15,7 @@ from collections import defaultdict, deque
 from pathlib import Path
 
 import field_status as field
-from win_cmd import native_command
+from win_cmd import windows_command
 
 
 def digest(value: object) -> str:
@@ -484,7 +484,7 @@ def spawn(argv: list[str], env: dict[str, str], cwd: str | None = None) -> subpr
             os.fstat(lease_fd)
     else:
         # A pinned Claude can be npm's claude.cmd, which runs through cmd.exe; a path such as C:\R&D needs cmd quoting.
-        argv = native_command(argv, env.get("COMSPEC"))
+        argv = windows_command(argv, env.get("COMSPEC", "cmd.exe"))
     return spawn_owned(argv, env, lease_fd, cwd)
 
 

@@ -16,7 +16,7 @@ from typing import Callable, NamedTuple
 import field_status as field
 from lantern_views import DESKTOP_VIEWS, current_watcher, matches_watcher
 import usage_runtime as runtime
-from win_cmd import batch_command, cmd_command_line, native_command
+from win_cmd import batch_file, cmd_command_line, windows_command
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -80,6 +80,14 @@ def desktop_launch(*args: str) -> list[str]:
     if os.name == "nt":
         return [sys.executable, str(ROOT / "bin" / "desktop.py"), *args]
     return ["sh", str(launcher("lantern-app")), *args]
+
+
+def batch_command(path: str) -> bool:
+    return os.name == "nt" and batch_file(path)
+
+
+def native_command(argv: list[str]) -> list[str] | str:
+    return windows_command(argv, os.environ.get("COMSPEC", "cmd.exe")) if os.name == "nt" else argv
 
 
 def run(argv: list[str], timeout: float = 15) -> str:
