@@ -251,6 +251,23 @@ class FieldStatusTests(unittest.TestCase):
         status.apply_outcomes(rows, {"tasks": {}, "outcomes": {}})
         self.assertEqual([r["pane_id"] for r in status.pending_rows(rows, "w1:p1")], ["w3:p1"])
 
+        self.assertIn("w3:p1", [r["pane_id"] for r in status.pending_rows(rows)])
+
+    def test_failed_join_or_interrupted_pending_keeps_prior_work(self):
+        tabs, agents, spaces = field("done")
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "field-status-rows.json"
+            with patch.object(status, "snapshot", return_value=(tabs, agents, spaces)):
+                status.refresh(Path(root), "herdr", 1, NOW, False)
+            saved = path.read_bytes()
+            with patch.object(sys, "argv", ["field", "--state-dir", root, "--herdr", sys.executable, "pending"]):
+                for reply in [(tabs, [{}], spaces), (tabs[:-1], agents, spaces), KeyboardInterrupt()]:
+                    with self.subTest(reply=reply), patch.object(status, "snapshot", side_effect=[reply]), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                        self.assertNotEqual(status.main(), 0)
+                        self.assertEqual(path.read_bytes(), saved)
+                with patch.object(status, "snapshot", return_value=([], [], [])), redirect_stdout(io.StringIO()):
+                    self.assertEqual(status.main(), 0)
+
     def test_monitor_note_waits_for_keep_update(self):
         with tempfile.TemporaryDirectory() as root:
             state = Path(root)

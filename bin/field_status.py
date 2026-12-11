@@ -481,7 +481,7 @@ def row_identity(row: dict) -> dict:
 def is_lantern_home(row: dict, home_pane_id: str) -> bool:
     if home_pane_id:
         return row.get("pane_id") == home_pane_id
-    if display_name(row) != "Lantern":
+    if row.get("raw_status") != "working" or display_name(row) != "Lantern":
         return False
     tab = str(row.get("tab", "")).casefold()
     return tab.startswith("home") or "lantern home" in tab
@@ -597,6 +597,12 @@ def live_field(state_dir: Path, binary: str, timeout: float, now: datetime) -> F
         home_terminal = desktop.read_state(state_dir / "home.json").get("terminal")
         if not isinstance(home_terminal, str):
             home_terminal = ""
+    # Separate list calls can straddle a tab move. Preserve the last complete work cycle.
+    tab_ids = {clean(tab.get("tab_id")) for tab in tabs}
+    if ("" in tab_ids or len(tab_ids) != len(tabs)
+            or any(clean(agent.get("tab_id")) not in tab_ids or not clean(agent.get("pane_id"))
+                   for agent in agents)):
+        raise RuntimeError("Incomplete Field Status inventory. Refresh again.")
     path = state_dir / "field-status-rows.json"
     previous = read_json(path, {"rows": []})
     rows = reconcile(rows_for(tabs, agents, workspaces), previous, now)
@@ -916,7 +922,7 @@ def main() -> int:
                 return 3
         return 0
     except KeyboardInterrupt:
-        return 0
+        return 0 if args.command == "watch" else 130
     except (RuntimeError, ValueError, OSError, json.JSONDecodeError) as exc:
         print(f"field-status: {exc}", file=sys.stderr)
         return 1
