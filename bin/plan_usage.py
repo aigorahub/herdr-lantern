@@ -326,7 +326,12 @@ class Collector:
                 if entry["scope"]["provider"] in excluded:
                     self.cache.pop(key, None)
                     continue
-                if (not entry["tabs"] or key in self.configured_keys) and stamp_matches(entry["scope"]):
+                # A fixed binding with no account sources has nothing to recheck.
+                # All discovered logins, including pins without tabs, carry a stamp.
+                scope = entry["scope"]
+                configured = key in self.configured_keys
+                fixed = not configured and "stamp" not in scope and "files" not in scope
+                if (not entry["tabs"] or configured) and (fixed or stamp_matches(scope)):
                     bindings[key] = {"scope": entry["scope"], "tabs": set()}
                 else:
                     self.cache.pop(key, None)
