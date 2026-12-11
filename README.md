@@ -542,6 +542,13 @@ instruction needs a unique job slug and starts a fresh `codex exec
 --ephemeral` run; there is no session to resume and no normal Codex
 desktop/web history entry.
 
+A running job reserves its name. If the launcher stops, inspect the
+`headless/.<job>.running` record in private state. Check that the original
+writer has exited. Preserve any output at the recorded path and check the
+worktree for completed edits. Clear only that job's running record after
+these checks. Use a new name for new work. A publication failure reports
+the retained output path. Final and partial files are never replaced.
+
 Ask `clean completed sessions in <repo or workspace>` to clean a named scope.
 Lantern closes only settled tabs whose edit results are committed with a clean
 checkout, or whose non-edit findings are durably saved; whose required task,

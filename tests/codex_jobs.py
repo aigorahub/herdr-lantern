@@ -201,6 +201,44 @@ class CodexJobs(unittest.TestCase):
                 jobs.run_job(runner=second, **common)
             self.assertEqual(second.calls, [])
 
+    def test_interrupted_launcher_requires_writer_check_before_retry(self):
+        with tempfile.TemporaryDirectory() as root:
+            cwd = Path(root) / "repo"
+            cwd.mkdir()
+            common = dict(mode="update", cwd=cwd, state_dir=Path(root) / "state",
+                          job="one", model_phrase="default", prompt="Update.",
+                          route_module=route_module(), checker_module=checker_module(),
+                          resolver=lambda command: command)
+
+            def interrupted(command, **kwargs):
+                raise KeyboardInterrupt
+
+            with self.assertRaises(KeyboardInterrupt):
+                jobs.run_job(runner=interrupted, **common)
+            second = Runner()
+            with self.assertRaises(jobs.JobError):
+                jobs.run_job(runner=second, **common)
+            self.assertFalse(second.calls)
+
+    def test_preserve_both_results_if_an_older_launcher_publishes(self):
+        with tempfile.TemporaryDirectory() as root:
+            cwd = Path(root) / "repo"
+            cwd.mkdir()
+            state = Path(root) / "state"
+            final = state / "headless" / "one.md"
+
+            def finish(command, **kwargs):
+                final.write_text("earlier result")
+                return Runner()(command, **kwargs)
+
+            with self.assertRaises(jobs.JobError):
+                jobs.run_job(mode="research", cwd=cwd, state_dir=state, job="one",
+                             model_phrase="default", prompt="Inspect.", runner=finish,
+                             resolver=lambda command: command, route_module=route_module(),
+                             checker_module=checker_module())
+            self.assertEqual(final.read_text(), "earlier result")
+            self.assertIn("saved result\n", [file.read_text() for file in final.parent.glob("*.md")])
+
     def test_output_directory_cannot_be_the_checkout_or_a_sibling_inside_it(self):
         with tempfile.TemporaryDirectory() as root:
             checkout = Path(root) / "headless"
