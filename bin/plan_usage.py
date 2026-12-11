@@ -368,12 +368,9 @@ class Collector:
                 scope = entry["scope"]
                 if key in self.configured_keys:
                     keep = stamp_matches(scope)
-                    loaders = {"fugu": sources.configured_fugu_scope,
-                               "teamclaude": sources.configured_teamclaude_scope}
-                    loader = loaders.get(scope["provider"])
                     if keep:
-                        if loader:
-                            current = attempt(lambda: loader(os.environ))
+                        if scope["provider"] == "fugu":
+                            current = attempt(lambda: sources.configured_fugu_scope(os.environ))
                         elif scope["provider"] in pinned:
                             current = attempt(lambda: pinned_scope(scope["provider"]))
                         else:

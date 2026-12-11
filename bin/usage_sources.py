@@ -196,6 +196,50 @@ def merge_toml_tables(base: dict, override: dict) -> dict:
     return merged
 
 
+def read_codex_toml(path: Path, loads) -> dict:
+    text = path.read_text(encoding="utf-8")
+    try:
+        return loads(text)
+    except RecursionError:
+        # Some Python releases limit dotted key depth even in a flat table
+        # header. Only fold bare provider paths, never values or string data.
+        if '"""' in text or "'" * 3 in text:
+            raise
+        lines = text.split("\n")
+        paths = []
+        for index, line in enumerate(lines):
+            match = re.fullmatch(
+                r"[ \t]*\[((?:profiles\.[\w-]+\.)?model_providers\.[\w-]+)\.([\w.-]+)\][ \t]*(?:#.*)?",
+                line, re.ASCII)
+            if not match:
+                continue
+            try:
+                loads(line)
+            except RecursionError:
+                parent, suffix = match.groups()
+                parts = suffix.split(".")
+                if not all(parts):
+                    raise ValueError("Invalid provider table") from None
+                paths.append((parent, suffix, parts))
+                lines[index] = f"[{parent}.'{suffix}']"
+        if not paths:
+            raise
+    data = loads("\n".join(lines))
+    for parent, suffix, parts in paths:
+        table = data
+        for key in parent.split("."):
+            if not isinstance(table, dict):
+                raise ValueError("Ambiguous provider table")
+            table = table[key]
+        if not isinstance(table, dict) or parts[0] in table:
+            raise ValueError("Overlapping provider tables")
+        value = table.pop(suffix)
+        for part in reversed(parts[1:]):
+            value = {part: value}
+        table[parts[0]] = value
+    return data
+
+
 def codex_settings(root: Path, profile: list[str], optional: bool = False, *, for_pool: bool = False) -> tuple | None:
     config = root / "config.toml"
     modern = codex_profile_path(root, profile[0]) if profile else None
@@ -215,7 +259,7 @@ def codex_settings(root: Path, profile: list[str], optional: bool = False, *, fo
             return None
         raise SourceError(NEEDS_PYTHON) from None
     try:
-        data = tomllib.loads(config.read_text(encoding="utf-8")) if config.exists() else {}
+        data = read_codex_toml(config, tomllib.loads) if config.exists() else {}
     except (ValueError, RecursionError):
         if optional and not (root / "fugu.config.toml").exists():
             return None
@@ -232,7 +276,7 @@ def codex_settings(root: Path, profile: list[str], optional: bool = False, *, fo
         # Creating an override also changes the account selected by a legacy profile.
         files.append(modern)
         if modern.is_file():
-            profile_data = tomllib.loads(modern.read_text(encoding="utf-8"))
+            profile_data = read_codex_toml(modern, tomllib.loads)
         elif isinstance(profiles.get(profile[0]), dict):
             profile_data = profiles[profile[0]]
         elif optional:
