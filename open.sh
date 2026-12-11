@@ -98,11 +98,16 @@ fi
 
 # The first lookup can fail while the chat is live in a renamed workspace.
 # Check the complete inventory before creating any workspace or pane.
-python_cmd=$(helper_detect_python) || die "Python 3 is required to verify the home inventory"
 inventory=$("$herdr" pane list) || die "cannot verify the current panes"
-candidates=$(printf '%s' "$inventory" | $python_cmd "$plugin_root/bin/lantern_session.py" \
-    home-candidates --pane "$pane" --title "$pane_title") || die "invalid pane inventory"
-candidates=$(printf '%s' "$candidates" | tr -d '\r')
+candidates=
+if python_cmd=$(helper_detect_python); then
+    candidates=$(printf '%s' "$inventory" | $python_cmd "$plugin_root/bin/lantern_session.py" \
+        home-candidates --pane "$pane" --title "$pane_title") || die "invalid pane inventory"
+    candidates=$(printf '%s' "$candidates" | tr -d '\r')
+elif [ -n "$pane$workspace" ] || [ -z "$inventory" ] ||
+    printf '%s' "$inventory" | grep -qF "$pane_title"; then
+    die "Python 3 is required to verify an existing Lantern home"
+fi
 while IFS= read -r running; do
     [ -n "$running" ] || continue
     found=$(helper_lantern_pane_workspace "$herdr" "$running" "$pane_title") ||
