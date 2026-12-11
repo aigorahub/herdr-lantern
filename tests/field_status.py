@@ -261,7 +261,9 @@ class FieldStatusTests(unittest.TestCase):
                 status.refresh(Path(root), "herdr", 1, NOW, False)
             saved = path.read_bytes()
             with patch.object(sys, "argv", ["field", "--state-dir", root, "--herdr", sys.executable, "pending"]):
-                for reply in [(tabs, [{}], spaces), (tabs[:-1], agents, spaces), KeyboardInterrupt()]:
+                mismatch = dict(agents[-1], tab_id="review ")
+                for reply in [(tabs, [{}], spaces), (tabs[:-1], agents, spaces),
+                              (tabs, [mismatch], spaces), KeyboardInterrupt()]:
                     with self.subTest(reply=reply), patch.object(status, "snapshot", side_effect=[reply]), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
                         self.assertNotEqual(status.main(), 0)
                         self.assertEqual(path.read_bytes(), saved)

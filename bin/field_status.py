@@ -598,10 +598,16 @@ def live_field(state_dir: Path, binary: str, timeout: float, now: datetime) -> F
         if not isinstance(home_terminal, str):
             home_terminal = ""
     # Separate list calls can straddle a tab move. Preserve the last complete work cycle.
-    tab_ids = {clean(tab.get("tab_id")) for tab in tabs}
-    if ("" in tab_ids or len(tab_ids) != len(tabs)
-            or any(clean(agent.get("tab_id")) not in tab_ids or not clean(agent.get("pane_id"))
-                   for agent in agents)):
+    def identity(row: dict, key: str) -> str:
+        value = row.get(key)
+        if not value or str(value) != clean(value):
+            raise RuntimeError(f"Invalid Field Status {key}. Refresh again.")
+        return str(value)
+
+    tab_ids = {identity(tab, "tab_id") for tab in tabs}
+    pane_ids = {identity(agent, "pane_id") for agent in agents}
+    if (len(tab_ids) != len(tabs) or len(pane_ids) != len(agents)
+            or any(identity(agent, "tab_id") not in tab_ids for agent in agents)):
         raise RuntimeError("Incomplete Field Status inventory. Refresh again.")
     path = state_dir / "field-status-rows.json"
     previous = read_json(path, {"rows": []})
