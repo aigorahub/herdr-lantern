@@ -929,6 +929,250 @@ bad process information
                 child.wait(timeout=5)
         self.assertIsNone(desktop.process_argv(child.pid))
 
+    def seed_herdr_app_home(self, home: Path) -> None:
+        (home / "layouts").mkdir(parents=True)
+        (home / "mods").mkdir(parents=True)
+        (home / "installed.json").write_text(json.dumps({
+            "layout:main": {}, "layout:terminals": {}, "layout:win98": {},
+            "menu": {}, "sheet-tabs": {}, "tabs": {}, "terminals-bar": {},
+        }))
+        (home / "layouts/main.json").write_text(json.dumps({
+            "id": "root", "type": "row", "children": [
+                {"id": "work", "type": "column", "children": [
+                    {"id": "tabs", "type": "block", "content": {"mod": "sheet-tabs"}},
+                ]},
+            ],
+        }))
+        (home / "layouts/terminals.json").write_text(json.dumps({
+            "id": "root", "type": "column", "children": [
+                {"id": "tabs", "type": "block", "content": {"mod": "terminals-bar"}},
+            ],
+        }))
+        (home / "layouts/win98.json").write_text(json.dumps({
+            "id": "root", "type": "block", "content": {"mod": "win98"},
+        }))
+        (home / "mods/menu").mkdir()
+        (home / "mods/menu/main.js").write_text("""import { View, div, svg } from "gpui-kit";
+import { run, props, closeOverlay, openOverlay, theme, keys, window, panes } from "herdr";
+function items(p, git) {
+  const tg = p?.target ?? {};
+  switch (p?.tab) {
+    case "tab":
+      return [
+        ["Rename", "tab.rename", { id: tg.id }],
+        ["New tab", "tab.new", { space: tg.space }],
+        ["Close", "tab.close", { id: tg.id }],
+      ];
+    default:
+      return [];
+  }
+}
+function shortcut(name, args) {
+  return "";
+}
+export default class Menu extends View {
+  choose(i, cx) {
+    const it = items(props(), this.git)[i];
+    if (!it) return;
+    closeOverlay(props()?.overlay);
+    run(it[1], it[2]);
+  }
+  render(cx) {
+    const list = items(props(), this.git);
+    return div().on_key_down((e, cx) => { if (e.key === "enter") this.choose(this.at, cx); })
+      .children(list.map((it, i) => div().on_click((_e, cx) => this.choose(i, cx))));
+  }
+}
+""")
+        for mod_name, pressed in (("sheet-tabs", "c.id"), ("tabs", "i")):
+            (home / "mods" / mod_name).mkdir()
+            (home / "mods" / mod_name / "main.js").write_text(f"""import {{ View, div }} from "gpui-kit";
+import {{ spaces, panes, run, openOverlay, window }} from "herdr";
+export default class Tabs extends View {{
+  init() {{ this.pressed = null; }}
+  render() {{
+    const space = spaces()[0];
+    const shown = space?.tabs ?? [];
+    const item = (c, i) => div()
+      .on_mouse_down("left", (e, cx) => {{ cx.stop_propagation(); this.pressed = {pressed}; if (e.click_count === 2) run("tab.rename", {{ id: c.id }}); }})
+      .on_mouse_up("left", () => {{
+        const from = this.pressed; this.pressed = null;
+        if (from && from !== {pressed}) run("tab.move", {{ id: c.id, index: 1 }});
+        else run("tab.select", {{ id: c.id }});
+      }})
+      .on_mouse_down("right", (_e, cx) => {{ cx.stop_propagation(); openOverlay({{ mod: "menu", kind: "popup", width: 200, props: {{ tab: "tab", target: {{ id: c.id, space: space.id }} }} }}); }});
+    return div().on_mouse_up("left", () => {{ this.pressed = null; }}).children(shown.map(item))
+      .child(div().on_click(() => openOverlay({{ mod: "new-menu", kind: "popup", width: 250 }})));
+  }}
+}}
+""")
+        (home / "mods/terminals-bar").mkdir()
+        (home / "mods/terminals-bar/main.js").write_text("""import { View, div } from "gpui-kit";
+import { h_flex } from "gpui-base";
+import { spaces, panes, run, openOverlay, window as win } from "herdr";
+function own(el) {
+  return el.on_mouse_down("left", (_e, cx) => cx.stop_propagation()).on_mouse_down("right", (_e, cx) => cx.stop_propagation());
+}
+export default class TerminalsBar extends View {
+  render() {
+    const space = spaces()[0];
+    const tab = (c) => {
+      return own(h_flex())
+        .id(`tm-${c.id}`)
+        .on_click(() => run("tab.select", { id: c.id }))
+        .on_mouse_down("right", () =>
+          openOverlay({ mod: "menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: c.id, space: space.id } } }),
+        );
+    };
+    return h_flex().children(space.tabs.map(tab));
+  }
+}
+""")
+
+    def test_tab_copy_clones_shipped_layouts_and_preserves_existing_names_and_revert_choice(self):
+        for start_layout, tab_mod in (("main", "sheet-tabs"), ("classic", "tabs"), ("terminals", "terminals-bar")):
+            with self.subTest(layout=start_layout), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                home, state = root / "herdr-app", root / "state"
+                state.mkdir()
+                self.seed_herdr_app_home(home)
+                if start_layout == "classic":
+                    (home / "layouts/classic.json").write_text(json.dumps({
+                        "id": "root", "type": "column", "children": [
+                            {"id": "tabs", "type": "block", "content": {"mod": "tabs"}},
+                        ],
+                    }))
+                # Reserve my-main in settings.json so main must pick the next free layout name.
+                (home / "settings.json").write_text(json.dumps({"layouts": {"my-main": {"pane_gaps": "4"}}}))
+                shipped_snapshots = {
+                    rel: (home / rel).read_text()
+                    for rel in ("layouts/main.json", "layouts/terminals.json", "mods/menu/main.js",
+                                "mods/sheet-tabs/main.js", "mods/tabs/main.js", "mods/terminals-bar/main.js")
+                }
+                active = {"layout": start_layout, "errors": ["layout mac-studio: unreachable"]}
+                calls = []
+
+                def fake_run(argv, timeout=15):
+                    if argv == [desktop.APP, "status"]:
+                        return json.dumps(active)
+                    if len(argv) == 3 and argv[:2] == [desktop.APP, "check"]:
+                        self.assertTrue((Path(argv[2]) / "main.js").is_file())
+                        return "check passed"
+                    raise AssertionError(argv)
+
+                def fake_app(command, **params):
+                    calls.append((command, params))
+                    if command == "mod.clone":
+                        shutil.copytree(home / "mods" / params["name"], home / "mods" / params["as"])
+                        return {"ok": True}
+                    if command == "layout.clone":
+                        tree = json.loads((home / "layouts" / f"{params['name']}.json").read_text())
+                        tree["cloned_from"] = {"name": params["name"], "version": "0.1.21"}
+                        (home / "layouts" / f"{params['as']}.json").write_text(json.dumps(tree))
+                        active["layout"] = params["as"]
+                        return {"ok": True}
+                    if command == "layout.switch":
+                        active["layout"] = params["name"]
+                        return {"ok": True}
+                    raise AssertionError(command)
+
+                result = desktop.tab_copy.enable_tab_copy(state, fake_run, fake_app, desktop.APP, home=home)
+                self.assertEqual(result["status"], "enabled")
+                if start_layout == "main":
+                    self.assertEqual(result["active_layout"], "main-lantern")
+                for rel, before in shipped_snapshots.items():
+                    self.assertEqual((home / rel).read_text(), before, rel)
+
+                status = desktop.tab_copy.tab_copy_status(state, fake_run, desktop.APP, home=home)
+                self.assertTrue(status["enabled"])
+                self.assertEqual(status["original_layout"], start_layout)
+                patched_tab = (home / "mods" / result["tab_mod"] / "main.js").read_text()
+                patched_menu = (home / "mods" / result["menu_mod"] / "main.js").read_text()
+                self.assertIn("function tabAddress(tabId)", patched_tab)
+                self.assertIn("cx.write_to_clipboard(address)", patched_tab)
+                self.assertIn('"Copy terminal ID"', patched_menu)
+                self.assertIn('"⌘-click"', patched_menu)
+                if tab_mod != "terminals-bar":
+                    self.assertIn('mod: "new-menu"', patched_tab)
+
+                before_calls = len(calls)
+                again = desktop.tab_copy.enable_tab_copy(state, fake_run, fake_app, desktop.APP, home=home)
+                self.assertEqual(again["status"], "already_enabled")
+                self.assertEqual(len(calls), before_calls)
+
+                reverted = desktop.tab_copy.revert_tab_copy(state, fake_app, home=home)
+                self.assertEqual((reverted["active_layout"], active["layout"]), (start_layout, start_layout))
+                self.assertEqual(desktop.tab_copy.auto_enable_tab_copy(state, fake_run, fake_app, desktop.APP, home=home), [])
+                self.assertEqual(active["layout"], start_layout)
+
+                reenabled = desktop.tab_copy.enable_tab_copy(state, fake_run, fake_app, desktop.APP, home=home)
+                self.assertIn(reenabled["status"], {"enabled", "already_enabled"})
+
+    def test_tab_copy_check_failure_cleans_up_clones_without_switching_layout(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home, state = root / "herdr-app", root / "state"
+            state.mkdir()
+            self.seed_herdr_app_home(home)
+            active = {"layout": "main", "errors": []}
+            calls = []
+
+            def fake_run(argv, timeout=15):
+                if argv == [desktop.APP, "status"]:
+                    return json.dumps(active)
+                if len(argv) == 3 and argv[:2] == [desktop.APP, "check"]:
+                    if argv[2].endswith("my-tabs"):
+                        raise RuntimeError("check failed: my-tabs")
+                    return "check passed"
+                raise AssertionError(argv)
+
+            def fake_app(command, **params):
+                calls.append((command, params))
+                if command == "mod.clone":
+                    shutil.copytree(home / "mods" / params["name"], home / "mods" / params["as"])
+                    return {"ok": True}
+                raise AssertionError(command)
+
+            with self.assertRaisesRegex(RuntimeError, "check failed"):
+                desktop.tab_copy.enable_tab_copy(state, fake_run, fake_app, desktop.APP, home=home)
+            self.assertEqual(active["layout"], "main")
+            self.assertFalse((home / "mods/my-menu").exists())
+            self.assertFalse((home / "mods/my-tabs").exists())
+            self.assertFalse(any(cmd.startswith("layout.") for cmd, _ in calls))
+
+    @unittest.skipUnless(shutil.which("herdr-app") and (Path.home() / ".config/herdr-app/mods/menu/main.js").is_file(),
+                         "Installed Herdr desktop mods required")
+    def test_tab_copy_patched_mods_pass_real_herdr_app_check(self):
+        real = Path.home() / ".config/herdr-app"
+        binary = shutil.which("herdr-app")
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            for folder in ("icons", "layouts"):
+                if (real / folder).is_dir():
+                    shutil.copytree(real / folder, home / folder)
+            (home / "mods").mkdir()
+            for mod in ("workspace-chrome", "pane", "files", "changes", "tabs", "sheet-tabs", "terminals-bar", "menu"):
+                if (real / "mods" / mod).is_dir():
+                    shutil.copytree(real / "mods" / mod, home / "mods" / mod)
+            env = {**os.environ, "HERDR_APP_HOME": str(home)}
+
+            shutil.copytree(real / "mods/menu", home / "mods/my-menu")
+            (home / "mods/my-menu/main.js").write_text(
+                desktop.tab_copy.patch_menu_js((home / "mods/my-menu/main.js").read_text()))
+            checked = subprocess.run([binary, "check", str(home / "mods/my-menu")],
+                                     env=env, capture_output=True, text=True, timeout=15)
+            self.assertEqual(checked.returncode, 0, checked.stderr or checked.stdout)
+
+            for src, dst in (("sheet-tabs", "my-tabs"), ("tabs", "my-classic-tabs"), ("terminals-bar", "my-term-bar")):
+                if not (real / "mods" / src).is_dir():
+                    continue
+                shutil.copytree(real / "mods" / src, home / "mods" / dst)
+                raw = (home / "mods" / dst / "main.js").read_text().replace(f"mods/{src}/", f"mods/{dst}/")
+                (home / "mods" / dst / "main.js").write_text(desktop.tab_copy.patch_tab_js(raw, "my-menu"))
+                checked = subprocess.run([binary, "check", str(home / "mods" / dst)],
+                                         env=env, capture_output=True, text=True, timeout=15)
+                self.assertEqual(checked.returncode, 0, checked.stderr or checked.stdout)
+
 
 if __name__ == "__main__":
     unittest.main()
