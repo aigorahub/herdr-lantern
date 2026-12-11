@@ -2083,6 +2083,18 @@ for line in sys.stdin:
         with self.assertRaisesRegex(RuntimeError, "Account unknown"):
             runtime.process_environment(4)
 
+    @unittest.skipUnless(os.name == "nt", "runs a batch file through cmd.exe")
+    def test_windows_batch_probe_in_a_folder_with_an_ampersand(self):
+        # npm's claude.cmd runs through cmd.exe, which splits an unquoted C:\R&D\npm path at the "&".
+        with tempfile.TemporaryDirectory() as temporary:
+            folder = Path(temporary) / "R&D"
+            folder.mkdir()
+            script = folder / "claude.cmd"
+            script.write_bytes(b"@echo off\r\necho ran %*\r\n")
+            code, output = runtime.capture([str(script), "auth", "status", "--json"], os.environ.copy(),
+                                           time.monotonic() + 20)
+            self.assertEqual((code, output.decode().strip()), (0, "ran auth status --json"))
+
     @unittest.skipIf(os.name == "nt" or not shutil.which("cc"), "needs a C compiler on macOS or Linux")
     def test_program_path_survives_its_file_being_deleted(self):
         import select

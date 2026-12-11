@@ -15,6 +15,7 @@ from collections import defaultdict, deque
 from pathlib import Path
 
 import field_status as field
+from win_cmd import native_command
 
 
 def digest(value: object) -> str:
@@ -343,9 +344,10 @@ def windows_profile() -> str:
     # FOLDERID_Profile {5E6C858F-0E22-4760-9AFE-EA3317B67173}
     profile = GUID(0x5E6C858F, 0x0E22, 0x4760, (ctypes.c_ubyte * 8)(0x9A, 0xFE, 0xEA, 0x33, 0x17, 0xB6, 0x71, 0x73))
     path = ctypes.c_void_p()
-    if shell.SHGetKnownFolderPath(ctypes.byref(profile), 0, None, ctypes.byref(path)) or not path.value:
-        raise RuntimeError("Account unknown")
     try:
+        # The caller frees the buffer whether or not the call succeeds.
+        if shell.SHGetKnownFolderPath(ctypes.byref(profile), 0, None, ctypes.byref(path)) or not path.value:
+            raise RuntimeError("Account unknown")
         return ctypes.wstring_at(path.value)
     finally:
         ole.CoTaskMemFree(path)
@@ -480,10 +482,13 @@ def spawn(argv: list[str], env: dict[str, str], cwd: str | None = None) -> subpr
         if env.get("LANTERN_USAGE_LOCK_FD"):
             lease_fd = int(env["LANTERN_USAGE_LOCK_FD"])
             os.fstat(lease_fd)
+    else:
+        # A pinned Claude can be npm's claude.cmd, which runs through cmd.exe; a path such as C:\R&D needs cmd quoting.
+        argv = native_command(argv, env.get("COMSPEC"))
     return spawn_owned(argv, env, lease_fd, cwd)
 
 
-def spawn_owned(argv: list[str], env: dict[str, str], lease_fd: int | None = None,
+def spawn_owned(argv: list[str] | str, env: dict[str, str], lease_fd: int | None = None,
                 cwd: str | None = None) -> subprocess.Popen:
     options = {"pass_fds": (lease_fd,)} if lease_fd is not None and os.name != "nt" else {}
     proc = subprocess.Popen(argv, env=env, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
