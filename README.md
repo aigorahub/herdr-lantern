@@ -28,7 +28,7 @@ launcher. Windows also needs Git for Windows. See [Windows](#windows).
 | Herdr 0.7.5+ | everything | The install stops. |
 | Python 3.9+ (3.11+ for two usage rows) | everything | Lantern's tools say Python 3 was not found. Below 3.11, the OpenAI and Fugu usage rows say they need Python 3.11, which reads Codex's settings files. |
 | The CLI you chat with | the chat tab | Lantern says the agent program is not on `PATH`. |
-| CodexBar CLI 0.74.0 | Native Claude and Grok usage rows | Plan Usage installs it once by itself. If that fails, the row says to ask Lantern to install it. |
+| CodexBar CLI 0.74.0 | Grok usage on macOS and Linux | Plan Usage installs it once by itself. If that fails, the row says to ask Lantern to install it. |
 | The Fugu profile's API key | the Fugu usage row | The row says the Sakana API key is missing. |
 
 ## Community explainer
@@ -134,6 +134,10 @@ For an optional same-chat recurring monitor, set `HELPER_KATA_PROJECT` in
 `persistent_agent`. The setting takes effect the next time the desktop chat starts,
 and the helper must report its status to herdr-core.
 Lantern uses one Kata job for its packs and removes it when monitoring stops.
+Kata owns the schedule. The herdr-kata worker delivers the wake. The job
+forbids overlap and selects only the latest missed run. A run record alone
+does not confirm delivery. Field Status observes work and never starts a
+scheduled run.
 If the chat dies without stopping, the job stays in Kata and its runs end not delivered
 (nothing is typed anywhere) until the chat is reopened and adopts it, or the user
 deletes or pauses it with `kata cron job delete` or Kata’s own tools.
@@ -213,20 +217,22 @@ $EDITOR "$(herdr plugin config-dir aigora.lantern)/helper.conf"
 ```
 
 ```sh
-HELPER_AGENT="agent"         # agent, devin, claude, codex, grok, pi; empty = first on PATH
-HELPER_MODEL="grok-4.7-high-fast"  # optional --model; leave empty for Devin
-HELPER_PROVIDER=""           # pi only: --provider; unused by other helpers
-HELPER_EFFORT=""             # unused for Devin and Cursor agent; pi -> --thinking <value>
-HELPER_CWD="~"               # search root mentioned to the helper
-HELPER_SPAWN_KIND="claude"   # default --kind when you just name a repo
-HELPER_SPAWN_MODEL=""        # spoken phrase or id; empty = that kind's live default
-HELPER_SPAWN_EFFORT=""       # optional extra effort when the model id lacks one
-HELPER_PERMISSION="smart"    # devin / agent: auto | accept-edits | smart | dangerous; pi: accepted and ignored — no flags
-HELPER_EXTRA_ARGS=""         # extra unquoted CLI tokens
-HELPER_KATA_PROJECT=""       # optional Kata project for desktop monitoring
+HELPER_AGENT="agent"
+HELPER_MODEL="grok-4.7-high-fast"
+HELPER_PROVIDER=""
+HELPER_EFFORT=""
+HELPER_CWD="~"
+HELPER_SPAWN_KIND="claude"
+HELPER_SPAWN_MODEL=""
+HELPER_SPAWN_EFFORT=""
+HELPER_PERMISSION="smart"
+HELPER_EXTRA_ARGS=""
+HELPER_KATA_PROJECT=""
 ```
 
-`launch.sh` parses `KEY=value` only; it does not source the file as shell.
+`launch.sh` reads one `KEY=value` per line. Start a comment with `#` in the
+first column on its own line. See [helper.conf.example](helper.conf.example)
+for the options. Lantern never runs the file as shell code.
 
 The helper prompt is copied once to `prompt.md` in the same config directory
 and is never overwritten. After upgrading the plugin, copy the new
@@ -305,7 +311,8 @@ Local `usage-preferences.json` in the server's shared usage directory can hide s
 with `excluded_providers` and keep Claude, Google, and Grok visible without an
 agent with `pinned_providers`. For example, use
 `{"excluded_providers":["fugu"],"pinned_providers":["claude","agy","grok"]}`.
-Excluded services are not probed. Pinned rows use the local saved logins and
+Lantern checks the local profile before it applies exclusions. A Codex
+process can use Fugu. Lantern sends no usage request to an excluded service. Pinned rows use the local saved logins and
 the same quota readers as open agents. They do not start agents.
 The table shows one row per service, including Claude, OpenAI, Grok, Google,
 Fugu, and other open services. A configured TeamClaude proxy adds two pool
@@ -326,7 +333,8 @@ Codex doesn't list every reset, a date can't be read or has passed, or another
 login of that service hasn't reported resets, even one still being read, so
 the oldest is never guessed, and No expiry when they don't expire. Panes under
 69 columns keep the table as it is and add one line, such as "OpenAI: 2
-resets. The oldest expires Oct 22." Lantern never spends a reset.
+resets. The oldest expires Oct 22." Plan Usage only reads the balance.
+Only a registered team lead can spend a saved reset under the team policy.
 Each period shows its lowest remaining percentage across that service's
 limits and login profiles. It never adds percentages. This is a conservative
 service summary. Percentage columns align to the right. Low allowances use
@@ -811,6 +819,10 @@ boundary and a reason for the next packet. One slot is reserved for each
 attempt that might have spent a credit, including `nothingToReset`.
 Set the cap to 2 or more to leave room for a later spent stage.
 The helper verifies active native Codex sessions on macOS and Linux.
+An improved balance alone does not authorize a restart. Wait for `resume`
+for the same idle assignment, session and turn. A blocked model pool still
+blocks the seat. For `pending`, recheck the saved attempt. For `unresolved`,
+stop spending and retain the ledger for comparison with the provider record.
 Its private audit ledger is in the Lantern `resets` directory under
 `XDG_STATE_HOME` (default `~/.local/state`).
 
@@ -1186,7 +1198,8 @@ A switch requires a session ID or a terminal ID with a turn sequence.
 Legacy lists without these fields support inspection only. Lantern reserves
 the offer before tab creation. It checks the exact replacement and its
 visible input prompt before sending one workspace brief and task reference.
-If the result is uncertain, inspect the returned tab label or pane ID and
+A failed read after the send leaves delivery unconfirmed. The offer stays
+used. Inspect the returned tab label or pane ID and
 the saved offer before continuing. Never repeat an uncertain prompt.
 
 State uses `LANTERN_HERD_STATE_DIR`. Outside Lantern, pass `--state-dir <path>`

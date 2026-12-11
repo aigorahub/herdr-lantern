@@ -200,6 +200,16 @@ HELPER_EXTRA_ARGS=""
 helper_parse_conf "$root/helper.conf.example" ||
     fail "helper.conf.example should parse"
 
+for guide in README.md howto.html docs/index.html; do
+    sed -n '/^\([[:space:]]*<pre>\)\{0,1\}HELPER_AGENT="agent"/,/^HELPER_KATA_PROJECT=/ {
+        s/^.*<pre>//
+        s|</pre>.*$||
+        p
+    }' "$root/$guide" >"$tmp"
+    [ -s "$tmp" ] || fail "missing helper.conf example in $guide"
+    (helper_parse_conf "$tmp") || fail "helper.conf example in $guide should parse"
+done
+
 [ "$(helper_expand_tilde '~')" = "$HOME" ] || fail "expand ~"
 [ "$(helper_normalize_root '~/')" = "$HOME" ] || fail "normalize ~/"
 [ "$(helper_normalize_root "$HOME/")" = "$HOME" ] || fail "normalize HOME/"

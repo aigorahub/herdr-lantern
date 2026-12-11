@@ -35,6 +35,15 @@ All notable changes to Lantern, by Elves are documented here.
 
 ### Fixed
 
+- Field Status preserves pins and pending work across incomplete scans.
+  A single row pane shows data when there is no room for a footer.
+- Reopening and cleanup check the original home and server. Headless jobs
+  reserve their result names. Mailbox retries preserve completed deliveries.
+- Reset recovery checks the current assignment and model pool. Provider
+  switches keep a record of uncertain delivery. Model checks now reject
+  unavailable routes before launch.
+- Plan Usage checks the current login before it reuses cached readings.
+  A failed login remains visible when another login sets the lowest limit.
 - `bin/model-preflight claude` accepts the `Estimated cost:` first line that
   Claude Code 2.1.339 and later print for `/usage`. Before, every Claude model
   failed with "unrecognized usage text". The older `Total cost:` form still
