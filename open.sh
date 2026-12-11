@@ -96,6 +96,30 @@ if [ -z "$workspace" ]; then
         workspace=
 fi
 
+# The first lookup can fail while the chat is live in a renamed workspace.
+# Check the complete inventory before creating any workspace or pane.
+python_cmd=$(helper_detect_python) || die "Python 3 is required to verify the home inventory"
+inventory=$("$herdr" pane list) || die "cannot verify the current panes"
+candidates=$(printf '%s' "$inventory" | $python_cmd "$plugin_root/bin/lantern_session.py" \
+    home-candidates --pane "$pane" --title "$pane_title") || die "invalid pane inventory"
+candidates=$(printf '%s' "$candidates" | tr -d '\r')
+while IFS= read -r running; do
+    [ -n "$running" ] || continue
+    found=$(helper_lantern_pane_workspace "$herdr" "$running" "$pane_title") ||
+        die "could not verify an existing Lantern pane"
+    [ -n "$found" ] || die "unknown Lantern workspace"
+    if [ "$running" = "$pane" ] || [ "$found" = "$workspace" ]; then
+        "$herdr" workspace focus "$found" >/dev/null 2>&1 || true
+        "$herdr" plugin pane focus "$running" || die "could not focus the existing Lantern home"
+        printf '%s\n' "$found" >"$workspace_file" || true
+        printf '%s\n' "$running" >"$pane_file" || true
+        helper_setup_views "$plugin_root" "$state_dir" "$found" "$running" "$HOME" "$herdr" || true
+        exit 0
+    fi
+done <<EOF
+$candidates
+EOF
+
 # 4. Still nothing: make the lantern its own workspace, at home.
 root_pane=
 if [ -z "$workspace" ]; then
@@ -109,26 +133,7 @@ if [ -z "$workspace" ]; then
     root_pane=$(printf '%s' "$created" | helper_json_value pane_id)
 fi
 
-# 5. A workspace we did not just make can already hold a chat, if the
-#    remembered pane id was lost. Herdr would open a second one.
-if [ -z "$root_pane" ]; then
-    running=$(helper_lantern_pane_in_workspace "$herdr" "$workspace" "$pane_title") ||
-        running=
-    if [ -n "$running" ]; then
-        printf '%s\n' "$workspace" >"$workspace_file" || true
-        printf '%s\n' "$running" >"$pane_file" || true
-        "$herdr" workspace focus "$workspace" >/dev/null 2>&1 || true
-        if "$herdr" plugin pane focus "$running"; then
-            helper_setup_views "$plugin_root" "$state_dir" "$workspace" "$running" "$HOME" "$herdr" || true
-            exit 0
-        fi
-        if helper_lantern_pane_workspace "$herdr" "$running" "$pane_title" >/dev/null; then
-            die "the existing Lantern home is live but could not be focused"
-        fi
-    fi
-fi
-
-# 6. Seat the chat as a tab in that workspace.
+# 5. Seat the chat as a tab in that workspace.
 if ! opened=$("$herdr" plugin pane open \
     --plugin aigora.lantern \
     --entrypoint helper \

@@ -40,6 +40,11 @@ handoff_dir=$state_dir/herd
 handoff=$handoff_dir/evening-handoff.md
 handoff_native=$(helper_native_path "$handoff")
 session_receipt=$handoff_dir/lantern-codex-session.json
+original_session=
+if [ -n "$helper_python" ] && [ -f "$session_receipt" ]; then
+    original_session=$($helper_python "$session_helper" show \
+        --path "$session_receipt" --pane "$pane" --workspace "$workspace") || original_session=
+fi
 (umask 077; mkdir -p "$handoff_dir") || die "could not create private handoff directory"
 [ ! -L "$handoff" ] || die "refusing to replace a symlinked handoff"
 handoff_id="$(date -u +%Y%m%dT%H%M%SZ)-$$"
@@ -109,7 +114,8 @@ else
     elif [ "$helper_kind" = other ]; then
         cleanup_ready=skip
     elif ! session_id=$($helper_python "$session_helper" show \
-        --path "$session_receipt" --pane "$pane" --workspace "$workspace"); then
+        --path "$session_receipt" --pane "$pane" --workspace "$workspace") ||
+        [ -z "$original_session" ] || [ "$session_id" != "$original_session" ]; then
         cleanup_ready=0
         cleanup_reason="private Codex session identity could not be proved; saved session retained"
     elif ! codex_pid=$(printf '%s\n' "$process_json" | $helper_python \
@@ -156,7 +162,7 @@ fi
 if [ "$cleanup_ready" = 1 ]; then
     if deleted_id=$($helper_python "$session_helper" delete \
         --path "$session_receipt" --pane "$pane" --workspace "$workspace" \
-        --expected-session "$session_id" --pid "$codex_pid" --codex "${CODEX_BIN_PATH:-codex}" --timeout 30); then
+        --expected-session "$original_session" --pid "$codex_pid" --codex "${CODEX_BIN_PATH:-codex}" --timeout 30); then
         [ "$deleted_id" = "$session_id" ] ||
             die "Codex deletion returned an unexpected identity; cleanup is unverified"
         printf 'Codex desktop history removed for exact exited session: %s\n' "$session_id"

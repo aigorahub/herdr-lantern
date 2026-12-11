@@ -1019,6 +1019,7 @@ case "$1 $2" in
         "$STUB_PANE_LABEL" "$3" "${3%%:*}" "${3%%:*}"
     ;;
 "pane list")
+    [ ! -f "$STUB_LOG.offline" ] || exit 1
     printf '{"result":{"panes":[{"agent_status":"idle","cwd":"/repo","pane_id":"w1:p1","scroll":{"viewport_rows":32},"tab_id":"w1:t1","workspace_id":"w1"}%s]}}\n' \
         "$STUB_PANE_EXTRA"
     ;;
@@ -1178,6 +1179,22 @@ if logged 'plugin pane open'; then fail "duplicated home after failed lookup"; f
 STUB_WS_EXTRA=
 STUB_PANE_EXTRA=
 STUB_PANE=
+
+reset_open
+printf 'w7:p2\n' >"$open_state/pane.id"
+STUB_PANE=w7:p2
+STUB_PANE_EXTRA=',{"label":"Lantern","pane_id":"w7:p2","workspace_id":"w7"}'
+: >"$STUB_LOG.miss"
+run_open || fail "recover home in renamed workspace"
+logged 'plugin pane focus w7:p2' || fail "missed moved home"
+if logged 'workspace create'; then fail "created duplicate workspace"; fi
+STUB_PANE=
+STUB_PANE_EXTRA=
+reset_open
+: >"$STUB_LOG.offline"
+if run_open; then fail "failed inventory treated as empty"; fi
+rm "$STUB_LOG.offline"
+if logged 'plugin pane open'; then fail "duplicated home during outage"; fi
 
 # Follow the workspace Herdr reports, and drop the one this run made.
 reset_open

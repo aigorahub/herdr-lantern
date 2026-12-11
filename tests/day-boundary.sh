@@ -41,6 +41,9 @@ case "${1:-} ${2:-}" in
     fi
     ;;
 "agent prompt")
+    if [ "${FAKE_FAILURE:-}" = during ]; then
+        printf '%s\n' '{"pane_id":"w9:p9","workspace_id":"w9","codex_session_id":"01999999-9999-7999-8999-999999999996"}' >"$HERDR_PLUGIN_STATE_DIR/herd/lantern-codex-session.json"
+    fi
     if [ -n "${FAKE_NATIVE_WRITER:-}" ]; then
         python "$FAKE_NATIVE_WRITER" "$4" "$FAKE_NATIVE_EXPECTED" || exit $?
     elif [ "${FAKE_ID_ONLY:-}" = 1 ]; then
@@ -130,7 +133,7 @@ fi
 grep -qF 'exact saved Codex session was deleted' "$tmp/evening.out" ||
     fail "evening did not report exact-session cleanup"
 
-for failure in offline restart changed; do
+for failure in offline restart during changed; do
     before_delete=$(wc -l <"$codex_log")
     rm -f "$closed"
     if FAKE_FAILURE=$failure FAKE_HERDR_LOG=$log FAKE_PANE_CLOSED=$closed FAKE_CODEX_LOG=$codex_log \

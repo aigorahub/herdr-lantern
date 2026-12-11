@@ -185,17 +185,25 @@ def server_from_json(args: argparse.Namespace) -> None:
     print(digest(identity))
 
 
-def pane_absent(args: argparse.Namespace) -> None:
+def pane_inventory(args: argparse.Namespace) -> None:
     try:
         panes = json.load(sys.stdin)["result"]["panes"]
     except (ValueError, KeyError, TypeError):
         fail("Herdr pane inventory unavailable")
     if not isinstance(panes, list):
         fail("invalid Herdr pane inventory")
+    matches = []
     for row in panes:
         pane = row.get("pane_id") if isinstance(row, dict) else None
-        if not isinstance(pane, str) or not pane or pane != pane.strip() or pane == args.pane:
-            fail("cannot confirm pane exit")
+        if not isinstance(pane, str) or not pane or any(c.isspace() for c in pane):
+            fail("invalid pane identity")
+        if args.command == "pane-absent":
+            if pane == args.pane:
+                fail("cannot confirm pane exit")
+        elif row.get("label") == args.title:
+            matches.append(pane)
+    for pane in sorted(matches, key=lambda value: value != args.pane):
+        print(pane)
 
 
 def delete(args: argparse.Namespace) -> None:
@@ -250,7 +258,11 @@ def parser() -> argparse.ArgumentParser:
     commands.add_parser("server-from-json").set_defaults(func=server_from_json)
     absent_parser = commands.add_parser("pane-absent")
     absent_parser.add_argument("--pane", required=True)
-    absent_parser.set_defaults(func=pane_absent)
+    absent_parser.set_defaults(func=pane_inventory)
+    candidates = commands.add_parser("home-candidates")
+    candidates.add_argument("--pane", required=True)
+    candidates.add_argument("--title", required=True)
+    candidates.set_defaults(func=pane_inventory)
     delete_parser = commands.add_parser("delete", parents=[common])
     delete_parser.add_argument("--expected-session")
     delete_parser.add_argument("--pid", required=True, type=int)
