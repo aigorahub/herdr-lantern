@@ -667,21 +667,17 @@ class TeamClaudeTests(unittest.TestCase):
                 now = 1800000000
                 collector.cache["native-codex"] = {"state": "Measured", "result": dict(
                     measured(), resets={"count": 2, "expiry_known": True, "expires_at": None})}
-                if usage.os.name == "nt":
-                    self.assertNotIn("native-claude", collector.bindings)
-                    self.assertEqual(collector.notices[("claude", sources.CODEXBAR_WINDOWS)], {"a"})
-                else:
-                    self.assertIn("native-claude", collector.bindings)
-                    self.assertIn("pinned-claude", collector.bindings)
-                    collector.cache["native-claude"] = {"state": "Measured", "result": {
-                        "provider": "claude", "account": "native-claude", "observed_at": now,
-                        "windows": [{"scope": "model", "label": "Sonnet", "minutes": 10080, "remaining": 27}]}}
+                self.assertNotIn(("claude", sources.CODEXBAR_WINDOWS), collector.notices)
+                self.assertIn("native-claude", collector.bindings)
+                self.assertIn("pinned-claude", collector.bindings)
+                collector.cache["native-claude"] = {"state": "Measured", "result": {
+                    "provider": "claude", "account": "native-claude", "observed_at": now,
+                    "windows": [{"scope": "model", "label": "Sonnet", "minutes": 10080, "remaining": 27}]}}
                 output = usage.render(collector.write(), now=now, width=88)
                 for name in ("Claude", "OpenAI", "TC pool", "TC Codex"):
                     self.assertRegex(output, rf"(?m)^{name} +[^:]+$")
                 self.assertRegex(output, r"(?m)^OpenAI .*\s2  --$")
-                if usage.os.name != "nt":
-                    self.assertIn("Claude Sonnet: 27%", output)
+                self.assertIn("Claude Sonnet: 27%", output)
 
     def test_pool_configuration_error_does_not_create_an_excluded_claude_row(self):
         env = {"LANTERN_TEAMCLAUDE_URL": "https://proxy.example.com"}
@@ -1067,6 +1063,7 @@ class TeamClaudeTests(unittest.TestCase):
         def account(weight, used, **extra):
             return {"type": "oauth", "tier": {"weight": weight}, "buckets": {"fiveHour": {"utilization": used, "resetAt": 1800000000000}}, **extra}
         payload = {"accounts": [account(1, 0), account(2, .5), account(20, 1, disabled=True),
+                                account(1, -1),
                                 account(None, 1), account(20, 1, type="apikey"),
                                 {"type": "oauth", "tier": {"weight": 20}, "buckets": {"fiveHour": {"utilization": 1, "source": "backendWeekly"}}}]}
         result = sources.parse_teamclaude(payload, self.scope(), 1700000000)
@@ -1187,6 +1184,22 @@ class ConfiguredFuguTests(unittest.TestCase):
         legacy = sources.configured_fugu_scope(self.env)
         modern.write_text('model_provider = "different"\n')
         self.assertNotEqual(sources.current_stamp(legacy), legacy["stamp"])
+
+    @needs_tomllib
+    def test_deep_table_can_extend_a_provider_with_existing_settings(self):
+        prefix = "[model_providers.other.nested]\nsetting = 1\n"
+        deep = "[model_providers.other." + ".".join(["nested"] * 1100) + "]\nflag = true\n"
+        config = self.root / "config.toml"
+        config.write_text(self.provider + prefix + deep)
+        settings = sources.codex_settings(self.root, [])
+        nested = settings[2]["other"]["nested"]
+        self.assertEqual(nested["setting"], 1)
+        for _ in range(1099):
+            nested = nested["nested"]
+        self.assertTrue(nested["flag"])
+        config.write_text(self.provider + prefix + "nested = false\n" + deep)
+        with self.assertRaises(ValueError):
+            sources.codex_settings(self.root, [])
 
     @needs_tomllib
     def test_deep_unrelated_codex_provider_tables_keep_the_configured_fugu_row(self):

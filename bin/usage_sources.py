@@ -225,18 +225,22 @@ def read_codex_toml(path: Path, loads) -> dict:
         if not paths:
             raise
     data = loads("\n".join(lines))
-    for parent, suffix, parts in paths:
+    for parent, suffix, parts in sorted(paths, key=lambda item: len(item[2])):
         table = data
         for key in parent.split("."):
             if not isinstance(table, dict):
                 raise ValueError("Ambiguous provider table")
             table = table[key]
-        if not isinstance(table, dict) or parts[0] in table:
-            raise ValueError("Overlapping provider tables")
+        if not isinstance(table, dict):
+            raise ValueError("Ambiguous provider table")
         value = table.pop(suffix)
-        for part in reversed(parts[1:]):
-            value = {part: value}
-        table[parts[0]] = value
+        for part in parts[:-1]:
+            table = table.setdefault(part, {})
+            if not isinstance(table, dict):
+                raise ValueError("Conflicting provider setting")
+        if parts[-1] in table:
+            raise ValueError("Duplicate provider table")
+        table[parts[-1]] = value
     return data
 
 
@@ -457,8 +461,8 @@ def parse_teamclaude(payload: object, scope: dict, observed: float) -> dict:
             if not isinstance(bucket, dict) or str(bucket.get("source", "")).startswith("backend"):
                 continue
             used = number(bucket.get("utilization"))
-            if used is not None:
-                contributions[period].append((max(0, min(1, used)), weight, bucket.get("resetAt")))
+            if used is not None and used >= 0:
+                contributions[period].append((min(1, used), weight, bucket.get("resetAt")))
     return {"account": scope["key"], "provider": "teamclaude", "windows": teamclaude_windows(contributions),
             "credits": [], "observed_at": observed, "source": "TeamClaude /teamclaude/quota"}
 
