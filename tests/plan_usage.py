@@ -1362,7 +1362,7 @@ class UsageTests(unittest.TestCase):
             exe = home / ("claude.cmd" if os.name == "nt" else "claude")
             exe.touch(); exe.chmod(0o700)
             env = {"USERPROFILE" if os.name == "nt" else "HOME": str(home), "SYSTEMROOT": "C:\\Windows"}
-            scope = sources.scope_for("claude", {"argv": [str(exe)], "executable": str(exe)}, env)
+            scope = sources.scope_for("claude", {"argv": [str(exe)], "executable": str(exe)}, sources.agent_env("claude", env))
             self.assertEqual(scope["env"]["SYSTEMROOT"], "C:\\Windows")
             with patch.object(sources, "resolve_codexbar", side_effect=AssertionError("direct claude read")), \
                     patch.object(sources, "auth_status", return_value=auth), \

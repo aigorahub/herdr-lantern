@@ -68,7 +68,7 @@ def inspect_process(provider: str, before: dict) -> dict:
         start = runtime.process_start(pid)
         if not start:
             raise sources.SourceError("Account unknown")
-        env = runtime.process_environment(pid)
+        env = sources.agent_env(provider, runtime.process_environment(pid))
         process = dict(process, executable=runtime.process_executable(pid))
         scope = sources.scope_for(provider, process, env)
         del env
@@ -358,7 +358,8 @@ class Collector:
                 executable = shutil.which(provider)
                 if not executable:
                     raise sources.SourceError(f"{NAMES[provider]} CLI not found")
-                scope = sources.scope_for(provider, {"argv": [executable], "executable": executable}, dict(os.environ))
+                scope = sources.scope_for(provider, {"argv": [executable], "executable": executable},
+                                          sources.agent_env(provider, dict(os.environ)))
                 bindings.setdefault(scope["key"], {"scope": scope, "tabs": set()})
                 configured_keys.add(scope["key"])
             except sources.SourceError as exc:

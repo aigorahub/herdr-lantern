@@ -131,6 +131,19 @@ def agy_keychain_stamp(home: str) -> str:
         raise SourceError("Sign in required") from None
 
 
+def agent_home(provider: str, env: dict[str, str]) -> str:
+    """The home folder a Windows agent itself uses."""
+    # Codex's Rust lookup asks Windows for the profile folder and ignores USERPROFILE; Node and Go read it first.
+    if provider == "codex":
+        return runtime.windows_profile()
+    return env.get("USERPROFILE") or runtime.windows_profile()
+
+
+def agent_env(provider: str, env: dict[str, str]) -> dict[str, str]:
+    """A real environment as scope_for reads it: on Windows, HOME becomes the home the agent finds itself."""
+    return dict(env, HOME=agent_home(provider, env)) if os.name == "nt" else env
+
+
 def route_hint(provider: str, argv: object) -> str:
     if provider != "codex" or not isinstance(argv, list):
         return provider
@@ -350,18 +363,8 @@ def current_native_claude(home: str, deleted: str) -> str:
     return str(current)
 
 
-def agent_home(provider: str, env: dict[str, str]) -> str:
-    """The home folder the agent itself uses."""
-    if os.name != "nt":
-        return env.get("HOME", "")
-    # Codex's Rust lookup asks Windows for the profile folder and ignores USERPROFILE; Node and Go read it first.
-    if provider == "codex":
-        return runtime.windows_profile()
-    return env.get("USERPROFILE") or runtime.windows_profile()
-
-
 def _scope_for(provider: str, process: dict, env: dict[str, str]) -> dict:
-    home = agent_home(provider, env)
+    home = env.get("HOME", "")
     argv = process.get("argv")
     if not home or not Path(home).is_absolute() or not isinstance(argv, list) or not argv:
         raise SourceError("Account unknown")
