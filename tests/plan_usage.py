@@ -1535,6 +1535,19 @@ class UsageTests(unittest.TestCase):
                 for line in output.splitlines():
                     self.assertLessEqual(len(line), width, (width, line))
 
+    def test_failed_higher_allowance_login_stays_visible_without_resets(self):
+        now = 1800000000
+        fresh = dict(measured("fresh"), state="Measured", observed_at=now)
+        cached = dict(measured("cached"), state="Last update failed", observed_at=now)
+        for window in cached["windows"]:
+            window["remaining"] = 99
+        for row in (fresh, cached):
+            for window in row["windows"]:
+                window["reset_at"] = now + 3600
+        output = usage.render({"rows": [fresh, cached]}, now=now, width=88)
+        self.assertIn("Waiting for fresh limits: OpenAI", output)
+        self.assertNotIn("99%", output)
+
     def test_stale_resets_on_a_higher_allowance_login_are_not_reported_as_current(self):
         now = 1800000000
         fresh = dict(measured("fresh"), state="Measured", observed_at=now)
@@ -3577,6 +3590,43 @@ class DesktopScanTests(unittest.TestCase):
         snapshot = collector.write()
         self.assertEqual(snapshot["rows"], [])
         self.assertEqual(snapshot["membership"], [])
+
+    def test_configured_login_without_tabs_needs_a_current_stamp_on_failed_confirmation(self):
+        collector = self.collector()
+        world = desktop_world(())
+        config = self.root / "fugu.config.toml"
+        config.write_text("first")
+        scope = {"key": "old", "provider": "fugu", "files": [str(config)]}
+        stamp = sources.current_stamp
+        scope["stamp"] = stamp(scope)
+        timeout = subprocess.TimeoutExpired("desktop read", 2)
+        with logins(), patch.object(sources, "current_stamp", side_effect=stamp), \
+                patch.object(sources, "configured_fugu_scope", return_value=scope):
+            self.scan_desktop_pair(collector, world, world)
+            collector.cache["old"] = {"state": "Measured", "result": dict(measured(), provider="fugu")}
+            self.scan_desktop_pair(collector, world, timeout)
+            self.assertTrue(collector.write()["rows"])
+            config.write_text("different account")
+            self.scan_desktop_pair(collector, world, timeout)
+            self.assertEqual(collector.write()["rows"], [])
+            self.assertNotIn("old", collector.cache)
+
+    def test_excluding_codex_retains_a_fugu_profile_only(self):
+        collector = self.collector()
+        world = desktop_world(("codex", "codex"))
+        world.terminals["term0"]["foreground"]["argv"] += ["-p", "fugu"]
+        field.write_json(collector.shared / "usage-preferences.json", {"excluded_providers": ["codex"]})
+
+        def local_scope(provider, process, env):
+            service = "fugu" if "fugu" in process["argv"] else provider
+            return {"key": service, "provider": service, "stamp": "stamp"}
+
+        with logins(), patch.object(sources, "scope_for", side_effect=local_scope), \
+                patch.object(collector.pool, "submit") as submit:
+            self.scan_desktop_pair(collector, world, world)
+            collector.schedule()
+            self.assertEqual([call.args[1]["provider"] for call in submit.call_args_list], ["fugu"])
+            self.assertEqual(collector.bindings["fugu"]["tabs"], {"t0"})
 
     def test_configured_binding_with_a_changed_stamp_is_removed_after_last_tab(self):
         collector = self.collector()

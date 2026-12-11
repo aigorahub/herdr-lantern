@@ -223,7 +223,9 @@ class Collector:
         excluded = providers("excluded_providers")
         pinned = providers("pinned_providers") - excluded
         for provider, rows in eligible(tabs, agents).items():
-            if provider in excluded:
+            # A Codex process can use a Fugu account. Filter the resolved
+            # service before scheduling any usage request.
+            if provider in excluded and not (provider == "codex" and "fugu" not in excluded):
                 continue
             # This branch must precede every process and dependency inspection.
             if provider not in sources.SUPPORTED:
@@ -291,7 +293,8 @@ class Collector:
             if world is not None and (is_timeout or not isinstance(result, Exception)):
                 route = desktop.pane_route(world, pane)
             if confirmation_failed and not confirmation_timed_out:
-                if isinstance(result, Exception) or not association_matches(record, previous, route, result):
+                if (isinstance(result, Exception) or not association_matches(record, previous, route, result)
+                        or not stamp_matches(previous[record["key"]]["scope"])):
                     continue
                 scope = previous[record["key"]]["scope"]
             elif (is_timeout and record is not None and record["timeouts"] == 0
@@ -323,7 +326,7 @@ class Collector:
                 if entry["scope"]["provider"] in excluded:
                     self.cache.pop(key, None)
                     continue
-                if not entry["tabs"] or (key in self.configured_keys and stamp_matches(entry["scope"])):
+                if (not entry["tabs"] or key in self.configured_keys) and stamp_matches(entry["scope"]):
                     bindings[key] = {"scope": entry["scope"], "tabs": set()}
                 else:
                     self.cache.pop(key, None)
@@ -649,6 +652,8 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
                 continue
             age = max(0, now - row["observed_at"])
             row_stale = age >= 120 or snapshot.get("scan_failed") or row.get("state") != "Measured"
+            # Even a higher cached allowance can change which login limits the service.
+            stale = stale or row_stale
             for label in ("session", "week"):
                 candidates = [value for value in row["windows"] if period(value) == label]
                 if row["provider"] == "claude":
