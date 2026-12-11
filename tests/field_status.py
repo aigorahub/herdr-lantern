@@ -230,6 +230,20 @@ class FieldStatusTests(unittest.TestCase):
         self.assertLessEqual(len(local), 38)
         self.assertIn("ET", local)
 
+    def test_legacy_display_without_pane_id_cannot_erase_an_identified_pane(self):
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root)
+            tabs, agents, workspaces = field("done")
+            legacy = (tabs, [dict(a, pane_id=None) for a in agents], workspaces)
+            with patch.object(status, "snapshot", return_value=legacy):
+                self.assertIn("Plugin Update", status.refresh(state, "herdr", 1, NOW, False))
+            with patch.object(status, "snapshot", return_value=field("done")):
+                status.refresh(state, "herdr", 1, NOW, False)
+            saved = (state / "field-status-rows.json").read_bytes()
+            with patch.object(status, "snapshot", return_value=legacy), self.assertRaises(RuntimeError):
+                status.refresh(state, "herdr", 1, NOW, False)
+            self.assertEqual((state / "field-status-rows.json").read_bytes(), saved)
+
     def test_invalid_agent_list_keeps_pending_review(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "field-status-rows.json"

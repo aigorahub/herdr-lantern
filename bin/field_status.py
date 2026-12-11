@@ -481,7 +481,7 @@ def row_identity(row: dict) -> dict:
 def is_lantern_home(row: dict, home_pane_id: str) -> bool:
     if home_pane_id:
         return row.get("pane_id") == home_pane_id
-    if row.get("raw_status") != "working" or display_name(row) != "Lantern":
+    if not row.get("pane_id") or row.get("raw_status") != "working" or display_name(row) != "Lantern":
         return False
     tab = str(row.get("tab", "")).casefold()
     return tab.startswith("home") or "lantern home" in tab
@@ -605,12 +605,17 @@ def live_field(state_dir: Path, binary: str, timeout: float, now: datetime) -> F
         return str(value)
 
     tab_ids = {identity(tab, "tab_id") for tab in tabs}
-    pane_ids = {identity(agent, "pane_id") for agent in agents}
-    if (len(tab_ids) != len(tabs) or len(pane_ids) != len(agents)
+    # Legacy readers can report display-only agents. Do not let a partial
+    # observation replace an identified turn with an anonymous one.
+    known = [identity(agent, "pane_id") for agent in agents if agent.get("pane_id")]
+    anonymous_tabs = {identity(agent, "tab_id") for agent in agents if not agent.get("pane_id")}
+    if (len(tab_ids) != len(tabs) or len(set(known)) != len(known)
             or any(identity(agent, "tab_id") not in tab_ids for agent in agents)):
         raise RuntimeError("Incomplete Field Status inventory. Refresh again.")
     path = state_dir / "field-status-rows.json"
     previous = read_json(path, {"rows": []})
+    if any(row.get("pane_id") and row.get("tab_id") in anonymous_tabs for row in previous.get("rows", [])):
+        raise RuntimeError("Missing pane identity. Refresh again.")
     rows = reconcile(rows_for(tabs, agents, workspaces), previous, now)
     apply_outcomes(rows, acceptance_state(state_dir))
     home_pane_id = clean(read_json(state_dir / "views.json", {}).get("home_pane_id"))
