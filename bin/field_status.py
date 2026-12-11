@@ -271,7 +271,9 @@ def rows_for(tabs: list[dict], agents: list[dict], workspaces: list[dict]) -> li
         workspace = by_workspace.get(str(tab.get("workspace_id")), {})
         occupants = by_tab.get(tab_id) or [{}]
         for occupant_index, agent in enumerate(occupants):
-            raw_status = clean(agent.get("agent_status") or tab.get("agent_status") or "unknown").lower()
+            # A shared tab can report a different occupant's status.
+            tab_status = tab.get("agent_status") if len(occupants) == 1 else None
+            raw_status = clean(agent.get("agent_status") or tab_status or "unknown").lower()
             if raw_status not in ORDER:
                 raw_status = "unknown"
             if not agent:
