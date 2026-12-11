@@ -10,6 +10,11 @@ All notable changes to Lantern, by Elves are documented here.
   Claude Code 2.1.339 and later print for `/usage`. Before, every Claude model
   failed with "unrecognized usage text". The older `Total cost:` form still
   works, and error output still fails the check.
+- Plan Usage reads Claude's week again. Claude Code 2.1.345 prints
+  `Current week (all models): 68% used · day 1 of 7 · resets …`, and the
+  added `· day 1 of 7` stopped the line from matching, so every Claude read
+  came back with no limits. That note is now allowed right after the
+  percentage; every other form reads as before.
 
 ## [0.20.0] - 2026-11-28
 

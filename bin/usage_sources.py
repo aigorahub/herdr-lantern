@@ -1026,7 +1026,10 @@ def parse_claude(payload: object, observed: float, auth: dict) -> dict:
         raise SourceError("Last update failed")
     if not auth.get("loggedIn") or not isinstance(auth.get("email"), str) or not auth["email"].strip():
         raise SourceError("Account unknown")
+    # Claude Code 2.1.345 prints "68% used · day 1 of 7 · resets …". Only that note, right after the use, is
+    # allowed, so every other form reads as before and an unknown note still fails the read instead of guessing.
     pattern = re.compile(r"^(Current session|Current week \(([^)]+)\)):\s*(\d+(?:\.\d+)?)% used"
+                         r"(?:[ \t]*[·•][ \t]*day \d+ of \d+\b)?"
                          r"(?:\s*[·•-]\s*resets\s+(.+))?$", re.I | re.M)
     windows = []
     for match in pattern.finditer(payload["result"]):
