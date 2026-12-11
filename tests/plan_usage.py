@@ -706,6 +706,15 @@ class ConfiguredFuguTests(unittest.TestCase):
         self.assertEqual(scope["key"], opened["key"])
 
     @needs_tomllib
+    def test_adding_an_override_invalidates_the_legacy_profile_stamp(self):
+        modern = self.root / "fugu.config.toml"
+        modern.unlink()
+        (self.root / "config.toml").write_text(self.provider + '\n[profiles.fugu]\nmodel_provider = "sakana"\n')
+        legacy = sources.configured_fugu_scope(self.env)
+        modern.write_text('model_provider = "different"\n')
+        self.assertNotEqual(sources.current_stamp(legacy), legacy["stamp"])
+
+    @needs_tomllib
     def test_standalone_modern_and_legacy_profiles_use_the_same_settings(self):
         modern = self.root / "fugu.config.toml"
         modern.write_text('model_provider = "sakana"\n' + self.provider)
@@ -3590,6 +3599,20 @@ class DesktopScanTests(unittest.TestCase):
         snapshot = collector.write()
         self.assertEqual(snapshot["rows"], [])
         self.assertEqual(snapshot["membership"], [])
+
+    def test_rotated_pool_key_cannot_reuse_cache_after_failed_confirmation(self):
+        collector = self.collector()
+        world = desktop_world(())
+        env = {"LANTERN_TEAMCLAUDE_URL": "https://pool.example", "LANTERN_TEAMCLAUDE_API_KEY": "old"}
+        with patch.dict(os.environ, env, clear=True):
+            self.scan_desktop_pair(collector, world, world)
+            prior = sources.configured_teamclaude_scope(os.environ)["key"]
+            self.assertIn(prior, collector.bindings)
+            collector.cache[prior] = {"state": "Measured", "result": dict(measured(), provider="teamclaude")}
+            os.environ["LANTERN_TEAMCLAUDE_API_KEY"] = "new"
+            self.scan_desktop_pair(collector, world, subprocess.TimeoutExpired("desktop read", 2))
+            self.assertNotIn(prior, collector.bindings)
+            self.assertNotIn(prior, collector.cache)
 
     def test_configured_login_without_tabs_needs_a_current_stamp_on_failed_confirmation(self):
         collector = self.collector()

@@ -206,9 +206,10 @@ def codex_settings(root: Path, profile: list[str], optional: bool = False) -> tu
             return None
         if not isinstance(profiles, dict):
             raise SourceError("Account unknown")
+        # Creating an override also changes the account selected by a legacy profile.
+        files.append(modern)
         if modern.is_file():
             profile_data = tomllib.loads(modern.read_text(encoding="utf-8"))
-            files.append(modern)
         elif isinstance(profiles.get(profile[0]), dict):
             profile_data = profiles[profile[0]]
         elif optional:

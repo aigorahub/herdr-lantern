@@ -326,12 +326,19 @@ class Collector:
                 if entry["scope"]["provider"] in excluded:
                     self.cache.pop(key, None)
                     continue
-                # A fixed binding with no account sources has nothing to recheck.
-                # All discovered logins, including pins without tabs, carry a stamp.
+                # File stamps alone cannot detect a changed environment credential.
                 scope = entry["scope"]
-                configured = key in self.configured_keys
-                fixed = not configured and "stamp" not in scope and "files" not in scope
-                if (not entry["tabs"] or configured) and (fixed or stamp_matches(scope)):
+                if key in self.configured_keys:
+                    keep = stamp_matches(scope)
+                    loaders = {"fugu": sources.configured_fugu_scope,
+                               "teamclaude": sources.configured_teamclaude_scope}
+                    loader = loaders.get(scope["provider"])
+                    if keep and loader:
+                        current = attempt(lambda: loader(os.environ))
+                        keep = isinstance(current, dict) and current["key"] == key
+                else:
+                    keep = not entry["tabs"] and ("stamp" not in scope or stamp_matches(scope))
+                if keep:
                     bindings[key] = {"scope": entry["scope"], "tabs": set()}
                 else:
                     self.cache.pop(key, None)
