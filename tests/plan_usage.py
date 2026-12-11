@@ -1352,15 +1352,18 @@ class UsageTests(unittest.TestCase):
                 sources.parse_claude(dict(payload, **mutation), now, auth)
 
     def test_claude_reads_its_own_usage_on_every_system(self):
-        # Claude doesn't need CodexBar, so Windows reads it the same way.
+        # Claude doesn't need CodexBar, so Windows reads it the same way: npm's claude.cmd launcher, a home from
+        # USERPROFILE (Windows sets no HOME), and SYSTEMROOT, without which a Windows child has no network.
         auth = {"loggedIn": True, "email": "test@example.invalid", "orgId": "org", "subscriptionType": "max"}
         payload = {"is_error": False, "num_turns": 0, "subtype": "success",
                    "result": "Current week (all models): 61% used · resets Nov 22 at 4am (America/New_York)\n"}
         with tempfile.TemporaryDirectory() as temporary:
             home = Path(temporary)
-            exe = home / "claude"
+            exe = home / ("claude.cmd" if os.name == "nt" else "claude")
             exe.touch(); exe.chmod(0o700)
-            scope = sources.scope_for("claude", {"argv": ["claude"], "executable": str(exe)}, {"HOME": str(home)})
+            env = {"USERPROFILE" if os.name == "nt" else "HOME": str(home), "SYSTEMROOT": "C:\\Windows"}
+            scope = sources.scope_for("claude", {"argv": [str(exe)], "executable": str(exe)}, env)
+            self.assertEqual(scope["env"]["SYSTEMROOT"], "C:\\Windows")
             with patch.object(sources, "resolve_codexbar", side_effect=AssertionError("direct claude read")), \
                     patch.object(sources, "auth_status", return_value=auth), \
                     patch.object(runtime, "capture", return_value=(0, json.dumps(payload).encode())) as probe:
@@ -2055,13 +2058,28 @@ for line in sys.stdin:
             try:
                 read = runtime.process_environment(child.pid)
                 self.assertEqual(read["LANTERN_PROBE"], "seen")
-                self.assertEqual(read["HOME"], temporary)
                 self.assertEqual(os.path.normcase(os.path.realpath(runtime.process_executable(child.pid))),
                                  os.path.normcase(os.path.realpath(sys.executable)))
+                # Codex takes its home from the profile folder even when USERPROFILE says otherwise; Claude follows
+                # USERPROFILE. An inherited HOME counts for neither.
+                profile = runtime.windows_profile()
+                self.assertNotEqual(os.path.normcase(profile), os.path.normcase(temporary))
+                self.assertEqual(sources.agent_home("codex", read), profile)
+                self.assertEqual(sources.agent_home("claude", read), temporary)
             finally:
                 child.stdin.close()
                 child.wait()
-        # Another user's process (System, pid 4) is never read.
+        # A 32-bit program's memory has another layout, so it is never read.
+        wow64 = Path(os.environ["SYSTEMROOT"]) / "SysWOW64" / "cmd.exe"
+        if wow64.is_file():
+            child = subprocess.Popen([str(wow64), "/c", "pause"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+            try:
+                with self.assertRaisesRegex(RuntimeError, "Account unknown"):
+                    runtime.process_environment(child.pid)
+            finally:
+                child.kill()
+                child.wait()
+        # A process Lantern can't open (System, pid 4) is refused.
         with self.assertRaisesRegex(RuntimeError, "Account unknown"):
             runtime.process_environment(4)
 

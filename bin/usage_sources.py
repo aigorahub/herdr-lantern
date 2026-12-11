@@ -350,8 +350,18 @@ def current_native_claude(home: str, deleted: str) -> str:
     return str(current)
 
 
+def agent_home(provider: str, env: dict[str, str]) -> str:
+    """The home folder the agent itself uses."""
+    if os.name != "nt":
+        return env.get("HOME", "")
+    # Codex's Rust lookup asks Windows for the profile folder and ignores USERPROFILE; Node and Go read it first.
+    if provider == "codex":
+        return runtime.windows_profile()
+    return env.get("USERPROFILE") or runtime.windows_profile()
+
+
 def _scope_for(provider: str, process: dict, env: dict[str, str]) -> dict:
-    home = env.get("HOME", "")
+    home = agent_home(provider, env)
     argv = process.get("argv")
     if not home or not Path(home).is_absolute() or not isinstance(argv, list) or not argv:
         raise SourceError("Account unknown")
@@ -369,12 +379,15 @@ def _scope_for(provider: str, process: dict, env: dict[str, str]) -> dict:
             or (provider != "grok" and not os.access(executable, os.X_OK))):
         raise SourceError("Account unknown")
     basename = Path(executable).name.lower()
-    expected = {"codex": r"codex(?:\.exe)?", "claude": r"claude(?:\.exe)?", "grok": r"grok(?:[-.].*)?",
+    # npm puts a claude.cmd launcher on a Windows PATH, where a Mac gets a claude link.
+    expected = {"codex": r"codex(?:\.exe)?", "claude": r"claude(?:\.exe|\.cmd)?" if os.name == "nt" else r"claude(?:\.exe)?",
+                "grok": r"grok(?:[-.].*)?",
                 "agy": r"agy(?:\.exe)?"}
     if not re.fullmatch(expected[provider], basename) and not (provider == "claude" and native_claude(executable)):
         raise SourceError("Account unknown")
     native = {"HOME": home, "PATH": path}
-    for key in ("USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "TMP", "TEMP", "SystemRoot", "COMSPEC", "USERPROFILE", "APPDATA", "LOCALAPPDATA"):
+    for key in ("USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "TMP", "TEMP", "SYSTEMROOT", "WINDIR", "PATHEXT", "PROGRAMDATA",
+                "CLAUDE_CODE_GIT_BASH_PATH", "COMSPEC", "USERPROFILE", "APPDATA", "LOCALAPPDATA"):
         if env.get(key):
             native[key] = env[key]
     for key in SELECTORS[provider]:

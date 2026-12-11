@@ -278,10 +278,9 @@ def process_environment(pid: int) -> dict[str, str]:
         if sep:
             result[key.decode("utf-8", "strict")] = value.decode("utf-8", "strict")
     if os.name == "nt":
-        # Windows names ignore case ("Path"). Codex and Claude take their home from the user profile, never HOME.
-        # Drive entries such as "=C:=C:\\" have no name.
-        result = {key.upper(): value for key, value in result.items() if key}
-        result["HOME"] = result.get("USERPROFILE", "")
+        # Windows names ignore case ("Path"), as os.environ does there. Drive entries such as "=C:=C:\\" have no
+        # name. Agents find their home without HOME; see usage_sources.agent_home.
+        return {key.upper(): value for key, value in result.items() if key}
     if not result.get("HOME") or not Path(result["HOME"]).is_absolute():
         raise RuntimeError("Account unknown")
     return result
@@ -300,7 +299,8 @@ def windows_api() -> tuple:
     kernel.QueryFullProcessImageNameW.argtypes = [handle, dword, wintypes.LPWSTR, ctypes.POINTER(dword)]
     kernel.ReadProcessMemory.argtypes = [handle, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t,
                                          ctypes.POINTER(ctypes.c_size_t)]
-    kernel.IsWow64Process.argtypes = [handle, ctypes.POINTER(wintypes.BOOL)]
+    if hasattr(kernel, "IsWow64Process2"):  # Windows 10 1511 and later
+        kernel.IsWow64Process2.argtypes = [handle, ctypes.POINTER(wintypes.USHORT), ctypes.POINTER(wintypes.USHORT)]
     advapi.OpenProcessToken.argtypes = [handle, dword, ctypes.POINTER(handle)]
     advapi.GetTokenInformation.argtypes = [handle, ctypes.c_int, ctypes.c_void_p, dword, ctypes.POINTER(dword)]
     advapi.GetLengthSid.argtypes = [ctypes.c_void_p]
@@ -325,6 +325,30 @@ def windows_program(pid: int) -> str:
         return buffer.value
     finally:
         kernel.CloseHandle(process)
+
+
+def windows_profile() -> str:
+    """The current user's profile folder, as Windows itself reports it."""
+    from ctypes import wintypes
+
+    class GUID(ctypes.Structure):
+        _fields_ = [("Data1", wintypes.DWORD), ("Data2", wintypes.WORD), ("Data3", wintypes.WORD),
+                    ("Data4", ctypes.c_ubyte * 8)]
+
+    shell, ole = ctypes.WinDLL("shell32"), ctypes.WinDLL("ole32")
+    shell.SHGetKnownFolderPath.argtypes = [ctypes.POINTER(GUID), wintypes.DWORD, wintypes.HANDLE,
+                                           ctypes.POINTER(ctypes.c_void_p)]
+    shell.SHGetKnownFolderPath.restype = ctypes.c_long
+    ole.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+    # FOLDERID_Profile {5E6C858F-0E22-4760-9AFE-EA3317B67173}
+    profile = GUID(0x5E6C858F, 0x0E22, 0x4760, (ctypes.c_ubyte * 8)(0x9A, 0xFE, 0xEA, 0x33, 0x17, 0xB6, 0x71, 0x73))
+    path = ctypes.c_void_p()
+    if shell.SHGetKnownFolderPath(ctypes.byref(profile), 0, None, ctypes.byref(path)) or not path.value:
+        raise RuntimeError("Account unknown")
+    try:
+        return ctypes.wstring_at(path.value)
+    finally:
+        ole.CoTaskMemFree(path)
 
 
 def windows_owner(kernel, advapi, process) -> bytes:
@@ -359,8 +383,10 @@ def windows_environment(pid: int) -> bytes:
     try:
         if windows_owner(kernel, advapi, process) != windows_owner(kernel, advapi, kernel.GetCurrentProcess()):
             raise RuntimeError("Account unknown")
-        wow64 = wintypes.BOOL()
-        if not kernel.IsWow64Process(process, ctypes.byref(wow64)) or wow64.value:
+        # IsWow64Process says FALSE for a 32-bit program on Windows 10 on Arm; IsWow64Process2 names any 32-bit guest.
+        guest, host = wintypes.USHORT(), wintypes.USHORT()
+        if (not hasattr(kernel, "IsWow64Process2")
+                or not kernel.IsWow64Process2(process, ctypes.byref(guest), ctypes.byref(host)) or guest.value):
             raise RuntimeError("Account unknown")
 
         def read(address: int, size: int) -> bytes:
