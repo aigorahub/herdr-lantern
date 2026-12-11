@@ -240,7 +240,7 @@ class Mailbox:
         with self.transaction():
             self.expire()
             actor = self.authenticate(credential)
-            recipient = self.db.execute("SELECT * FROM actors WHERE actor_id=? AND active=1", (message["recipient"],)).fetchone()
+            recipient = self.db.execute("SELECT * FROM actors WHERE actor_id=?", (message["recipient"],)).fetchone()
             if not recipient:
                 raise MailboxError("recipient_unavailable")
             target = json.loads(recipient["identity"])
@@ -259,6 +259,9 @@ class Mailbox:
                 if not hmac.compare_digest(digest, existing["digest"]):
                     raise MailboxError("message_id_conflict")
                 return {"message_id": message["message_id"], "status": existing["status"], "duplicate": True}
+            # Retirement stops new delivery. A lost reply can still be reconciled by digest.
+            if not recipient["active"]:
+                raise MailboxError("recipient_unavailable")
             count = self.db.execute("SELECT count(*) FROM messages WHERE status IN ('queued','claimed','unresolved')").fetchone()[0]
             if count >= MAX_PENDING:
                 raise MailboxError("queue_full")
@@ -331,6 +334,7 @@ class Mailbox:
 
     def retire(self, credential):
         with self.transaction():
+            self.expire()
             actor = self.authenticate(credential)
             self.db.execute("UPDATE actors SET active=0 WHERE actor_id=?", (actor["actor_id"],))
             self.db.execute("UPDATE messages SET status='retired' WHERE recipient=? AND status IN ('queued','claimed','unresolved')", (actor["actor_id"],))
