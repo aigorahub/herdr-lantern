@@ -142,9 +142,9 @@ def herdr_list(binary: str, item: str, timeout: float) -> list[dict]:
         result = json.loads(proc.stdout)["result"][item + "s"]
     except (ValueError, KeyError, TypeError) as exc:
         raise RuntimeError(f"Herdr {item} list returned invalid JSON") from exc
-    if not isinstance(result, list):
+    if not isinstance(result, list) or any(not isinstance(row, dict) for row in result):
         raise RuntimeError(f"Herdr {item} list returned invalid rows")
-    return [row for row in result if isinstance(row, dict)]
+    return result
 
 
 def snapshot(binary: str, timeout: float) -> tuple[list[dict], list[dict], list[dict]]:
@@ -479,10 +479,10 @@ def row_identity(row: dict) -> dict:
 
 
 def is_lantern_home(row: dict, home_pane_id: str) -> bool:
+    if home_pane_id:
+        return row.get("pane_id") == home_pane_id
     if display_name(row) != "Lantern":
         return False
-    if home_pane_id and row.get("pane_id") == home_pane_id:
-        return True
     tab = str(row.get("tab", "")).casefold()
     return tab.startswith("home") or "lantern home" in tab
 
@@ -490,8 +490,6 @@ def is_lantern_home(row: dict, home_pane_id: str) -> bool:
 def section_for(row: dict, note_data: dict, home_pane_id: str) -> str | None:
     if is_lantern_home(row, home_pane_id):
         return "KEEP"
-    if display_name(row) == "Lantern":
-        return None
     if row.get("raw_status") == "working":
         return "IN MOTION"
     if row.get("has_agent") and row.get("raw_status") in STOPPED:
@@ -836,28 +834,29 @@ def main() -> int:
                 raise ValueError("note done cannot accept a task; use task, pending, and outcome with evidence")
             if args.operation == "set" and not clean(args.text):
                 parser.error("note set requires text")
-            data = notes(state_dir)
-            group = "needs_you" if args.kind == "needs-you" else (
-                args.kind if args.kind in ("keep", "done") else "important")
-            key = clean(args.id)
-            if args.operation == "set":
-                if group in ("keep", "done"):
-                    rows = read_json(state_dir / "field-status-rows.json", {"rows": []}).get("rows", [])
-                    matches = [row for row in rows if isinstance(row, dict) and
-                               (row.get("pane_id") == key or (group == "keep" and row.get("tab_id") == key))]
-                    if len(matches) != 1:
-                        raise ValueError(f"field status row {key!r} unavailable; refresh first")
-                    if group == "done":
-                        if matches[0].get("raw_status") != "done":
-                            raise ValueError("done summary requires a completed agent")
-                        data[group][key] = {"identity": row_identity(matches[0]), "summary": clean(args.text, 180)}
+            with state_lock(state_dir):
+                data = notes(state_dir)
+                group = "needs_you" if args.kind == "needs-you" else (
+                    args.kind if args.kind in ("keep", "done") else "important")
+                key = clean(args.id)
+                if args.operation == "set":
+                    if group in ("keep", "done"):
+                        rows = read_json(state_dir / "field-status-rows.json", {"rows": []}).get("rows", [])
+                        matches = [row for row in rows if isinstance(row, dict) and
+                                   (row.get("pane_id") == key or (group == "keep" and row.get("tab_id") == key))]
+                        if len(matches) != 1:
+                            raise ValueError(f"field status row {key!r} unavailable; refresh first")
+                        if group == "done":
+                            if matches[0].get("raw_status") != "done":
+                                raise ValueError("done summary requires a completed agent")
+                            data[group][key] = {"identity": row_identity(matches[0]), "summary": clean(args.text, 180)}
+                        else:
+                            data[group][key] = clean(args.text, 180)
                     else:
                         data[group][key] = clean(args.text, 180)
                 else:
-                    data[group][key] = clean(args.text, 180)
-            else:
-                data[group].pop(key, None)
-            write_json(state_dir / "field-status-notes.json", data)
+                    data[group].pop(key, None)
+                write_json(state_dir / "field-status-notes.json", data)
             return 0
         if args.command == "pane":
             wrapper = Path(__file__).resolve().with_name("herdr")

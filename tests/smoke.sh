@@ -2132,6 +2132,15 @@ printf '%s\n' "$goals" | grep -q 'herd_detected 1' || fail "goals-floor herd_det
 printf '%s\n' "$goals" | grep -q 'NEEDS YOU' || fail "goals-floor needs you"
 printf '%s\n' "$goals" | grep -q '/goal 2h' || fail "goals-floor goal age"
 
+printf '%s\n' '{"result":{"agents":[null]}}' >"$fake/list.json"
+if goals=$($smoke_python "$root/bin/goals-floor" --herdr "$fake_herdr_arg"); then
+    fail "malformed list reported an empty floor"
+fi
+printf '%s\n' "$goals" | grep -q 'snapshot unavailable' || fail "goals-floor missing failure"
+printf '%s\n' '{"result":{"agents":[]}}' >"$fake/list.json"
+goals=$($smoke_python "$root/bin/goals-floor" --herdr "$fake_herdr_arg") || fail "valid empty list"
+printf '%s\n' "$goals" | grep -q 'herd_detected 0' || fail "verified empty floor"
+
 # launch.sh builds a different command line for each helper CLI, and until now
 # nothing checked any of them. Only `claude` exists on the machine this was
 # ported on, so Cursor agent, Devin, Codex, and Grok had no coverage at all.

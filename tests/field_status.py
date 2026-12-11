@@ -230,6 +230,44 @@ class FieldStatusTests(unittest.TestCase):
         self.assertLessEqual(len(local), 38)
         self.assertIn("ET", local)
 
+    def test_invalid_agent_list_keeps_pending_review(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "field-status-rows.json"
+            with patch.object(status, "snapshot", return_value=field("done")):
+                status.refresh(Path(root), "herdr", 1, NOW, False)
+            saved = path.read_bytes()
+            tabs, agents, spaces = field("done")
+            data = {"tabs": tabs, "agents": [*agents[:-1], None], "workspaces": spaces}
+            reply = subprocess.CompletedProcess([], 0, json.dumps({"result": data}))
+            with patch("subprocess.run", return_value=reply), self.assertRaises(RuntimeError):
+                status.refresh(Path(root), "herdr", 1, NOW, False)
+            self.assertEqual(path.read_bytes(), saved)
+
+    def test_home_identity_takes_priority_over_names(self):
+        rows = status.rows_for(*field("done"))
+        rows[0].update(workspace="Renamed", raw_status="done")
+        rows[1]["raw_status"] = "working"
+        rows[-1].update(workspace="Lantern", tab="Home review")
+        status.apply_outcomes(rows, {"tasks": {}, "outcomes": {}})
+        self.assertEqual([r["pane_id"] for r in status.pending_rows(rows, "w1:p1")], ["w3:p1"])
+
+    def test_monitor_note_waits_for_keep_update(self):
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root)
+            with status.state_lock(state):
+                data = status.notes(state)
+                proc = subprocess.Popen([sys.executable, str(BIN / "field_status.py"), "--state-dir",
+                                         root, "note", "important", "set", "gate", "Check"])
+                try:
+                    proc.wait(timeout=0.5)
+                except subprocess.TimeoutExpired:
+                    pass
+                data["keep"]["w3:p1"] = "Retain this helper"
+                status.write_json(state / "field-status-notes.json", data)
+            self.assertEqual(proc.wait(timeout=10), 0)
+            self.assertEqual(status.notes(state)["important"], {"gate": "Check"})
+            self.assertIn("w3:p1", status.notes(state)["keep"])
+
     def test_unavailable_snapshot_does_not_erase_prior_rows(self):
         with tempfile.TemporaryDirectory() as root:
             state_dir = Path(root)
