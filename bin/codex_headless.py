@@ -206,7 +206,6 @@ def run_reserved(mode, cwd, job, model_phrase, prompt, route_module, checker_mod
             )
         except OSError as error:
             raise JobError(f"could not run Codex: {error}") from error
-        marker.unlink()
         if temporary.exists() and temporary.stat().st_size:
             destination = partial if completed.returncode else final
             # A previous launcher may not take the reservation. Link never replaces its result.
@@ -218,7 +217,9 @@ def run_reserved(mode, cwd, job, model_phrase, prompt, route_module, checker_mod
                 raise JobError(f"could not publish {destination}. Result retained at {temporary}") from error
             temporary.unlink()
         elif completed.returncode == 0:
+            marker.unlink()
             raise JobError("Codex completed without a final result")
+        marker.unlink()
         if completed.returncode != 0:
             raise JobError(f"Codex exited with status {completed.returncode}")
     finally:
