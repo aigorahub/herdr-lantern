@@ -40,6 +40,7 @@ CODEXBAR_PLATFORM = "CodexBar has no build for this system"
 DEPENDENCY_STATES = (CODEXBAR_MISSING, CODEXBAR_SETTING, CODEXBAR_WINDOWS, CODEXBAR_PLATFORM)
 FUGU_KEY_MISSING = "Sakana API key missing"
 NEEDS_PYTHON = "Needs Python 3.11 or newer"
+NPM_CMD_PATH = "npm's claude.cmd can't run from a path with & ^ % or !; pin claude.exe or move npm"
 AUTO_INSTALL_LOCK = threading.Lock()
 AUTO_INSTALL_TRIED: set[str] = set()
 SUPPORTED = {"codex", "claude", "grok", "agy", "fugu", "teamclaude"}
@@ -129,6 +130,19 @@ def agy_keychain_stamp(home: str) -> str:
         return hashlib.sha256(raw).hexdigest()
     except (OSError, ValueError, TypeError, subprocess.SubprocessError):
         raise SourceError("Sign in required") from None
+
+
+def agent_home(provider: str, env: dict[str, str]) -> str:
+    """The home folder a Windows agent itself uses."""
+    # Codex's Rust lookup asks Windows for the profile folder and ignores USERPROFILE; Node and Go read it first.
+    if provider == "codex":
+        return runtime.windows_profile()
+    return env.get("USERPROFILE") or runtime.windows_profile()
+
+
+def agent_env(provider: str, env: dict[str, str]) -> dict[str, str]:
+    """A real environment as scope_for reads it: on Windows, HOME becomes the home the agent finds itself."""
+    return dict(env, HOME=agent_home(provider, env)) if os.name == "nt" else env
 
 
 def route_hint(provider: str, argv: object) -> str:
@@ -369,12 +383,19 @@ def _scope_for(provider: str, process: dict, env: dict[str, str]) -> dict:
             or (provider != "grok" and not os.access(executable, os.X_OK))):
         raise SourceError("Account unknown")
     basename = Path(executable).name.lower()
-    expected = {"codex": r"codex(?:\.exe)?", "claude": r"claude(?:\.exe)?", "grok": r"grok(?:[-.].*)?",
+    # npm puts a claude.cmd launcher on a Windows PATH, where a Mac gets a claude link.
+    expected = {"codex": r"codex(?:\.exe)?", "claude": r"claude(?:\.exe|\.cmd)?" if os.name == "nt" else r"claude(?:\.exe)?",
+                "grok": r"grok(?:[-.].*)?",
                 "agy": r"agy(?:\.exe)?"}
     if not re.fullmatch(expected[provider], basename) and not (provider == "claude" and native_claude(executable)):
         raise SourceError("Account unknown")
+    # npm's claude.cmd stores its own folder with an unquoted SET dp0=%~dp0, so cmd cuts a path such as C:\R&D\npm
+    # short there and the shim can't find Claude. No quoting from outside reaches that line.
+    if basename == "claude.cmd" and any(ch in executable for ch in "&^|<>%!"):
+        raise SourceError(NPM_CMD_PATH)
     native = {"HOME": home, "PATH": path}
-    for key in ("USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "TMP", "TEMP", "SystemRoot", "COMSPEC", "USERPROFILE", "APPDATA", "LOCALAPPDATA"):
+    for key in ("USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "TMP", "TEMP", "SYSTEMROOT", "WINDIR", "PATHEXT", "PROGRAMDATA",
+                "CLAUDE_CODE_GIT_BASH_PATH", "COMSPEC", "USERPROFILE", "APPDATA", "LOCALAPPDATA"):
         if env.get(key):
             native[key] = env[key]
     for key in SELECTORS[provider]:

@@ -68,7 +68,7 @@ def inspect_process(provider: str, before: dict) -> dict:
         start = runtime.process_start(pid)
         if not start:
             raise sources.SourceError("Account unknown")
-        env = runtime.process_environment(pid)
+        env = sources.agent_env(provider, runtime.process_environment(pid))
         process = dict(process, executable=runtime.process_executable(pid))
         scope = sources.scope_for(provider, process, env)
         del env
@@ -228,7 +228,7 @@ class Collector:
             # This branch must precede every process and dependency inspection.
             if provider not in sources.SUPPORTED:
                 state = "Account unknown" if provider == "agy" else "Limits unavailable"
-            elif os.name == "nt" and provider in ("claude", "grok"):
+            elif os.name == "nt" and provider == "grok":
                 state = sources.CODEXBAR_WINDOWS
             else:
                 checks.extend((provider, agent) for agent in rows)
@@ -351,14 +351,15 @@ class Collector:
             except sources.SourceError as exc:
                 notices.setdefault(("teamclaude", exc.state), set())
         for provider in sorted(pinned & {"claude", "grok", "agy"}):
-            if os.name == "nt" and provider in ("claude", "grok"):
+            if os.name == "nt" and provider == "grok":
                 notices.setdefault((provider, sources.CODEXBAR_WINDOWS), set())
                 continue
             try:
                 executable = shutil.which(provider)
                 if not executable:
                     raise sources.SourceError(f"{NAMES[provider]} CLI not found")
-                scope = sources.scope_for(provider, {"argv": [executable], "executable": executable}, dict(os.environ))
+                scope = sources.scope_for(provider, {"argv": [executable], "executable": executable},
+                                          sources.agent_env(provider, dict(os.environ)))
                 bindings.setdefault(scope["key"], {"scope": scope, "tabs": set()})
                 configured_keys.add(scope["key"])
             except sources.SourceError as exc:

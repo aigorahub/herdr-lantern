@@ -15,6 +15,7 @@ from collections import defaultdict, deque
 from pathlib import Path
 
 import field_status as field
+from win_cmd import windows_command
 
 
 def digest(value: object) -> str:
@@ -203,6 +204,8 @@ def process_executable(pid: int) -> str:
         if lib.proc_pidpath(pid, buffer, len(buffer)) > 0:
             return buffer.value.decode("utf-8", "strict")
         return darwin_deleted_program(lib, pid)
+    if os.name == "nt":
+        return windows_program(pid)
     raise RuntimeError("Account unknown")
 
 
@@ -264,8 +267,9 @@ def process_environment(pid: int) -> dict[str, str]:
         for _ in range(argc):
             offset = data.index(b"\0", offset) + 1
         raw = data[offset:].lstrip(b"\0")
+    elif os.name == "nt":
+        raw = windows_environment(pid)
     else:
-        # No ambient fallback. A future verified Windows receipt can supply scope.
         raise RuntimeError("Account unknown")
     if not raw or len(raw) > 2 * 1024 * 1024:
         raise RuntimeError("Account unknown")
@@ -274,9 +278,150 @@ def process_environment(pid: int) -> dict[str, str]:
         key, sep, value = entry.partition(b"=")
         if sep:
             result[key.decode("utf-8", "strict")] = value.decode("utf-8", "strict")
+    if os.name == "nt":
+        # Windows names ignore case ("Path"), as os.environ does there. Drive entries such as "=C:=C:\\" have no
+        # name. Agents find their home without HOME; see usage_sources.agent_home.
+        return {key.upper(): value for key, value in result.items() if key}
     if not result.get("HOME") or not Path(result["HOME"]).is_absolute():
         raise RuntimeError("Account unknown")
     return result
+
+
+def windows_api() -> tuple:
+    from ctypes import wintypes
+    kernel = ctypes.WinDLL("kernel32", use_last_error=True)
+    advapi = ctypes.WinDLL("advapi32", use_last_error=True)
+    ntdll = ctypes.WinDLL("ntdll")
+    handle, dword = wintypes.HANDLE, wintypes.DWORD
+    kernel.OpenProcess.argtypes = [dword, wintypes.BOOL, dword]
+    kernel.OpenProcess.restype = handle
+    kernel.GetCurrentProcess.restype = handle
+    kernel.CloseHandle.argtypes = [handle]
+    kernel.QueryFullProcessImageNameW.argtypes = [handle, dword, wintypes.LPWSTR, ctypes.POINTER(dword)]
+    kernel.ReadProcessMemory.argtypes = [handle, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_size_t,
+                                         ctypes.POINTER(ctypes.c_size_t)]
+    if hasattr(kernel, "IsWow64Process2"):  # Windows 10 1511 and later
+        kernel.IsWow64Process2.argtypes = [handle, ctypes.POINTER(wintypes.USHORT), ctypes.POINTER(wintypes.USHORT)]
+    advapi.OpenProcessToken.argtypes = [handle, dword, ctypes.POINTER(handle)]
+    advapi.GetTokenInformation.argtypes = [handle, ctypes.c_int, ctypes.c_void_p, dword, ctypes.POINTER(dword)]
+    advapi.GetLengthSid.argtypes = [ctypes.c_void_p]
+    advapi.GetLengthSid.restype = dword
+    ntdll.NtQueryInformationProcess.argtypes = [handle, ctypes.c_int, ctypes.c_void_p, wintypes.ULONG,
+                                                ctypes.POINTER(wintypes.ULONG)]
+    ntdll.NtQueryInformationProcess.restype = ctypes.c_long
+    return kernel, advapi, ntdll
+
+
+def windows_program(pid: int) -> str:
+    from ctypes import wintypes
+    kernel = windows_api()[0]
+    process = kernel.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not process:
+        raise RuntimeError("Account unknown")
+    try:
+        size = wintypes.DWORD(32768)
+        buffer = ctypes.create_unicode_buffer(size.value)
+        if not kernel.QueryFullProcessImageNameW(process, 0, buffer, ctypes.byref(size)):
+            raise RuntimeError("Account unknown")
+        return buffer.value
+    finally:
+        kernel.CloseHandle(process)
+
+
+def windows_profile() -> str:
+    """The current user's profile folder, as Windows itself reports it."""
+    from ctypes import wintypes
+
+    class GUID(ctypes.Structure):
+        _fields_ = [("Data1", wintypes.DWORD), ("Data2", wintypes.WORD), ("Data3", wintypes.WORD),
+                    ("Data4", ctypes.c_ubyte * 8)]
+
+    shell, ole = ctypes.WinDLL("shell32"), ctypes.WinDLL("ole32")
+    shell.SHGetKnownFolderPath.argtypes = [ctypes.POINTER(GUID), wintypes.DWORD, wintypes.HANDLE,
+                                           ctypes.POINTER(ctypes.c_void_p)]
+    shell.SHGetKnownFolderPath.restype = ctypes.c_long
+    ole.CoTaskMemFree.argtypes = [ctypes.c_void_p]
+    # FOLDERID_Profile {5E6C858F-0E22-4760-9AFE-EA3317B67173}
+    profile = GUID(0x5E6C858F, 0x0E22, 0x4760, (ctypes.c_ubyte * 8)(0x9A, 0xFE, 0xEA, 0x33, 0x17, 0xB6, 0x71, 0x73))
+    path = ctypes.c_void_p()
+    try:
+        # The caller frees the buffer whether or not the call succeeds.
+        if shell.SHGetKnownFolderPath(ctypes.byref(profile), 0, None, ctypes.byref(path)) or not path.value:
+            raise RuntimeError("Account unknown")
+        return ctypes.wstring_at(path.value)
+    finally:
+        ole.CoTaskMemFree(path)
+
+
+def windows_owner(kernel, advapi, process) -> bytes:
+    """The SID of the user a Windows process runs as."""
+    from ctypes import wintypes
+    token = wintypes.HANDLE()
+    if not advapi.OpenProcessToken(process, 0x0008, ctypes.byref(token)):  # TOKEN_QUERY
+        raise RuntimeError("Account unknown")
+    try:
+        size = wintypes.DWORD()
+        advapi.GetTokenInformation(token, 1, None, 0, ctypes.byref(size))  # TokenUser
+        buffer = ctypes.create_string_buffer(max(size.value, 16))
+        if not advapi.GetTokenInformation(token, 1, buffer, len(buffer), ctypes.byref(size)):
+            raise RuntimeError("Account unknown")
+        # TOKEN_USER starts with a pointer to the SID, which sits later in the same buffer.
+        sid = ctypes.c_void_p.from_buffer(buffer).value
+        return ctypes.string_at(sid, advapi.GetLengthSid(sid))
+    finally:
+        kernel.CloseHandle(token)
+
+
+def windows_environment(pid: int) -> bytes:
+    """A same-user process's environment, as NUL-separated UTF-8 like Linux's /proc/<pid>/environ."""
+    from ctypes import wintypes
+    # The offsets below are the 64-bit layout; a 32-bit reader or target would read other fields.
+    if ctypes.sizeof(ctypes.c_void_p) != 8:
+        raise RuntimeError("Account unknown")
+    kernel, advapi, ntdll = windows_api()
+    process = kernel.OpenProcess(0x0410, False, pid)  # PROCESS_QUERY_INFORMATION | PROCESS_VM_READ
+    if not process:
+        raise RuntimeError("Account unknown")
+    try:
+        if windows_owner(kernel, advapi, process) != windows_owner(kernel, advapi, kernel.GetCurrentProcess()):
+            raise RuntimeError("Account unknown")
+        # IsWow64Process says FALSE for a 32-bit program on Windows 10 on Arm; IsWow64Process2 names any 32-bit guest.
+        guest, host = wintypes.USHORT(), wintypes.USHORT()
+        if (not hasattr(kernel, "IsWow64Process2")
+                or not kernel.IsWow64Process2(process, ctypes.byref(guest), ctypes.byref(host)) or guest.value):
+            raise RuntimeError("Account unknown")
+
+        def read(address: int, size: int) -> bytes:
+            buffer, done = ctypes.create_string_buffer(size), ctypes.c_size_t()
+            if (not address or not kernel.ReadProcessMemory(process, address, buffer, size, ctypes.byref(done))
+                    or done.value != size):
+                raise RuntimeError("Account unknown")
+            return buffer.raw
+
+        basic = ctypes.create_string_buffer(48)  # PROCESS_BASIC_INFORMATION; PebBaseAddress at 8
+        if ntdll.NtQueryInformationProcess(process, 0, basic, len(basic), None):
+            raise RuntimeError("Account unknown")
+        peb = int.from_bytes(basic.raw[8:16], "little")
+        if not peb:
+            raise RuntimeError("Account unknown")
+        # PEB.ProcessParameters is at 0x20; there, Environment is at 0x80 and EnvironmentSize at 0x3F0.
+        parameters = int.from_bytes(read(peb + 0x20, 8), "little")
+        if not parameters:
+            raise RuntimeError("Account unknown")
+        block = int.from_bytes(read(parameters + 0x80, 8), "little")
+        size = int.from_bytes(read(parameters + 0x3F0, 8), "little")
+        if not 0 < size <= 4 * 1024 * 1024:
+            raise RuntimeError("Account unknown")
+        data = read(block, size)
+    finally:
+        kernel.CloseHandle(process)
+    # UTF-16 entries end at an empty one (two NUL units on a unit boundary); the space after it is unused.
+    end = data.find(b"\0\0\0\0")
+    while end >= 0 and end % 2:
+        end = data.find(b"\0\0\0\0", end + 1)
+    if end < 0:
+        raise RuntimeError("Account unknown")
+    return data[:end].decode("utf-16-le", "strict").encode("utf-8", "strict")
 
 
 def stop_process(proc: subprocess.Popen) -> None:
@@ -337,10 +482,13 @@ def spawn(argv: list[str], env: dict[str, str], cwd: str | None = None) -> subpr
         if env.get("LANTERN_USAGE_LOCK_FD"):
             lease_fd = int(env["LANTERN_USAGE_LOCK_FD"])
             os.fstat(lease_fd)
+    else:
+        # A pinned Claude can be npm's claude.cmd, which runs through cmd.exe; a path such as C:\R&D needs cmd quoting.
+        argv = windows_command(argv, env.get("COMSPEC", "cmd.exe"))
     return spawn_owned(argv, env, lease_fd, cwd)
 
 
-def spawn_owned(argv: list[str], env: dict[str, str], lease_fd: int | None = None,
+def spawn_owned(argv: list[str] | str, env: dict[str, str], lease_fd: int | None = None,
                 cwd: str | None = None) -> subprocess.Popen:
     options = {"pass_fds": (lease_fd,)} if lease_fd is not None and os.name != "nt" else {}
     proc = subprocess.Popen(argv, env=env, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
