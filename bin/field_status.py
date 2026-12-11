@@ -620,7 +620,7 @@ def live_field(state_dir: Path, binary: str, timeout: float, now: datetime) -> F
            for row in previous.get("rows", [])):
         raise RuntimeError("Missing pane identity. Refresh again.")
     live = rows_for(tabs, agents, workspaces)
-    if any(row["has_agent"] and not row["pane_id"] and row["raw_status"] == "unknown" for row in live):
+    if any(row["has_agent"] and row["raw_status"] == "unknown" for row in live):
         raise RuntimeError("Missing agent status. Refresh again.")
     rows = reconcile(live, previous, now)
     apply_outcomes(rows, acceptance_state(state_dir))

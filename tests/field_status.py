@@ -244,6 +244,19 @@ class FieldStatusTests(unittest.TestCase):
                 status.refresh(state, "herdr", 1, NOW, False)
             self.assertEqual((state / "field-status-rows.json").read_bytes(), saved)
 
+    def test_identified_agent_without_status_keeps_pending_shared_tab(self):
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root)
+            tabs, agents, workspaces = field("done")
+            anonymous = {"tab_id": "review", "agent_status": "working"}
+            with patch.object(status, "snapshot", return_value=(tabs, [*agents, anonymous], workspaces)):
+                status.refresh(state, "herdr", 1, NOW, False)
+                saved = (state / "field-status-rows.json").read_bytes()
+                agents[-1].pop("agent_status")
+                with self.assertRaises(RuntimeError):
+                    status.refresh(state, "herdr", 1, NOW, False)
+                self.assertEqual((state / "field-status-rows.json").read_bytes(), saved)
+
     def test_shared_tab_status_cannot_replace_missing_agent_status(self):
         with tempfile.TemporaryDirectory() as root:
             state = Path(root)
