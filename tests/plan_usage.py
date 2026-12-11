@@ -349,6 +349,7 @@ for line in sys.stdin:
         self.world.terminals["lead1"]["created_ms"] += 1
         self.register()
         self.assertFalse(self.attempt()["resume"])
+        self.assertFalse(self.attempt()["resume"])
         self.assertEqual(len(self.calls()), 1)
 
     def test_pool_block_retains_pending_debit(self):

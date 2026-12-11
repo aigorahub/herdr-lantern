@@ -615,8 +615,13 @@ def consume(request, world: desktop.World, checked: dict, args, root: Path, run_
         reserved = reserved_slots(ledger, run_file.name)
         base = dict(summary(reading, limits), stage=args.stage, pool=pool_id, resume=False,
                     reserved=reserved, max_per_run=grant["cap"])
+
         def decision(outcome: str, allowed: bool) -> dict:
-            return checked_resume(dict(base, outcome=outcome, resume=allowed), args.stage, boundary, expected)
+            # A settled intent retains the same assignment checks as its first reply.
+            handoff = last["boundary"] if last else boundary
+            if last and last.get("assignment") != binding:
+                allowed = False
+            return checked_resume(dict(base, outcome=outcome, resume=allowed), args.stage, handoff, expected)
 
         if state != "eligible":
             return decision(state, state == "cleared" and resume)
