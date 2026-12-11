@@ -133,6 +133,8 @@ sys.exit(0 if fixture['available'] else 3)
         prompt = next(row for row in commands if row[:2] == ['agent', 'prompt'])
         self.assertEqual(prompt[2], "p2")
         self.assertIn("Load the herdr skill", prompt[3])
+        self.assertIn("herdr tab list --workspace", prompt[3])
+        self.assertIn("--source recent-unwrapped --lines 120", prompt[3])
         self.assertIn("new tab", prompt[3])
         self.assertEqual(len([r for r in commands if r[:2] == ["agent", "prompt"]]), 1)
         self.assertTrue(any(r[:3] == ["agent", "read", "p2"] for r in commands[:commands.index(prompt)]))
@@ -149,7 +151,9 @@ sys.exit(0 if fixture['available'] else 3)
         self.assertNotEqual(self.start(offer)[0], 0)
 
     def test_wrong_pane_or_login_requires_inspection_without_replay(self):
-        for pane, screen in (("other", "> "), ("p2", "Sign in to continue\n> ")):
+        screens = (("other", "> "), ("p2", "Sign in to continue\n> "),
+                   ("p2", "Authentication method:\n> ChatGPT"), ("p2", "Choose login method\n> Browser"))
+        for pane, screen in screens:
             with self.subTest(pane=pane):
                 self.change(pane=pane, screen=screen)
                 offer = self.configure_offer()
@@ -158,7 +162,11 @@ sys.exit(0 if fixture['available'] else 3)
                 self.assertEqual(result["replacement_pane"], "p2")
                 self.assertNotEqual(self.start(offer)[0], 0)
         self.assertFalse(any(r[:2] == ["agent", "prompt"] for r in self.commands()))
-        self.assertEqual(len([r for r in self.commands() if r[:2] == ["tab", "create"]]), 2)
+        self.assertEqual(len([r for r in self.commands() if r[:2] == ["tab", "create"]]), len(screens))
+
+    def test_login_directory_in_banner_is_not_a_picker(self):
+        self.change(screen="Working in /tmp/login-service\n> ")
+        self.assertEqual(self.start(self.configure_offer())[0], 0)
 
     def test_changed_work_location_invalidates_offer(self):
         offer = self.configure_offer()

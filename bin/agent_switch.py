@@ -97,9 +97,12 @@ def verify_destination(binary: str, pane: str, slug: str, kind: str) -> None:
 
     before = ready()
     screen = invoke(binary, ["agent", "read", pane, "--lines", "60", "--format", "text"])
-    if (not re.search(r"(?m)^[ \t]*[>❯›❱](?:[ \t]|$)", screen)
-            or re.search(r"(?i)\b(sign[ -]?in|log[ -]?in|select an account|choose an account|"
-                         r"trust (?:this|the)|approve|allow access|press enter|confirm|choose a theme)\b", screen)):
+    screen = re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]", "", screen)
+    dialog = re.search(
+        r"(?im)^[ \t│>❯›❱]*(?:please )?(?:sign[ -]?in|log[ -]?in|authentication method|"
+        r"(?:select|choose) (?:an? |your )?(?:account|login method|authentication method|theme)|"
+        r"(?:do you )?trust (?:this|the)|approve|allow access|press enter|confirm)(?=[\s:?.!]|$)", screen)
+    if dialog or not re.search(r"(?m)^[ \t│]*[>❯›❱](?:[ \t]|$)", screen):
         raise ValueError("No usable input prompt. Inspect the replacement pane.")
     after = ready()
     if any(before.get(key) != after.get(key) for key in ("terminal_id", "agent_session", "completion_seq")):
@@ -221,11 +224,17 @@ def main() -> int:
         # Keep task text in a private file and send only a safe path token.
         encoded_path = base64.b64encode(str(context_path).encode("utf-8")).decode("ascii")
         prompt = ("You are in a Herdr workspace. Load the herdr skill and use it for Herdr commands. "
-                  "Check HERDR_ENV is 1 before using Herdr. If absent, report it and stop. "
-                  "List peers with herdr agent list and the workspace tab list. Prompt only idle or done "
-                  "peers with --wait and read their reply. Leave working agents and permissions to their manager. "
-                  "Keep this tab as one pane. Use a new tab in the same workspace for extra work. "
-                  "This overrides the skill's split default. Continue the task. Read AGENTS.md first. "
+                  'Run test "${HERDR_ENV:-}" = 1 first. If it fails, report that you are outside Herdr '
+                  "and send no Herdr commands. The other agents in this workspace are your peers. "
+                  'List them with herdr agent list and herdr tab list --workspace "$HERDR_WORKSPACE_ID". '
+                  'Speak to one only when idle or done. Use herdr agent prompt NAME "MESSAGE" --wait. '
+                  "Then read the reply with herdr agent read NAME --source recent-unwrapped --lines 120. "
+                  "Leave a working agent alone. Only the manager of a seat handles its permission prompts "
+                  "under the shipped manager rules. Keep this tab as one pane. Do not run herdr pane split. "
+                  "Put another shell or agent in a new tab in this workspace. Use "
+                  'herdr tab create --workspace "$HERDR_WORKSPACE_ID" --cwd "$PWD" --label LABEL --no-focus, '
+                  "then use its root pane. This overrides the herdr skill default of a sibling pane. "
+                  "Continue the task. Read AGENTS.md first. "
                   "The prior agent remains available in pane " + args.pane + ". "
                   "Do not stop, close, or send messages to that agent. "
                   "Decode this base64 UTF-8 absolute path and read its JSON context field "
