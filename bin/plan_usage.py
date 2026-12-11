@@ -228,7 +228,7 @@ class Collector:
             # This branch must precede every process and dependency inspection.
             if provider not in sources.SUPPORTED:
                 state = "Account unknown" if provider == "agy" else "Limits unavailable"
-            elif os.name == "nt" and provider in ("claude", "grok"):
+            elif os.name == "nt" and provider == "grok":
                 state = sources.CODEXBAR_WINDOWS
             else:
                 checks.extend((provider, agent) for agent in rows)
@@ -351,7 +351,7 @@ class Collector:
             except sources.SourceError as exc:
                 notices.setdefault(("teamclaude", exc.state), set())
         for provider in sorted(pinned & {"claude", "grok", "agy"}):
-            if os.name == "nt" and provider in ("claude", "grok"):
+            if os.name == "nt" and provider == "grok":
                 notices.setdefault((provider, sources.CODEXBAR_WINDOWS), set())
                 continue
             try:

@@ -782,7 +782,8 @@ class UsageTests(unittest.TestCase):
                     collector.scan()
                 fugu.assert_not_called()
                 teamclaude.assert_not_called()
-                expected = {"agy-login"} if os.name == "nt" else {"grok-login", "claude-login", "agy-login"}
+                # Claude reads its own /usage, so only Grok waits on CodexBar, which has no Windows build.
+                expected = {"claude-login", "agy-login"} if os.name == "nt" else {"grok-login", "claude-login", "agy-login"}
                 self.assertEqual(set(collector.bindings), expected)
                 self.assertEqual(collector.configured_keys, expected)
                 for binding in collector.bindings.values():
@@ -798,8 +799,7 @@ class UsageTests(unittest.TestCase):
                 self.assertIn("09:00", output)
                 self.assertNotIn("Fugu", output)
                 if os.name == "nt":
-                    self.assertEqual(collector.notices, {
-                        (provider, sources.CODEXBAR_WINDOWS): set() for provider in ("claude", "grok")})
+                    self.assertEqual(collector.notices, {("grok", sources.CODEXBAR_WINDOWS): set()})
                 for invalid in ({"excluded_providers": None, "pinned_providers": [{}]},):
                     field.write_json(root / "shared/usage-preferences.json", invalid)
                     with patch.object(runtime, "server_identity", return_value=server), \
@@ -1184,7 +1184,8 @@ class UsageTests(unittest.TestCase):
                         patch.object(usage, "verified_scope", side_effect=sources.SourceError("Account unknown")):
                     collector.scan()
                 rows = {row["provider"]: row["state"] for row in collector.write()["rows"]}
-                self.assertEqual(rows, {"agy": "Account unknown", "claude": "CodexBar has no Windows build", "grok": "CodexBar has no Windows build"})
+                # Claude reads its own /usage, so on Windows only Grok stops at the missing CodexBar build.
+                self.assertEqual(rows, {"agy": "Account unknown", "claude": "Account unknown", "grok": "CodexBar has no Windows build"})
             finally:
                 collector.close()
 
@@ -1316,7 +1317,6 @@ class UsageTests(unittest.TestCase):
                 row["windows"].reverse()
                 self.assertEqual(usage.render({"rows": [row]}, now=now, width=61, zone=timezone.utc), output)
 
-    @unittest.skipIf(os.name == "nt", "Windows reads Claude through CodexBar, not claude /usage")
     def test_claude_absent_session_does_not_copy_weekly_limit(self):
         now = 1794869400
         auth = {"loggedIn": True, "email": "test@example.invalid", "orgId": "org", "subscriptionType": "max"}
@@ -2033,6 +2033,26 @@ for line in sys.stdin:
                     patch.object(runtime, "process_executable", return_value=str(exe)):
                 scope = usage.verified_scope("herdr", "claude", {"pane_id": "p"})
             self.assertEqual((scope["provider"], scope["executable"]), ("claude", str(exe)))
+
+    @unittest.skipUnless(os.name == "nt", "reads a Windows process's own environment block")
+    def test_windows_agent_environment_and_program_are_read(self):
+        # Without this read, every Codex and Claude tab on Windows showed Account unknown.
+        with tempfile.TemporaryDirectory() as temporary:
+            env = {key: value for key, value in os.environ.items() if key.upper() not in ("HOME", "USERPROFILE")}
+            env.update({"Lantern_Probe": "seen", "HOME": "C:\\elsewhere", "USERPROFILE": temporary})
+            child = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE, env=env)
+            try:
+                read = runtime.process_environment(child.pid)
+                self.assertEqual(read["LANTERN_PROBE"], "seen")
+                self.assertEqual(read["HOME"], temporary)
+                self.assertEqual(os.path.normcase(os.path.realpath(runtime.process_executable(child.pid))),
+                                 os.path.normcase(os.path.realpath(sys.executable)))
+            finally:
+                child.stdin.close()
+                child.wait()
+        # Another user's process (System, pid 4) is never read.
+        with self.assertRaisesRegex(RuntimeError, "Account unknown"):
+            runtime.process_environment(4)
 
     @unittest.skipIf(os.name == "nt" or not shutil.which("cc"), "needs a C compiler on macOS or Linux")
     def test_program_path_survives_its_file_being_deleted(self):
