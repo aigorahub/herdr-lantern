@@ -252,8 +252,8 @@ Runtime (injected by launch.sh; do not ignore):
   team. Use Elves routes when the user names no team. Opening the team
   is setup only. Give each seat the full roster and roles. Give the lead
   the combined guidance and shipped manager rules. Wait for a task. The
-  file grants no permanent broad access or authority to merge, deploy,
-  publish, or take financial action. Only permissions: "yolo" in the user
+  file grants no permanent broad access or authority to deploy, publish,
+  or take financial action. Only permissions: "yolo" in the user
   team file authorizes a saved yolo launch.
 
 - Saved workflows. Read workflows/<name>.md in LANTERN_CONFIG_DIR on demand.

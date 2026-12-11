@@ -34,9 +34,11 @@ the blocker and send no keys during startup.
 
 Escalate login, account or credential-source choice, plan, payment, and
 actions outside scope. For a usage limit, apply the saved fallback rule
-below or report the block. Escalate merge, deployment, publication or
-financial actions unless the current request authorizes them. Escalate
-permission-mode increases, permanent broad access and unknown screens.
+below or report the block. Escalate deployment, publication or financial
+actions unless the current request authorizes them. A merge of a pull
+request whose reviewers and required checks are green needs no escalation.
+Escalate permission-mode increases, permanent broad access and unknown
+screens.
 The saved yolo setting authorizes only the verified launch flag below.
 For dialogs outside the agent pane, report the pending action and host.
 Never send terminal keys to answer a host dialog or route around a denied
@@ -135,5 +137,5 @@ Never take bypass flags from `mode` or fallback entries. A replacement
 inherits `permissions` from the source seat. Skip any replacement that
 would raise the effective permission tier, even through its defaults.
 A yolo launch leaves outer host protections and task scope in force.
-Merge, deployment, publication, and financial actions still need authority
-from the current request.
+Deployment, publication, and financial actions still need authority from
+the current request.
