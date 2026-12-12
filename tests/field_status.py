@@ -318,8 +318,13 @@ class FieldStatusTests(unittest.TestCase):
             saved = path.read_bytes()
             with patch.object(sys, "argv", ["field", "--state-dir", root, "--herdr", sys.executable, "pending"]):
                 mismatch = dict(agents[-1], tab_id="review ")
+                malformed = []
+                for invalid in (["w3:p1"], {"pane": "w3:p1"}, True, False, []):
+                    moving = dict(agents[-1], agent_status="working")
+                    malformed.append((tabs, [dict(moving, pane_id=invalid)], spaces))
+                    malformed.append(([dict(tabs[-1], tab_id=invalid)], [dict(moving, tab_id=invalid)], spaces))
                 for reply in [(tabs, [{}], spaces), (tabs[:-1], agents, spaces),
-                              (tabs, [mismatch], spaces), KeyboardInterrupt()]:
+                              (tabs, [mismatch], spaces), *malformed, KeyboardInterrupt()]:
                     with self.subTest(reply=reply), patch.object(status, "snapshot", side_effect=[reply]), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
                         self.assertNotEqual(status.main(), 0)
                         self.assertEqual(path.read_bytes(), saved)

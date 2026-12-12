@@ -602,17 +602,26 @@ def live_field(state_dir: Path, binary: str, timeout: float, now: datetime) -> F
     # Separate list calls can straddle a tab move. Preserve the last complete work cycle.
     def identity(row: dict, key: str) -> str:
         value = row.get(key)
-        if not value or str(value) != clean(value):
+        if not isinstance(value, str) or not value or value != clean(value):
             raise RuntimeError(f"Invalid Field Status {key}. Refresh again.")
-        return str(value)
+        return value
 
     tab_ids = {identity(tab, "tab_id") for tab in tabs}
     # Legacy readers can report display-only agents. Do not let a partial
     # observation replace an identified turn with an anonymous one.
-    known = [identity(agent, "pane_id") for agent in agents if agent.get("pane_id")]
-    anonymous_tabs = {identity(agent, "tab_id") for agent in agents if not agent.get("pane_id")}
-    if (len(tab_ids) != len(tabs) or len(set(known)) != len(known)
-            or any(identity(agent, "tab_id") not in tab_ids for agent in agents)):
+    known, anonymous_tabs = set(), set()
+    for agent in agents:
+        tab_id = identity(agent, "tab_id")
+        if tab_id not in tab_ids:
+            raise RuntimeError("Incomplete Field Status inventory. Refresh again.")
+        if agent.get("pane_id") in (None, ""):
+            anonymous_tabs.add(tab_id)
+            continue
+        pane_id = identity(agent, "pane_id")
+        if pane_id in known:
+            raise RuntimeError("Duplicate Field Status pane. Refresh again.")
+        known.add(pane_id)
+    if len(tab_ids) != len(tabs):
         raise RuntimeError("Incomplete Field Status inventory. Refresh again.")
     path = state_dir / "field-status-rows.json"
     previous = read_json(path, {"rows": []})
