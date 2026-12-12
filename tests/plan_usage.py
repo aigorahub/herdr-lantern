@@ -915,7 +915,10 @@ class TeamClaudeTests(unittest.TestCase):
             config = root / "config.toml"
             config.write_text('[model_providers.custom]\nbase_url = "https://proxy.example.com/backend-api/codex"\n'
                               '[profiles.pool]\nmodel_provider = "custom"\n')
-            started_ns = max(path.stat().st_ctime_ns for path in (parent, root, config))
+            # Windows can report creation before the last write. Start the
+            # simulated process after setup and before unrelated changes.
+            started_ns = max(max(info.st_ctime_ns, info.st_mtime_ns)
+                             for info in (parent.stat(), root.stat(), config.stat()))
             process = {"argv": ["codex", "--profile=pool"], "executable": str(codex), "started_ns": started_ns}
             env = {"HOME": tmp, "CODEX_HOME": str(root)}
             pool = self.scope()
