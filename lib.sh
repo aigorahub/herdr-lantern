@@ -758,8 +758,8 @@ helper_relay_agent_prompt() {
     # went in. A pane that has not moved at all is the one answer that means
     # it did not.
     _helper_after=$("$_helper_real" agent read "$_helper_target" --lines 60 2>/dev/null) ||
-        _helper_after=
-    if [ "$_helper_after" = "$_helper_before" ]; then
+        return "$_helper_status"
+    if [ -z "$_helper_after" ] || [ "$_helper_after" = "$_helper_before" ]; then
         printf '%s\n' "lantern: Enter did not submit the message in $_helper_target" >&2
         return 1
     fi
@@ -954,31 +954,6 @@ helper_lantern_pane_workspace() {
     *) return 1 ;;
     esac
     printf '%s' "$_helper_pane_json" | helper_json_value workspace_id
-}
-
-helper_lantern_pane_in_workspace() {
-    # $1 real herdr, $2 workspace id, $3 pane title. Prints a live lantern
-    # chat already sitting in that workspace. Herdr does not deduplicate
-    # plugin panes, so this is what stops a second chat.
-    # `pane list` objects nest `scroll`, so the fragment that carries the
-    # title carries pane_id but not workspace_id. Each candidate is
-    # confirmed with `pane get`.
-    [ -n "${2:-}" ] || return 1
-    _helper_cands=$("$1" pane list 2>/dev/null |
-        tr '{' '\n' |
-        grep -F -e "\"label\":\"$3\"" |
-        sed -n 's/.*"pane_id":"\([^"]*\)".*/\1/p') || return 1
-    # Pane ids hold no spaces, so a plain word loop keeps this out of a
-    # subshell and lets the function fail when it finds nothing.
-    for _helper_cand in $_helper_cands; do
-        _helper_cand_ws=$(helper_lantern_pane_workspace "$1" "$_helper_cand" "$3") ||
-            continue
-        if [ "$_helper_cand_ws" = "$2" ]; then
-            printf '%s' "$_helper_cand"
-            return 0
-        fi
-    done
-    return 1
 }
 
 helper_resolve_real_herdr() {

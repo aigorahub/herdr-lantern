@@ -40,6 +40,7 @@ CODEXBAR_PLATFORM = "CodexBar has no build for this system"
 DEPENDENCY_STATES = (CODEXBAR_MISSING, CODEXBAR_SETTING, CODEXBAR_WINDOWS, CODEXBAR_PLATFORM)
 FUGU_KEY_MISSING = "Sakana API key missing"
 NEEDS_PYTHON = "Needs Python 3.11 or newer"
+NPM_CMD_PATH = "npm's claude.cmd can't run from a path with & ^ % or !; pin claude.exe or move npm"
 AUTO_INSTALL_LOCK = threading.Lock()
 AUTO_INSTALL_TRIED: set[str] = set()
 SUPPORTED = {"codex", "claude", "grok", "agy", "fugu", "teamclaude"}
@@ -64,10 +65,13 @@ class SourceError(RuntimeError):
         self.provider = provider
 
 
+def stat_stamp(info: os.stat_result) -> list:
+    return [info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+
+
 def stamp(path: Path) -> list:
     try:
-        stat = path.stat()
-        return [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns, stat.st_ctime_ns]
+        return stat_stamp(path.stat())
     except FileNotFoundError:
         return []
 
@@ -131,6 +135,19 @@ def agy_keychain_stamp(home: str) -> str:
         raise SourceError("Sign in required") from None
 
 
+def agent_home(provider: str, env: dict[str, str]) -> str:
+    """The home folder a Windows agent itself uses."""
+    # Codex's Rust lookup asks Windows for the profile folder and ignores USERPROFILE; Node and Go read it first.
+    if provider == "codex":
+        return runtime.windows_profile()
+    return env.get("USERPROFILE") or runtime.windows_profile()
+
+
+def agent_env(provider: str, env: dict[str, str]) -> dict[str, str]:
+    """A real environment as scope_for reads it: on Windows, HOME becomes the home the agent finds itself."""
+    return dict(env, HOME=agent_home(provider, env)) if os.name == "nt" else env
+
+
 def route_hint(provider: str, argv: object) -> str:
     if provider != "codex" or not isinstance(argv, list):
         return provider
@@ -145,10 +162,10 @@ def route_hint(provider: str, argv: object) -> str:
     return provider
 
 
-def scope_for(provider: str, process: dict, env: dict[str, str]) -> dict:
+def scope_for(provider: str, process: dict, env: dict[str, str], pool: dict | None = None) -> dict:
     hint = route_hint(provider, process.get("argv"))
     try:
-        return _scope_for(provider, process, env)
+        return _scope_for(provider, process, env, pool)
     except SourceError as exc:
         if hint == "fugu":
             exc.provider = "fugu"
@@ -157,10 +174,81 @@ def scope_for(provider: str, process: dict, env: dict[str, str]) -> dict:
         raise SourceError("Account unknown", provider=hint) from None
 
 
-def codex_settings(root: Path, profile: list[str], optional: bool = False) -> tuple | None:
+def codex_profile_path(root: Path, name: str) -> Path:
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", name):
+        raise SourceError("Account unknown")
+    return root / f"{name}.config.toml"
+
+
+def merge_toml_tables(base: dict, override: dict) -> dict:
+    merged = dict(base)
+    pending = [(merged, override)]
+    while pending:
+        table, layer = pending.pop()
+        for key, value in layer.items():
+            previous = table.get(key)
+            if isinstance(previous, dict) and isinstance(value, dict):
+                child = dict(previous)
+                table[key] = child
+                pending.append((child, value))
+            else:
+                table[key] = value
+    return merged
+
+
+def read_codex_toml(path: Path, loads) -> dict:
+    text = path.read_text(encoding="utf-8")
+    try:
+        return loads(text)
+    except RecursionError:
+        # Some Python releases limit dotted key depth even in a flat table
+        # header. Only fold bare provider paths, never values or string data.
+        if '"""' in text or "'" * 3 in text:
+            raise
+        lines = text.split("\n")
+        paths = []
+        for index, line in enumerate(lines):
+            match = re.fullmatch(
+                r"[ \t]*\[((?:profiles\.[\w-]+\.)?model_providers\.[\w-]+)\.([\w.-]+)\][ \t]*(?:#.*)?",
+                line, re.ASCII)
+            if not match:
+                continue
+            try:
+                loads(line)
+            except RecursionError:
+                parent, suffix = match.groups()
+                parts = suffix.split(".")
+                if not all(parts):
+                    raise ValueError("Invalid provider table") from None
+                paths.append((parent, suffix, parts))
+                lines[index] = f"[{parent}.'{suffix}']"
+        if not paths:
+            raise
+    data = loads("\n".join(lines))
+    for parent, suffix, parts in sorted(paths, key=lambda item: len(item[2])):
+        table = data
+        for key in parent.split("."):
+            if not isinstance(table, dict):
+                raise ValueError("Ambiguous provider table")
+            table = table[key]
+        if not isinstance(table, dict):
+            raise ValueError("Ambiguous provider table")
+        value = table.pop(suffix)
+        for part in parts[:-1]:
+            table = table.setdefault(part, {})
+            if not isinstance(table, dict):
+                raise ValueError("Conflicting provider setting")
+        if parts[-1] in table:
+            raise ValueError("Duplicate provider table")
+        table[parts[-1]] = value
+    return data
+
+
+def codex_settings(root: Path, profile: list[str], optional: bool = False, *, for_pool: bool = False) -> tuple | None:
     config = root / "config.toml"
+    modern = codex_profile_path(root, profile[0]) if profile else None
     files = [root / "auth.json", config]
-    if not config.exists() and not (profile and (root / f"{profile[0]}.config.toml").is_file()):
+    if not config.exists() and not (modern and modern.is_file()):
         if optional:
             return None
         if profile:
@@ -171,30 +259,28 @@ def codex_settings(root: Path, profile: list[str], optional: bool = False) -> tu
     except ImportError:
         # Codex settings are TOML, which Python reads from 3.11 on. Without
         # them a configured Fugu profile is only known from its own file.
-        if optional and not (profile and (root / f"{profile[0]}.config.toml").is_file()):
+        if optional and not (modern and modern.is_file()):
             return None
         raise SourceError(NEEDS_PYTHON) from None
     try:
-        data = tomllib.loads(config.read_text(encoding="utf-8")) if config.exists() else {}
-    except ValueError:
+        data = read_codex_toml(config, tomllib.loads) if config.exists() else {}
+    except (ValueError, RecursionError):
         if optional and not (root / "fugu.config.toml").exists():
             return None
         raise
     selected = data
     extra = {}
-    if profile:
-        if not re.fullmatch(r"[A-Za-z0-9_-]+", profile[0]):
-            raise SourceError("Account unknown")
+    if modern is not None:
         profiles = data.get("profiles") or {}
-        modern = root / f"{profile[0]}.config.toml"
         if optional and not modern.is_file() and (not isinstance(profiles, dict)
                                                   or not isinstance(profiles.get(profile[0]), dict)):
             return None
         if not isinstance(profiles, dict):
             raise SourceError("Account unknown")
+        # Creating an override also changes the account selected by a legacy profile.
+        files.append(modern)
         if modern.is_file():
-            profile_data = tomllib.loads(modern.read_text(encoding="utf-8"))
-            files.append(modern)
+            profile_data = read_codex_toml(modern, tomllib.loads)
         elif isinstance(profiles.get(profile[0]), dict):
             profile_data = profiles[profile[0]]
         elif optional:
@@ -208,7 +294,7 @@ def codex_settings(root: Path, profile: list[str], optional: bool = False) -> tu
     providers = data.get("model_providers") or {}
     if not isinstance(providers, dict):
         raise SourceError("Account unknown")
-    providers = dict(providers, **extra)
+    providers = merge_toml_tables(providers, extra) if for_pool else dict(providers, **extra)
     return data, selected, providers, files
 
 
@@ -272,8 +358,27 @@ def configured_fugu_scope(env: dict[str, str]) -> dict | None:
     except SourceError as exc:
         exc.provider = "fugu"
         raise
-    except (OSError, ValueError, TypeError, KeyError, AttributeError, ImportError):
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, AttributeError, ImportError):
         raise SourceError("Account unknown", provider="fugu") from None
+
+
+def teamclaude_origin(url: str, paths: tuple[str, ...]) -> str:
+    if "?" in url or "#" in url or any(not 33 <= ord(char) <= 126 for char in url):
+        raise ValueError("Invalid TeamClaude URL")
+    parsed = urllib.parse.urlsplit(url)
+    if (not re.fullmatch(r"(?:[A-Za-z0-9.-]+|\[[A-Fa-f0-9:.]+\])(?::[0-9]+)?", parsed.netloc)
+            or parsed.path not in paths
+            or parsed.scheme != "https" and not (
+                parsed.scheme == "http" and parsed.hostname in ("127.0.0.1", "::1", "localhost"))):
+        raise ValueError("Invalid TeamClaude URL")
+    # urllib decodes the request authority. Build it only from validated parts.
+    port = parsed.port
+    host = parsed.hostname
+    authority = f"[{host}]" if ":" in host else host
+    default_port = 443 if parsed.scheme == "https" else 80
+    if port is not None and port != default_port:
+        authority += f":{port}"
+    return f"{parsed.scheme}://{authority}"
 
 
 def configured_teamclaude_scope(env: dict[str, str]) -> dict | None:
@@ -282,47 +387,83 @@ def configured_teamclaude_scope(env: dict[str, str]) -> dict | None:
     if not url:
         return None
     try:
-        parsed = urllib.parse.urlsplit(url)
-        _ = parsed.port  # Validate an explicit port before accepting the origin.
+        origin = teamclaude_origin(url, ("", "/"))
     except ValueError:
         raise SourceError("Invalid TeamClaude URL") from None
-    if (not parsed.hostname or parsed.username is not None or parsed.password is not None
-            or "?" in url or "#" in url or parsed.path not in ("", "/")
-            or any(char.isspace() or ord(char) < 32 or ord(char) > 126 for char in url)
-            or parsed.scheme != "https" and not (
-                parsed.scheme == "http" and parsed.hostname in ("127.0.0.1", "::1", "localhost"))):
-        raise SourceError("Invalid TeamClaude URL")
     credential = env.get("LANTERN_TEAMCLAUDE_API_KEY")
     if not credential:
         raise SourceError("TeamClaude API key missing")
     if any(ord(char) < 32 or ord(char) > 126 for char in credential):
         raise SourceError("Invalid TeamClaude API key")
     scope = {"provider": "teamclaude", "env": {}, "files": [],
-             "url": url.rstrip("/") + "/teamclaude/quota", "api_key": credential}
+             "origin": origin, "url": origin + "/teamclaude/quota", "api_key": credential}
     scope["stamp"] = current_stamp(scope)
-    scope["key"] = runtime.digest(["teamclaude", scope["url"], credential])
+    scope["key"] = runtime.digest(["teamclaude-pool-v2", scope["url"], credential])
     return scope
 
 
-def parse_teamclaude(payload: object, scope: dict, observed: float) -> dict:
-    if not isinstance(payload, dict) or not isinstance(payload.get("aggregate"), dict):
-        raise SourceError("Limits unavailable")
+def configured_teamclaude_codex_scope(configured: dict) -> dict:
+    scope = dict(configured, kind="codex", row="teamclaude_codex", url=configured["url"].removesuffix("/quota") + "/status")
+    scope["key"] = runtime.digest(["teamclaude-codex-pool-v2", scope["url"], scope["api_key"]])
+    return scope
+
+
+def teamclaude_windows(contributions: dict) -> list:
     windows = []
-    for key, label, minutes in (("fiveHour", "Session", 300), ("weeklyShared", "Weekly", 10080)):
-        raw = payload["aggregate"].get(key)
-        if not isinstance(raw, dict):
+    for period, label, minutes in (("session", "Session", 300), ("week", "Weekly", 10080)):
+        values = contributions[period]
+        if not values:
             continue
-        used = number(raw.get("utilization"))
-        count = number(raw.get("knownAccounts"))
-        if used is None or not 0 <= used <= 1 or count is None or count < 1:
-            continue
-        # nextResetAt is only the first account to refill, not a fleet reset.
-        windows.append({"id": key, "label": label, "minutes": minutes,
-                        "remaining": round(100 * (1 - used), 6),
-                        "reset_at": None, "reset_text": ""})
-    if not windows:
+        resets = [epoch(number(reset) / 1000) for _, _, reset in values if number(reset) is not None]
+        resets = [reset for reset in resets if reset is not None]
+        # Normalize first so finite weights cannot overflow their total.
+        largest = max(weight for _, weight, _ in values)
+        weighted = [(used, weight / largest) for used, weight, _ in values]
+        total = math.fsum(weight for _, weight in weighted)
+        used = math.fsum(value * weight for value, weight in weighted) / total
+        windows.append({"id": period, "label": label, "minutes": minutes,
+                        "remaining": round(100 * (1 - used), 1),
+                        "reset_at": min(resets) if resets else None, "reset_text": ""})
+    return windows
+
+
+def parse_teamclaude_codex(payload: object, scope: dict, observed: float) -> dict:
+    if not isinstance(payload, dict) or not isinstance(payload.get("accounts"), list):
         raise SourceError("Limits unavailable")
-    return {"account": scope["key"], "provider": "teamclaude", "windows": windows,
+    contributions = {"session": [], "week": []}
+    for account in payload["accounts"]:
+        if not isinstance(account, dict) or account.get("type") != "oauth" or account.get("provider") != "codex" or account.get("disabled") is True:
+            continue
+        quota = account.get("quota") if isinstance(account.get("quota"), dict) else {}
+        for key, period in (("unified5h", "session"), ("unified7d", "week")):
+            raw = quota.get(key)
+            used = number(raw) if isinstance(raw, (int, float)) else None
+            if used is not None and used >= 0:
+                contributions[period].append((min(1, used), 1, quota.get(key + "Reset")))
+    return {"account": scope["key"], "provider": "teamclaude_codex", "windows": teamclaude_windows(contributions),
+            "credits": [], "observed_at": observed, "source": "TeamClaude /teamclaude/status"}
+
+
+def parse_teamclaude(payload: object, scope: dict, observed: float) -> dict:
+    if not isinstance(payload, dict) or not isinstance(payload.get("accounts"), list):
+        raise SourceError("Limits unavailable")
+    contributions = {"session": [], "week": []}
+    for account in payload["accounts"]:
+        if not isinstance(account, dict) or account.get("type") != "oauth" or account.get("disabled") is True:
+            continue
+        tier = account.get("tier") if isinstance(account.get("tier"), dict) else {}
+        weight = number(tier.get("weight"))
+        buckets = account.get("buckets") if isinstance(account.get("buckets"), dict) else {}
+        if weight is None or weight <= 0:
+            continue
+        for key, period in (("fiveHour", "session"), ("weeklyShared", "week")):
+            bucket = buckets.get(key)
+            if not isinstance(bucket, dict) or str(bucket.get("source", "")).startswith("backend"):
+                continue
+            used = number(bucket.get("utilization"))
+            if used is not None and used >= 0:
+                contributions[period].append((min(1, used), weight, bucket.get("resetAt")))
+    return {"account": scope["key"], "provider": "teamclaude", "windows": teamclaude_windows(contributions),
             "credits": [], "observed_at": observed, "source": "TeamClaude /teamclaude/quota"}
 
 
@@ -350,7 +491,89 @@ def current_native_claude(home: str, deleted: str) -> str:
     return str(current)
 
 
-def _scope_for(provider: str, process: dict, env: dict[str, str]) -> dict:
+def codex_options(argv: list, for_pool: bool = False) -> tuple[list[str], str | None]:
+    profile, effective_provider = [], None
+    for index, value in enumerate(argv):
+        if for_pool and value == "--":
+            break
+        if for_pool and isinstance(value, str):
+            if value == "--remote" or value.startswith("--remote="):
+                raise SourceError("Account unknown")
+            if value.startswith(("-c", "-p")) and value not in ("-c", "-p"):
+                raise SourceError("Account unknown")
+        if value in ("-p", "--profile"):
+            if index + 1 >= len(argv):
+                raise SourceError("Account unknown")
+            profile = [str(argv[index + 1])]
+        elif str(value).startswith("--profile="):
+            profile = [str(value).split("=", 1)[1]]
+        if value in ("-c", "--config"):
+            setting = str(argv[index + 1]) if index + 1 < len(argv) else ""
+        elif str(value).startswith("--config="):
+            if not for_pool:
+                raise SourceError("Account unknown")
+            setting = str(value).split("=", 1)[1]
+        else:
+            continue
+        match = re.fullmatch(r"""model_provider\s*=\s*(?:"([\w-]+)"|'([\w-]+)'|([\w-]+))\s*""", setting) if for_pool else None
+        if match:
+            effective_provider = next(group for group in match.groups() if group is not None)
+        elif not re.match(r'^(model|model_reasoning_effort|approval_policy|sandbox_mode|service_tier)\s*=', setting):
+            raise SourceError("Account unknown")
+    return profile, effective_provider
+
+
+def codex_config_stamps(path: Path, started_ns: int, links: int = 0) -> list:
+    for part in (*reversed(path.parents), path):
+        try:
+            info = part.lstat()
+        except FileNotFoundError:
+            return [[]]
+        is_link = stat.S_ISLNK(info.st_mode)
+        if not is_link and part != path:
+            continue
+        if max(info.st_mtime_ns, info.st_ctime_ns) > started_ns:
+            raise SourceError("Account unknown")
+        entry = stat_stamp(info)
+        if not is_link:
+            if not stat.S_ISREG(info.st_mode):
+                raise SourceError("Account unknown")
+            return [entry]
+        if links >= 40:
+            raise SourceError("Account unknown")
+        target = part.parent / os.readlink(part) / path.relative_to(part)
+        return [entry, *codex_config_stamps(target, started_ns, links + 1)]
+
+
+def codex_route_stamp(files: list[str], started_ns: int) -> str:
+    return runtime.digest([codex_config_stamps(Path(file), started_ns) for file in files])
+
+
+def codex_pool_scope(root: Path, argv: list, pool: dict, started_ns: int | None) -> dict | None:
+    if started_ns is None:
+        return None
+    try:
+        # A saved thread or app server can keep a provider chosen elsewhere.
+        if any(str(arg) in ("resume", "fork", "agents", "app-server", "exec-server", "remote-control",
+                            "--ignore-user-config")
+               for arg in argv[1:]):
+            return None
+        profile, effective_provider = codex_options(argv, for_pool=True)
+        files = [str(root / "config.toml")]
+        if profile:
+            files.append(str(codex_profile_path(root, profile[0])))
+        seat_route = {"files": files, "started_ns": started_ns, "stamp": codex_route_stamp(files, started_ns)}
+        _, selected, providers, _ = codex_settings(root, profile, for_pool=True)
+        provider = providers.get(effective_provider or selected.get("model_provider", "openai"))
+        base_url = provider.get("base_url") if isinstance(provider, dict) else None
+        if isinstance(base_url, str) and teamclaude_origin(base_url, ("/backend-api/codex", "/backend-api/codex/")) == pool["origin"]:
+            return dict(configured_teamclaude_codex_scope(pool), seat_route=seat_route)
+    except Exception:
+        return None
+    return None
+
+
+def _scope_for(provider: str, process: dict, env: dict[str, str], pool: dict | None = None) -> dict:
     home = env.get("HOME", "")
     argv = process.get("argv")
     if not home or not Path(home).is_absolute() or not isinstance(argv, list) or not argv:
@@ -369,12 +592,19 @@ def _scope_for(provider: str, process: dict, env: dict[str, str]) -> dict:
             or (provider != "grok" and not os.access(executable, os.X_OK))):
         raise SourceError("Account unknown")
     basename = Path(executable).name.lower()
-    expected = {"codex": r"codex(?:\.exe)?", "claude": r"claude(?:\.exe)?", "grok": r"grok(?:[-.].*)?",
+    # npm puts a claude.cmd launcher on a Windows PATH, where a Mac gets a claude link.
+    expected = {"codex": r"codex(?:\.exe)?", "claude": r"claude(?:\.exe|\.cmd)?" if os.name == "nt" else r"claude(?:\.exe)?",
+                "grok": r"grok(?:[-.].*)?",
                 "agy": r"agy(?:\.exe)?"}
     if not re.fullmatch(expected[provider], basename) and not (provider == "claude" and native_claude(executable)):
         raise SourceError("Account unknown")
+    # npm's claude.cmd stores its own folder with an unquoted SET dp0=%~dp0, so cmd cuts a path such as C:\R&D\npm
+    # short there and the shim can't find Claude. No quoting from outside reaches that line.
+    if basename == "claude.cmd" and any(ch in executable for ch in "&^|<>%!"):
+        raise SourceError(NPM_CMD_PATH)
     native = {"HOME": home, "PATH": path}
-    for key in ("USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "TMP", "TEMP", "SystemRoot", "COMSPEC", "USERPROFILE", "APPDATA", "LOCALAPPDATA"):
+    for key in ("USER", "LOGNAME", "LANG", "LC_ALL", "TMPDIR", "TMP", "TEMP", "SYSTEMROOT", "WINDIR", "PATHEXT", "PROGRAMDATA",
+                "CLAUDE_CODE_GIT_BASH_PATH", "COMSPEC", "USERPROFILE", "APPDATA", "LOCALAPPDATA"):
         if env.get(key):
             native[key] = env[key]
     for key in SELECTORS[provider]:
@@ -386,22 +616,14 @@ def _scope_for(provider: str, process: dict, env: dict[str, str]) -> dict:
     profile = []
     if provider == "codex":
         root = Path(native.get("CODEX_HOME", str(root / ".codex")))
-        for index, value in enumerate(argv):
-            if value in ("-p", "--profile"):
-                if index + 1 >= len(argv):
-                    raise SourceError("Account unknown")
-                profile = [str(argv[index + 1])]
-            elif str(value).startswith("--profile="):
-                profile = [str(value).split("=", 1)[1]]
-            if value in ("-c", "--config"):
-                setting = str(argv[index + 1]) if index + 1 < len(argv) else ""
-                if not re.match(r'^(model|model_reasoning_effort|approval_policy|sandbox_mode|service_tier)\s*=', setting):
-                    raise SourceError("Account unknown")
-            elif str(value).startswith("--config="):
-                raise SourceError("Account unknown")
+        if pool:
+            pooled = codex_pool_scope(root, argv, pool, process.get("started_ns"))
+            if pooled:
+                return pooled
+        profile, _ = codex_options(argv)
         try:
             data, selected, providers, files = codex_settings(root, profile)
-        except (ImportError, ValueError):
+        except (ImportError, ValueError, RecursionError):
             raise SourceError("Account unknown") from None
         provider_config = providers.get(selected.get("model_provider", "openai")) or {}
         if not isinstance(provider_config, dict):
@@ -786,7 +1008,7 @@ def fugu_read(scope: dict, deadline: float, cancel: threading.Event) -> dict:
 
 def teamclaude_read(scope: dict, deadline: float, cancel: threading.Event) -> dict:
     payload = quota_read(scope["url"], {"x-api-key": scope["api_key"]}, deadline, cancel)
-    return parse_teamclaude(payload, scope, time.time())
+    return (parse_teamclaude_codex if scope.get("kind") == "codex" else parse_teamclaude)(payload, scope, time.time())
 
 
 def quota_read(url: str, headers: dict, deadline: float, cancel: threading.Event) -> object:
@@ -862,7 +1084,7 @@ def number(value: object) -> float | None:
     try:
         result = float(value)
         return result if math.isfinite(result) else None
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
 
 

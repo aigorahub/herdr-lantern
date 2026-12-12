@@ -28,7 +28,7 @@ launcher. Windows also needs Git for Windows. See [Windows](#windows).
 | Herdr 0.7.5+ | everything | The install stops. |
 | Python 3.9+ (3.11+ for two usage rows) | everything | Lantern's tools say Python 3 was not found. Below 3.11, the OpenAI and Fugu usage rows say they need Python 3.11, which reads Codex's settings files. |
 | The CLI you chat with | the chat tab | Lantern says the agent program is not on `PATH`. |
-| CodexBar CLI 0.74.0 | Claude and Grok usage rows | Plan Usage installs it once by itself. If that fails, the row says to ask Lantern to install it. |
+| CodexBar CLI 0.74.0 | Grok usage on macOS and Linux | Plan Usage installs it once by itself. If that fails, the row says to ask Lantern to install it. |
 | The Fugu profile's API key | the Fugu usage row | The row says the Sakana API key is missing. |
 
 ## Community explainer
@@ -134,6 +134,10 @@ For an optional same-chat recurring monitor, set `HELPER_KATA_PROJECT` in
 `persistent_agent`. The setting takes effect the next time the desktop chat starts,
 and the helper must report its status to herdr-core.
 Lantern uses one Kata job for its packs and removes it when monitoring stops.
+Kata owns the schedule. The herdr-kata worker delivers the wake. The job
+forbids overlap and selects only the latest missed run. A run record alone
+does not confirm delivery. Field Status observes work and never starts a
+scheduled run.
 If the chat dies without stopping, the job stays in Kata and its runs end not delivered
 (nothing is typed anywhere) until the chat is reopened and adopts it, or the user
 deletes or pauses it with `kata cron job delete` or Kata’s own tools.
@@ -213,20 +217,22 @@ $EDITOR "$(herdr plugin config-dir aigora.lantern)/helper.conf"
 ```
 
 ```sh
-HELPER_AGENT="agent"         # agent, devin, claude, codex, grok, pi; empty = first on PATH
-HELPER_MODEL="grok-4.7-high-fast"  # optional --model; leave empty for Devin
-HELPER_PROVIDER=""           # pi only: --provider; unused by other helpers
-HELPER_EFFORT=""             # unused for Devin and Cursor agent; pi -> --thinking <value>
-HELPER_CWD="~"               # search root mentioned to the helper
-HELPER_SPAWN_KIND="claude"   # default --kind when you just name a repo
-HELPER_SPAWN_MODEL=""        # spoken phrase or id; empty = that kind's live default
-HELPER_SPAWN_EFFORT=""       # optional extra effort when the model id lacks one
-HELPER_PERMISSION="smart"    # devin / agent: auto | accept-edits | smart | dangerous; pi: accepted and ignored — no flags
-HELPER_EXTRA_ARGS=""         # extra unquoted CLI tokens
-HELPER_KATA_PROJECT=""       # optional Kata project for desktop monitoring
+HELPER_AGENT="agent"
+HELPER_MODEL="grok-4.7-high-fast"
+HELPER_PROVIDER=""
+HELPER_EFFORT=""
+HELPER_CWD="~"
+HELPER_SPAWN_KIND="claude"
+HELPER_SPAWN_MODEL=""
+HELPER_SPAWN_EFFORT=""
+HELPER_PERMISSION="smart"
+HELPER_EXTRA_ARGS=""
+HELPER_KATA_PROJECT=""
 ```
 
-`launch.sh` parses `KEY=value` only; it does not source the file as shell.
+`launch.sh` reads one `KEY=value` per line. Start a comment with `#` in the
+first column on its own line. See [helper.conf.example](helper.conf.example)
+for the options. Lantern never runs the file as shell code.
 
 The helper prompt is copied once to `prompt.md` in the same config directory
 and is never overwritten. After upgrading the plugin, copy the new
@@ -305,13 +311,16 @@ Local `usage-preferences.json` in the server's shared usage directory can hide s
 with `excluded_providers` and keep Claude, Google, and Grok visible without an
 agent with `pinned_providers`. For example, use
 `{"excluded_providers":["fugu"],"pinned_providers":["claude","agy","grok"]}`.
-Excluded services are not probed. Pinned rows use the local saved logins and
+Lantern checks the local profile before it applies exclusions. A Codex
+process can use Fugu. Lantern sends no usage request to an excluded service. Pinned rows use the local saved logins and
 the same quota readers as open agents. They do not start agents.
-The table shows one row per service: Claude, OpenAI, Grok, Google, Fugu,
-and other open services. Its columns are Service, Session left, Week left,
-and Week resets. Allowances use percentages. Weekly resets use local time,
+The table shows one row per service, including Claude, OpenAI, Grok, Google,
+Fugu, and other open services. A configured TeamClaude proxy adds two pool
+rows. See [TeamClaude proxy quota](#teamclaude-proxy-quota).
+Its columns are Service, Session left, Week left, and Week resets.
+Allowances use percentages. Weekly resets use local time,
 such as Sun 05:00 EDT, for the limit that sets the displayed weekly percentage.
-Claude shows its all-models limits in the table and lists separate
+The native Claude row shows all-models limits in the table and lists separate
 model-specific weekly quotas below. Other tied limits with different reset times show Varies. Missing or expired reset
 times show --. Panes under 39 columns retain the percentages and ask for more
 width to show resets. It omits IDs, model names, plan codes, credit balances,
@@ -324,7 +333,8 @@ Codex doesn't list every reset, a date can't be read or has passed, or another
 login of that service hasn't reported resets, even one still being read, so
 the oldest is never guessed, and No expiry when they don't expire. Panes under
 69 columns keep the table as it is and add one line, such as "OpenAI: 2
-resets. The oldest expires Oct 22." Lantern never spends a reset.
+resets. The oldest expires Oct 22." Plan Usage only reads the balance.
+Only a registered team lead can spend a saved reset under the team policy.
 Each period shows its lowest remaining percentage across that service's
 limits and login profiles. It never adds percentages. This is a conservative
 service summary. Percentage columns align to the right. Low allowances use
@@ -372,39 +382,75 @@ upstream Anthropic token.
 Keep it out of command arguments and tracked configuration. Restart an existing
 watcher after changing its environment.
 
-The separate **TC pool** row reads `GET /teamclaude/quota` every 60 seconds, even
-without an open agent tab. It shows TeamClaude's tier-weighted Claude subscription
-aggregate for the shared session and weekly windows, **known accounts only**.
-It is not a Codex allowance, an individual login's usage, a token/cost history,
-or a guarantee that every account is available. Unknown-tier accounts and
-third-party backends do not join TeamClaude's aggregate. Session quota covers
-only accounts with a reported session window; plans without that limit are
-omitted from the session aggregate. A missing window stays
-unknown, not 100% free. The earliest account reset is not a full pool reset, so
-this row deliberately leaves the weekly reset blank. This does not replace or
-attribute the native Claude row: a proxied agent may still show Account unknown.
+Plan Usage adds **TC pool** and **TC Codex** alongside the native rows.
+Native Claude still uses the usual reader when open or pinned. Native OpenAI
+still shows saved reset credits from supported Codex logins.
+Lantern reads both pool endpoints every 60 seconds after a successful read,
+even when no agent tabs are open.
 
-The URL must be an HTTPS origin (ASCII/punycode hostname), with no path, query,
-user info or fragment;
-plain HTTP is accepted only on loopback for local proxies. Reads verify TLS,
-ignore inherited forward-proxy settings, refuse redirects, limit response size,
-and stop after ten seconds. No upstream probe or model request is triggered.
-Only normalized quota and a hashed binding enter the private snapshot, never
-keys, URLs, account names or the raw response. A changed URL/key drops the old
-binding; failed reads retain the previous value marked stale, as for other plans.
-The freshness marker measures when Lantern read the server, not when TeamClaude
-last observed each upstream account. See TeamClaude's
-[quota contract](https://github.com/KarpelesLab/teamclaude/blob/master/docs/quota.md).
+- **TC pool** reads `GET /teamclaude/quota` and weights enabled Claude
+  subscription accounts by tier when they have a known tier and a reading for
+  that window.
+- **TC Codex** reads `GET /teamclaude/status` and averages enabled Codex
+  subscription accounts equally among those with a reading for that window.
 
-Native Codex, Antigravity, and open Fugu tabs require a readable process
-environment. Those tab readings remain unmeasured on Windows. The configured
-Fugu profile read does not require a process environment and works on Windows.
-Claude and Grok on Windows say that CodexBar has no Windows build.
+Disabled accounts, API keys, and third-party backends are excluded. The pool
+rows show session and weekly percentages. A window with no reading and the
+weekly reset column both show `--`. Exclude `teamclaude` to hide both pool
+rows. Excluding `claude` hides native Claude and `TC pool`. Excluding
+`codex` hides OpenAI and `TC Codex`.
+
+A Codex seat counts toward `TC Codex` when its effective model provider's
+`base_url` uses the pool's scheme, host, and port with the path
+`/backend-api/codex`, optionally followed by a slash. Lantern checks
+`config.toml`, the selected profile, and overrides such as
+`-c model_provider=<name>`, `--config model_provider=<name>`, or
+`--config=model_provider=<name>`. Overrides outside the supported settings
+prevent binding. Lantern checks config file and symlink timestamps against
+the Codex process start. A config change after launch or an unknown start time
+leaves the seat unbound. Restart Codex after editing its route.
+Binding requires Python 3.11 or later and checks local settings only. Codex managed
+requirements can override the local route. Unbound seats keep their usual
+OpenAI readings or notices. The row reports total pool quota regardless of
+which account serves a bound seat. Claude seats, Codex commands that reopen
+or fork saved threads, Codex seats using a remote app server, and seats
+connected only through `HTTPS_PROXY` have no pool binding.
+
+Set the URL to an HTTPS origin using an ASCII hostname, including punycode,
+or a bracketed IPv6 literal. Use plain HTTP for loopback proxies only. Reads
+verify TLS, ignore inherited forward-proxy settings, refuse redirects, limit
+response size, and stop after ten seconds. Pool reads require no upstream
+probe or model request.
+Reads trust Python's default CA bundle. For a private CA, such as a
+self-signed Umbrel certificate, set `SSL_CERT_FILE` (a bundle) or
+`SSL_CERT_DIR` in the watcher's environment. Each replaces its default
+location, so include public roots too.
+The private snapshot stores normalized quota and a hashed binding. A change
+to the origin or API key drops the old binding. The pool footer names the
+source and shows configuration and read errors. HTTP 401 and 403 clear the
+affected row's cached reading and report denial. Other read failures keep
+the previous value, mark it stale, and report the failed refresh alongside
+`* stale` in the footer.
+
+An asterisk marks a reading when two minutes have passed since Lantern read
+TeamClaude, a refresh or Herdr scan fails, or the earliest known reset among
+accounts included in that window is due. See
+[TeamClaude's quota contract](https://github.com/KarpelesLab/teamclaude/blob/master/docs/quota.md).
+
+Native Codex, Claude, Antigravity, and open Fugu tabs require a readable
+process environment. On Windows, Lantern reads it only from 64-bit agents that
+run as the same user. It finds each agent's home the way the agent does: Codex
+from the Windows profile folder, Claude from `USERPROFILE`. Claude's reset
+time there needs Python's `tzdata` package; without it the reset shows `--`. The configured
+Fugu profile read does not require a process environment.
+A pinned npm `claude.cmd` in a folder whose path has `&`, `^`, `%`, or `!` is
+refused with a message: npm's own launcher can't run there.
+Grok on Windows says that CodexBar has no Windows build.
 Unsupported agent kinds show Limits unavailable. API credentials and custom
 provider settings can prevent Codex or Claude subscription readings.
 
-Codex uses its native app server. Claude and Grok require CodexBar CLI
-0.74.0. The first time a Claude or Grok row needs it, Plan Usage installs
+Codex uses its native app server and Claude its own `/usage`. Grok requires
+CodexBar CLI 0.74.0. The first time a Grok row needs it, Plan Usage installs
 the pinned CLI into private Lantern state, once per run, the same way
 `sh bin/plan-usage install` does. The installer checks the release digest.
 It uses the system's CA certificates when Python ships without any.
@@ -541,6 +587,13 @@ edit. Use `update` only for an explicitly authorized bounded edit. Every
 instruction needs a unique job slug and starts a fresh `codex exec
 --ephemeral` run; there is no session to resume and no normal Codex
 desktop/web history entry.
+
+A running job reserves its name. If the launcher stops, inspect the
+`headless/.<job>.running` record in private state. Check that the original
+writer has exited. Preserve any output at the recorded path and check the
+worktree for completed edits. Clear only that job's running record after
+these checks. Use a new name for new work. A publication failure reports
+the retained output path. Final and partial files are never replaced.
 
 Ask `clean completed sessions in <repo or workspace>` to clean a named scope.
 Lantern closes only settled tabs whose edit results are committed with a clean
@@ -766,6 +819,10 @@ boundary and a reason for the next packet. One slot is reserved for each
 attempt that might have spent a credit, including `nothingToReset`.
 Set the cap to 2 or more to leave room for a later spent stage.
 The helper verifies active native Codex sessions on macOS and Linux.
+An improved balance alone does not authorize a restart. Wait for `resume`
+for the same idle assignment, session and turn. A blocked model pool still
+blocks the seat. For `pending`, recheck the saved attempt. For `unresolved`,
+stop spending and retain the ledger for comparison with the provider record.
 Its private audit ledger is in the Lantern `resets` directory under
 `XDG_STATE_HOME` (default `~/.local/state`).
 
@@ -1131,11 +1188,19 @@ sh "$HERDR_PLUGIN_ROOT/bin/agent-switch" start --pane <pane-id> --token <offer-t
 ```
 
 The command checks the route again before it creates a tab. It refuses a
-working source agent, a changed source session, a changed configured route,
+working source agent, a changed source session or directory, a changed configured route,
 a used offer, or an unavailable route. The command keeps an exact private copy of the task context and sends a
 single-line file reference to the new agent. This preserves multiline text
 across Windows command wrappers. The original transcript stays in its original tab. The command does
 not send that full transcript to another provider.
+
+A switch requires a session ID or a terminal ID with a turn sequence.
+Legacy lists without these fields support inspection only. Lantern reserves
+the offer before tab creation. It checks the exact replacement and its
+visible input prompt before sending one workspace brief and task reference.
+A failed read after the send leaves delivery unconfirmed. The offer stays
+used. Inspect the returned tab label or pane ID and
+the saved offer before continuing. Never repeat an uncertain prompt.
 
 State uses `LANTERN_HERD_STATE_DIR`. Outside Lantern, pass `--state-dir <path>`
 before the command. Use `--herdr <path>` to select the Herdr wrapper.

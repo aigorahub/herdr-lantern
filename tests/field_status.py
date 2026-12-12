@@ -230,6 +230,124 @@ class FieldStatusTests(unittest.TestCase):
         self.assertLessEqual(len(local), 38)
         self.assertIn("ET", local)
 
+    def test_legacy_display_without_pane_id_cannot_erase_an_identified_pane(self):
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root)
+            tabs, agents, workspaces = field("done")
+            legacy = (tabs, [dict(a, pane_id=None) for a in agents], workspaces)
+            with patch.object(status, "snapshot", return_value=legacy):
+                self.assertIn("Plugin Update", status.refresh(state, "herdr", 1, NOW, False))
+            with patch.object(status, "snapshot", return_value=field("done")):
+                status.refresh(state, "herdr", 1, NOW, False)
+            saved = (state / "field-status-rows.json").read_bytes()
+            with patch.object(status, "snapshot", return_value=legacy), self.assertRaises(RuntimeError):
+                status.refresh(state, "herdr", 1, NOW, False)
+            self.assertEqual((state / "field-status-rows.json").read_bytes(), saved)
+
+    def test_identified_agent_without_status_keeps_pending_shared_tab(self):
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root)
+            tabs, agents, workspaces = field("done")
+            anonymous = {"tab_id": "review", "agent_status": "working"}
+            with patch.object(status, "snapshot", return_value=(tabs, [*agents, anonymous], workspaces)):
+                status.refresh(state, "herdr", 1, NOW, False)
+                saved = (state / "field-status-rows.json").read_bytes()
+                agents[-1].pop("agent_status")
+                with self.assertRaises(RuntimeError):
+                    status.refresh(state, "herdr", 1, NOW, False)
+                self.assertEqual((state / "field-status-rows.json").read_bytes(), saved)
+
+    def test_shared_tab_status_cannot_replace_missing_agent_status(self):
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root)
+            tabs, agents, workspaces = field("working")
+            anonymous = {"tab_id": "review", "agent_status": "done"}
+            with patch.object(status, "snapshot", return_value=(tabs, [*agents, anonymous], workspaces)):
+                status.refresh(state, "herdr", 1, NOW, False)
+                saved = (state / "field-status-rows.json").read_bytes()
+                anonymous.pop("agent_status")
+                with self.assertRaises(RuntimeError):
+                    status.refresh(state, "herdr", 1, NOW, False)
+                self.assertEqual((state / "field-status-rows.json").read_bytes(), saved)
+
+    def test_legacy_partial_status_preserves_mixed_tab_on_repeat(self):
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root)
+            tabs, agents, workspaces = field("done")
+            tabs[-1].pop("agent_status")
+            anonymous = {"tab_id": "review", "agent_status": "done"}
+            live = tabs, [*agents, anonymous], workspaces
+            with patch.object(status, "snapshot", return_value=live):
+                for _ in range(2):
+                    status.refresh(state, "herdr", 1, NOW, False)
+                saved = (state / "field-status-rows.json").read_bytes()
+                anonymous.pop("agent_status")
+                with self.assertRaises(RuntimeError):
+                    status.refresh(state, "herdr", 1, NOW, False)
+                self.assertEqual((state / "field-status-rows.json").read_bytes(), saved)
+
+    def test_invalid_agent_list_keeps_pending_review(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "field-status-rows.json"
+            with patch.object(status, "snapshot", return_value=field("done")):
+                status.refresh(Path(root), "herdr", 1, NOW, False)
+            saved = path.read_bytes()
+            tabs, agents, spaces = field("done")
+            data = {"tabs": tabs, "agents": [*agents[:-1], None], "workspaces": spaces}
+            reply = subprocess.CompletedProcess([], 0, json.dumps({"result": data}))
+            with patch("subprocess.run", return_value=reply), self.assertRaises(RuntimeError):
+                status.refresh(Path(root), "herdr", 1, NOW, False)
+            self.assertEqual(path.read_bytes(), saved)
+
+    def test_home_identity_takes_priority_over_names(self):
+        rows = status.rows_for(*field("done"))
+        rows[0].update(workspace="Renamed", raw_status="done")
+        rows[1]["raw_status"] = "working"
+        rows[-1].update(workspace="Lantern", tab="Home review")
+        status.apply_outcomes(rows, {"tasks": {}, "outcomes": {}})
+        self.assertEqual([r["pane_id"] for r in status.pending_rows(rows, "w1:p1")], ["w3:p1"])
+
+        self.assertIn("w3:p1", [r["pane_id"] for r in status.pending_rows(rows)])
+
+    def test_failed_join_or_interrupted_pending_keeps_prior_work(self):
+        tabs, agents, spaces = field("done")
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "field-status-rows.json"
+            with patch.object(status, "snapshot", return_value=(tabs, agents, spaces)):
+                status.refresh(Path(root), "herdr", 1, NOW, False)
+            saved = path.read_bytes()
+            with patch.object(sys, "argv", ["field", "--state-dir", root, "--herdr", sys.executable, "pending"]):
+                mismatch = dict(agents[-1], tab_id="review ")
+                malformed = []
+                for invalid in (["w3:p1"], {"pane": "w3:p1"}, True, False, []):
+                    moving = dict(agents[-1], agent_status="working")
+                    malformed.append((tabs, [dict(moving, pane_id=invalid)], spaces))
+                    malformed.append(([dict(tabs[-1], tab_id=invalid)], [dict(moving, tab_id=invalid)], spaces))
+                for reply in [(tabs, [{}], spaces), (tabs[:-1], agents, spaces),
+                              (tabs, [mismatch], spaces), *malformed, KeyboardInterrupt()]:
+                    with self.subTest(reply=reply), patch.object(status, "snapshot", side_effect=[reply]), redirect_stdout(io.StringIO()), redirect_stderr(io.StringIO()):
+                        self.assertNotEqual(status.main(), 0)
+                        self.assertEqual(path.read_bytes(), saved)
+                with patch.object(status, "snapshot", return_value=([], [], [])), redirect_stdout(io.StringIO()):
+                    self.assertEqual(status.main(), 0)
+
+    def test_monitor_note_waits_for_keep_update(self):
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root)
+            with status.state_lock(state):
+                data = status.notes(state)
+                proc = subprocess.Popen([sys.executable, str(BIN / "field_status.py"), "--state-dir",
+                                         root, "note", "important", "set", "gate", "Check"])
+                try:
+                    proc.wait(timeout=0.5)
+                except subprocess.TimeoutExpired:
+                    pass
+                data["keep"]["w3:p1"] = "Retain this helper"
+                status.write_json(state / "field-status-notes.json", data)
+            self.assertEqual(proc.wait(timeout=10), 0)
+            self.assertEqual(status.notes(state)["important"], {"gate": "Check"})
+            self.assertIn("w3:p1", status.notes(state)["keep"])
+
     def test_unavailable_snapshot_does_not_erase_prior_rows(self):
         with tempfile.TemporaryDirectory() as root:
             state_dir = Path(root)

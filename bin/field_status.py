@@ -142,9 +142,9 @@ def herdr_list(binary: str, item: str, timeout: float) -> list[dict]:
         result = json.loads(proc.stdout)["result"][item + "s"]
     except (ValueError, KeyError, TypeError) as exc:
         raise RuntimeError(f"Herdr {item} list returned invalid JSON") from exc
-    if not isinstance(result, list):
+    if not isinstance(result, list) or any(not isinstance(row, dict) for row in result):
         raise RuntimeError(f"Herdr {item} list returned invalid rows")
-    return [row for row in result if isinstance(row, dict)]
+    return result
 
 
 def snapshot(binary: str, timeout: float) -> tuple[list[dict], list[dict], list[dict]]:
@@ -271,7 +271,9 @@ def rows_for(tabs: list[dict], agents: list[dict], workspaces: list[dict]) -> li
         workspace = by_workspace.get(str(tab.get("workspace_id")), {})
         occupants = by_tab.get(tab_id) or [{}]
         for occupant_index, agent in enumerate(occupants):
-            raw_status = clean(agent.get("agent_status") or tab.get("agent_status") or "unknown").lower()
+            # A shared tab can report a different occupant's status.
+            tab_status = tab.get("agent_status") if len(occupants) == 1 else None
+            raw_status = clean(agent.get("agent_status") or tab_status or "unknown").lower()
             if raw_status not in ORDER:
                 raw_status = "unknown"
             if not agent:
@@ -479,10 +481,10 @@ def row_identity(row: dict) -> dict:
 
 
 def is_lantern_home(row: dict, home_pane_id: str) -> bool:
-    if display_name(row) != "Lantern":
+    if home_pane_id:
+        return row.get("pane_id") == home_pane_id
+    if not row.get("pane_id") or row.get("raw_status") != "working" or display_name(row) != "Lantern":
         return False
-    if home_pane_id and row.get("pane_id") == home_pane_id:
-        return True
     tab = str(row.get("tab", "")).casefold()
     return tab.startswith("home") or "lantern home" in tab
 
@@ -490,8 +492,6 @@ def is_lantern_home(row: dict, home_pane_id: str) -> bool:
 def section_for(row: dict, note_data: dict, home_pane_id: str) -> str | None:
     if is_lantern_home(row, home_pane_id):
         return "KEEP"
-    if display_name(row) == "Lantern":
-        return None
     if row.get("raw_status") == "working":
         return "IN MOTION"
     if row.get("has_agent") and row.get("raw_status") in STOPPED:
@@ -599,9 +599,39 @@ def live_field(state_dir: Path, binary: str, timeout: float, now: datetime) -> F
         home_terminal = desktop.read_state(state_dir / "home.json").get("terminal")
         if not isinstance(home_terminal, str):
             home_terminal = ""
+    # Separate list calls can straddle a tab move. Preserve the last complete work cycle.
+    def identity(row: dict, key: str) -> str:
+        value = row.get(key)
+        if not isinstance(value, str) or not value or value != clean(value):
+            raise RuntimeError(f"Invalid Field Status {key}. Refresh again.")
+        return value
+
+    tab_ids = {identity(tab, "tab_id") for tab in tabs}
+    # Legacy readers can report display-only agents. Do not let a partial
+    # observation replace an identified turn with an anonymous one.
+    known, anonymous_tabs = set(), set()
+    for agent in agents:
+        tab_id = identity(agent, "tab_id")
+        if tab_id not in tab_ids:
+            raise RuntimeError("Incomplete Field Status inventory. Refresh again.")
+        if agent.get("pane_id") in (None, ""):
+            anonymous_tabs.add(tab_id)
+            continue
+        pane_id = identity(agent, "pane_id")
+        if pane_id in known:
+            raise RuntimeError("Duplicate Field Status pane. Refresh again.")
+        known.add(pane_id)
+    if len(tab_ids) != len(tabs):
+        raise RuntimeError("Incomplete Field Status inventory. Refresh again.")
     path = state_dir / "field-status-rows.json"
     previous = read_json(path, {"rows": []})
-    rows = reconcile(rows_for(tabs, agents, workspaces), previous, now)
+    if any(row.get("pane_id") and row["pane_id"] not in known and row.get("tab_id") in anonymous_tabs
+           for row in previous.get("rows", [])):
+        raise RuntimeError("Missing pane identity. Refresh again.")
+    live = rows_for(tabs, agents, workspaces)
+    if any(row["has_agent"] and row["raw_status"] == "unknown" for row in live):
+        raise RuntimeError("Missing agent status. Refresh again.")
+    rows = reconcile(live, previous, now)
     apply_outcomes(rows, acceptance_state(state_dir))
     home_pane_id = clean(read_json(state_dir / "views.json", {}).get("home_pane_id"))
     if previous.get("rows") != rows:
@@ -836,28 +866,29 @@ def main() -> int:
                 raise ValueError("note done cannot accept a task; use task, pending, and outcome with evidence")
             if args.operation == "set" and not clean(args.text):
                 parser.error("note set requires text")
-            data = notes(state_dir)
-            group = "needs_you" if args.kind == "needs-you" else (
-                args.kind if args.kind in ("keep", "done") else "important")
-            key = clean(args.id)
-            if args.operation == "set":
-                if group in ("keep", "done"):
-                    rows = read_json(state_dir / "field-status-rows.json", {"rows": []}).get("rows", [])
-                    matches = [row for row in rows if isinstance(row, dict) and
-                               (row.get("pane_id") == key or (group == "keep" and row.get("tab_id") == key))]
-                    if len(matches) != 1:
-                        raise ValueError(f"field status row {key!r} unavailable; refresh first")
-                    if group == "done":
-                        if matches[0].get("raw_status") != "done":
-                            raise ValueError("done summary requires a completed agent")
-                        data[group][key] = {"identity": row_identity(matches[0]), "summary": clean(args.text, 180)}
+            with state_lock(state_dir):
+                data = notes(state_dir)
+                group = "needs_you" if args.kind == "needs-you" else (
+                    args.kind if args.kind in ("keep", "done") else "important")
+                key = clean(args.id)
+                if args.operation == "set":
+                    if group in ("keep", "done"):
+                        rows = read_json(state_dir / "field-status-rows.json", {"rows": []}).get("rows", [])
+                        matches = [row for row in rows if isinstance(row, dict) and
+                                   (row.get("pane_id") == key or (group == "keep" and row.get("tab_id") == key))]
+                        if len(matches) != 1:
+                            raise ValueError(f"field status row {key!r} unavailable; refresh first")
+                        if group == "done":
+                            if matches[0].get("raw_status") != "done":
+                                raise ValueError("done summary requires a completed agent")
+                            data[group][key] = {"identity": row_identity(matches[0]), "summary": clean(args.text, 180)}
+                        else:
+                            data[group][key] = clean(args.text, 180)
                     else:
                         data[group][key] = clean(args.text, 180)
                 else:
-                    data[group][key] = clean(args.text, 180)
-            else:
-                data[group].pop(key, None)
-            write_json(state_dir / "field-status-notes.json", data)
+                    data[group].pop(key, None)
+                write_json(state_dir / "field-status-notes.json", data)
             return 0
         if args.command == "pane":
             wrapper = Path(__file__).resolve().with_name("herdr")
@@ -917,7 +948,7 @@ def main() -> int:
                 return 3
         return 0
     except KeyboardInterrupt:
-        return 0
+        return 0 if args.command == "watch" else 130
     except (RuntimeError, ValueError, OSError, json.JSONDecodeError) as exc:
         print(f"field-status: {exc}", file=sys.stderr)
         return 1

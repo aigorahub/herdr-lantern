@@ -675,7 +675,8 @@ if [ -z "$real_herdr" ] || [ ! -x "$real_herdr" ]; then
     real_herdr=$(helper_resolve_real_herdr "$plugin_root/bin") || real_herdr=
 fi
 if [ -n "$real_herdr" ]; then
-    "$real_herdr" agent list >"$workdir/floor.txt" 2>/dev/null || true
+    "$real_herdr" agent list >"$workdir/floor.txt" 2>/dev/null ||
+        snapshot_unavailable "$workdir/floor.txt" "Herdr agent list failed"
 else
     snapshot_unavailable "$workdir/floor.txt" \
         "the real herdr binary was not found from this pane"
@@ -688,7 +689,8 @@ if [ -n "$helper_python" ]; then
     if [ -n "$real_herdr" ]; then
         # shellcheck disable=SC2086
         $helper_python "$plugin_root/bin/goals-floor" --herdr "$real_herdr" \
-            >"$workdir/goals-floor.txt" 2>/dev/null || true
+            >"$workdir/goals-floor.txt" 2>/dev/null ||
+            snapshot_unavailable "$workdir/goals-floor.txt" "cannot verify the Herdr agent list"
     else
         snapshot_unavailable "$workdir/goals-floor.txt" \
             "the real herdr binary was not found from this pane"

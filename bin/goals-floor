@@ -51,22 +51,17 @@ def run_herdr(herdr: str, args: list[str], timeout: float) -> str:
         )
     except (OSError, subprocess.TimeoutExpired):
         return ""
-    return proc.stdout or ""
+    return proc.stdout if proc.returncode == 0 else ""
 
 
-def parse_list(raw: str) -> list[dict]:
-    raw = raw.strip()
-    if not raw or not raw.startswith("{"):
-        return []
+def parse_list(raw: str) -> list[dict] | None:
     try:
-        data = json.loads(raw)
-    except json.JSONDecodeError:
-        return []
-    if isinstance(data, dict) and isinstance(data.get("result"), dict):
-        agents = data["result"].get("agents")
-        if isinstance(agents, list):
-            return [a for a in agents if isinstance(a, dict)]
-    return []
+        agents = json.loads(raw)["result"]["agents"]
+    except (json.JSONDecodeError, KeyError, TypeError):
+        return None
+    if not isinstance(agents, list) or any(not isinstance(a, dict) for a in agents):
+        return None
+    return agents
 
 
 def unwrap_read(raw: str) -> str:
@@ -208,11 +203,13 @@ def main() -> int:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     herdr = resolve_herdr(args.herdr)
     if not herdr:
-        print("herd_detected 0")
-        print("No herdr binary. Lantern cannot light the field until Herdr is on PATH.")
-        return 0
+        print("snapshot unavailable: Herdr is not on PATH.")
+        return 1
 
     agents = parse_list(run_herdr(herdr, ["agent", "list"], args.timeout))
+    if agents is None:
+        print("snapshot unavailable: cannot verify the Herdr agent list.")
+        return 1
     if not agents:
         print("herd_detected 0")
         print("No agent panes in this Herdr session.")

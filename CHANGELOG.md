@@ -4,6 +4,25 @@ All notable changes to Lantern, by Elves are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- Plan Usage measures Codex and Claude tabs on Windows. Lantern reads a
+  64-bit agent's program path and environment when it runs as the same
+  user, and finds its home the way the agent does: Codex from the Windows
+  profile folder, Claude from `USERPROFILE`. A pinned Claude row also accepts
+  npm's `claude.cmd`, except from a folder whose path has `&`, `^`, `%`, or
+  `!`, where npm's own launcher can't run. Before, every such tab showed
+  "Account unknown". Claude reads its own `/usage`, so it no longer waits on
+  CodexBar there; Grok still does. Claude's reset time on Windows needs
+  Python's `tzdata` package; without it the reset stays unknown.
+- Configuring TeamClaude adds `TC Codex` beside the existing `TC pool` and
+  native rows in Plan Usage. The Codex pool averages enabled Codex subscription
+  accounts with a reading for that window.
+- Codex seats whose effective provider points to the configured TeamClaude
+  Codex route count toward `TC Codex` when their config predates the running
+  process. Both `-c` and inline or separate `--config` overrides are supported.
+  Seats that reopen saved threads keep their usual OpenAI readings or notices.
+
 ### Changed
 
 - Team leads merge a pull request once its reviewers and required checks are
@@ -11,9 +30,20 @@ All notable changes to Lantern, by Elves are documented here.
   no longer list merge with the actions that need authority from the current
   request. Deployment, publication and financial actions still do. Elves runs
   keep the Elves merge rule, and the Lantern helper still never merges.
+- The existing Claude `TC pool` row weights enabled subscription accounts
+  with a known tier and a reading for that window, using TeamClaude's tier weights.
 
 ### Fixed
 
+- Field Status preserves pins and pending work across incomplete scans.
+  A single row pane shows data when there is no room for a footer.
+- Reopening and cleanup check the original home and server. Headless jobs
+  reserve their result names. Mailbox retries preserve completed deliveries.
+- Reset recovery checks the current assignment and model pool. Provider
+  switches keep a record of uncertain delivery. Model checks now reject
+  unavailable routes before launch.
+- Plan Usage checks the current login before it reuses cached readings.
+  A failed login remains visible when another login sets the lowest limit.
 - `bin/model-preflight claude` accepts the `Estimated cost:` first line that
   Claude Code 2.1.339 and later print for `/usage`. Before, every Claude model
   failed with "unrecognized usage text". The older `Total cost:` form still
@@ -23,6 +53,10 @@ All notable changes to Lantern, by Elves are documented here.
   added `· day 1 of 7` stopped the line from matching, so every Claude read
   came back with no limits. That note is now allowed right after the
   percentage; every other form reads as before.
+- TeamClaude quota requests use a validated host and port. The pool footer
+  reports configuration errors, failed refreshes, and access denial. Pool readings remain valid
+  as tabs join or leave, and mark a window stale when its earliest known
+  included reset is due.
 
 ## [0.20.0] - 2026-11-28
 

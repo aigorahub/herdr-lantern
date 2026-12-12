@@ -136,6 +136,35 @@ claude-opus-5-5-high-fast - Claude Opus 5.5 1M High Fast
             with self.assertRaises(route.RouteError):
                 route.cursor_route("cursor grok 4.7 high fast")
 
+    def test_fast_ids_and_cursor_metadata(self):
+        with patch.object(route, "run_catalog", return_value="gpt-5.6-sol-high-fast - Sol High Fast"):
+            resolved = route.cursor_route("5.6 sol")
+            self.assertEqual((resolved["effort"], resolved["fast"]), ("high", True))
+        with patch.object(route, "run_catalog", return_value="  - grok-4.7\n  - grok-4.7-fast"):
+            self.assertEqual(route.grok_route("grok-4.7-fast")["model"], "grok-4.7-fast")
+
+        with patch.object(route, "run_catalog", return_value="  - grok-4.7-fast\n  - grok-4.7-high-fast"):
+            self.assertEqual(route.grok_route("use grok-4.7-high-fast")["model"], "grok-4.7-high-fast")
+
+    def test_fugu_missing_regular_tier_and_empty_efforts(self):
+        with tempfile.TemporaryDirectory() as home, patch.dict(os.environ, {"CODEX_HOME": home}):
+            path = Path(home) / "fugu.json"
+            models = [{"slug": name, "visibility": "list", "supported_reasoning_levels": [{"effort": "xhigh"}]}
+                      for name in ("fugu-max", "fugu-ultra-v2.0", "fugu-ultra-v1.0")]
+            path.write_text(json.dumps({"models": models}))
+            with self.assertRaises(route.RouteError):
+                route.fugu_route("fugu deep")
+            self.assertNotIn("fugu-ultra-v1.0", preflight.fugu_models())
+            path.write_text(json.dumps({"models": [{"slug": "fugu", "visibility": "list"}]}))
+            with redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(preflight.check("fugu", "missing", "high"), 3)
+            self.assertFalse(json.loads(output.getvalue()).get("substitute"))
+
+            path.write_text(json.dumps({"models": [{"slug": "fugu", "visibility": "list",
+                                                   "supported_reasoning_levels": [{"effort": ""}]}]}))
+            with self.assertRaises(route.RouteError):
+                route.fugu_route("default")
+
     def test_grok_default_prefers_47_over_build_fast(self):
         catalog = """Available models:
   - grok-4.7

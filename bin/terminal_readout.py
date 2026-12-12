@@ -51,7 +51,7 @@ def page(output: str, offset: int, width: int, height: int, *, column: int = 0,
     lines = [fit(line, width, column) for line in output.rstrip("\n").splitlines()]
     if len(lines) <= height and not sideways:
         return "\n".join(lines), 0
-    has_footer = height > 1 or not sideways
+    has_footer = height > 1
     body_height = height - 1 if has_footer else height
     offset = min(max(0, offset), max(0, len(lines) - body_height))
     body = lines[offset:offset + body_height]
