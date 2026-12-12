@@ -4,6 +4,8 @@ All notable changes to Lantern, by Elves are documented here.
 
 ## [Unreleased]
 
+## [0.21.0] - 2026-12-12
+
 ### Added
 
 - Plan Usage measures Codex and Claude tabs on Windows. Lantern reads a
