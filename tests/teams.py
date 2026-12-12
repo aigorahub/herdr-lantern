@@ -311,6 +311,28 @@ box.register(team_mailbox.read_json(sys.argv[3]), sys.argv[4])
         identity["session_id"] = "replaced-session"
         self.invoke("receive", "--actor", self.fixture(original), ok=False)
 
+    def test_retry_after_consumption_and_retirement_returns_recorded_outcome(self):
+        driver, helper = self.pair()
+        self.post(driver)
+        receipt = self.receive(helper)["messages"][0]["receipt"]
+        self.invoke("ack", "--actor", helper, "--message-id", "message-a", "--receipt", receipt)
+        self.invoke("retire", "--actor", helper)
+        retry = self.post(driver)
+        self.assertTrue(retry["duplicate"])
+        self.assertEqual(retry["status"], "consumed")
+        self.post(driver, self.message(kind="blocked"), ok=False)
+        self.post(driver, self.message(message_id="new"), ok=False)
+
+    def test_retiring_sender_does_not_revive_expired_mail(self):
+        driver, helper = self.pair()
+        self.post(driver)
+        with closing(sqlite3.connect(self.state / "mailbox.sqlite3")) as db, db:
+            db.execute("UPDATE messages SET expires_at=0")
+        self.invoke("retire", "--actor", driver)
+        self.assertEqual(self.receive(helper)["unresolved"], [])
+        view = self.invoke("inspect", "--actor", helper, "--message-id", "message-a")
+        self.assertEqual(view["status"], "expired")
+
     def test_retirement_prevents_new_delivery_and_reuse(self):
         driver, helper = self.pair()
         self.post(driver)

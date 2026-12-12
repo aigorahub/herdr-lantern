@@ -171,6 +171,41 @@ def process_state(pid: int) -> str:
     return "alive"
 
 
+def server_from_json(args: argparse.Namespace) -> None:
+    from usage_runtime import digest, status_identity
+    try:
+        status = json.load(sys.stdin)
+        if status.get("server", {}).get("running") is not True:
+            fail("Herdr server unavailable")
+        identity = status_identity(status)
+    except (ValueError, OSError, RuntimeError, AttributeError, TypeError):
+        fail("Herdr server identity unavailable")
+    if not identity["lifetime"]:
+        fail("Herdr server lifetime unknown")
+    print(digest(identity))
+
+
+def pane_inventory(args: argparse.Namespace) -> None:
+    try:
+        panes = json.load(sys.stdin)["result"]["panes"]
+    except (ValueError, KeyError, TypeError):
+        fail("Herdr pane inventory unavailable")
+    if not isinstance(panes, list):
+        fail("invalid Herdr pane inventory")
+    matches = []
+    for row in panes:
+        pane = row.get("pane_id") if isinstance(row, dict) else None
+        if not isinstance(pane, str) or not pane or any(c.isspace() for c in pane):
+            fail("invalid pane identity")
+        if args.command == "pane-absent":
+            if pane == args.pane:
+                fail("cannot confirm pane exit")
+        elif row.get("label") == args.title:
+            matches.append(pane)
+    for pane in sorted(matches, key=lambda value: value != args.pane):
+        print(pane)
+
+
 def delete(args: argparse.Namespace) -> None:
     record = load_record(Path(args.path), args.pane, args.workspace)
     session_id = record["codex_session_id"]
@@ -184,6 +219,9 @@ def delete(args: argparse.Namespace) -> None:
         if time.monotonic() >= deadline:
             fail("Lantern Codex process is still running; session retained")
         time.sleep(0.25)
+    current = load_record(Path(args.path), args.pane, args.workspace)
+    if session_id != args.expected_session or current != record:
+        fail("the original Lantern session does not match the receipt")
     executable = shutil.which(args.codex) or args.codex
     command = [executable, "delete", session_id, "--force"]
     if os.name == "nt" and Path(executable).suffix.lower() in {".cmd", ".bat"}:
@@ -217,7 +255,16 @@ def parser() -> argparse.ArgumentParser:
     kind_parser = commands.add_parser("kind-from-json")
     kind_parser.add_argument("--pane", required=True)
     kind_parser.set_defaults(func=kind_from_json)
+    commands.add_parser("server-from-json").set_defaults(func=server_from_json)
+    absent_parser = commands.add_parser("pane-absent")
+    absent_parser.add_argument("--pane", required=True)
+    absent_parser.set_defaults(func=pane_inventory)
+    candidates = commands.add_parser("home-candidates")
+    candidates.add_argument("--pane", required=True)
+    candidates.add_argument("--title", required=True)
+    candidates.set_defaults(func=pane_inventory)
     delete_parser = commands.add_parser("delete", parents=[common])
+    delete_parser.add_argument("--expected-session")
     delete_parser.add_argument("--pid", required=True, type=int)
     delete_parser.add_argument("--codex", default="codex")
     delete_parser.add_argument("--timeout", type=float, default=30.0)

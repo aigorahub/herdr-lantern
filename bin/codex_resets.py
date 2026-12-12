@@ -280,7 +280,8 @@ def pushed_head(worktree: Path) -> str:
 
 
 def evidence(checked: dict, term: dict, stage: str, boundary: dict) -> dict:
-    if term.get("status", {}).get("state") not in IDLE:
+    status = term.get("status")
+    if not isinstance(status, dict) or status.get("state") not in IDLE:
         raise Refusal("The Codex seat is working or its state is unknown")
     pid = checked["process"]["pid"]
     root = Path(checked["scope"]["env"]["CODEX_HOME"])
@@ -335,7 +336,9 @@ def trigger(limits: dict, pool: dict, stage: str) -> str:
     if pool.get("spendControlReached") or (reached is not None and reached != "rate_limit_reached"):
         return "non_resettable"
     if stage == "low":
-        if ordinary is True and reached is None:
+        if reached is not None:
+            return "blocked"
+        if ordinary is True:
             return "eligible"
     elif ordinary is False or reached == "rate_limit_reached":
         return "eligible"
@@ -358,10 +361,10 @@ def summary(reading: dict, limits: dict) -> dict:
 
 
 def recovered(intent: dict, limits: dict, pool: dict) -> bool:
-    if limits.get("ordinaryUsageAllowed") is not True:
+    if trigger(limits, pool, "spent") != "cleared":
         return False
     if intent["stage"] == "spent":
-        return trigger(limits, pool, "spent") == "cleared"
+        return True
     if intent["status"] == "nothingToReset":
         return True
     window = saved_window(intent, pool)
@@ -381,10 +384,17 @@ def response(intent: dict, reading: dict, limits: dict, pool: dict) -> dict:
                 resume=recovered(intent, limits, pool))
 
 
+def assignment_id(run: dict, seat: str) -> str:
+    lead = run["lead"]
+    return runtime.digest([run["team"], lead, run["seats"][lead], seat, run["seats"][seat]])
+
+
 def preflight(seat: str, stage: str, boundary: dict, world: desktop.World, checked: dict,
-              path: Path, account: str, expected: dict, *, retry: bool = False) -> tuple[desktop.World, dict]:
+              path: Path, account: str, expected: dict, binding: str, *, retry: bool = False) -> tuple[desktop.World, dict]:
     latest = scope_current(world, seat, checked)
     run, grant, lead = assignment(latest, path, seat)
+    if assignment_id(run, seat) != binding:
+        raise Refusal("The registered lead or seat changed")
     if run["account"] != account or (not retry and not owns(lead)):
         raise Refusal("The registered lead or Codex account changed")
     if evidence(checked, latest.terminals[seat], stage, boundary) != expected:
@@ -499,10 +509,12 @@ def settle_pending(world: desktop.World, original: Path, path: Path, ledger: dic
             if item["reset_at"] != intent["resets_at"] or time.time() >= intent["resets_at"]:
                 return close("expired", pool)
             state = trigger(limits, pool, stage)
-            if state != "eligible":
-                return close("unresolved" if state == "unknown" else "void", pool)
+            if state == "blocked":
+                return dict(summary(reading, limits), outcome="pending", resume=False)
+            if state != "eligible" or intent.get("assignment") != assignment_id(original_run, seat):
+                return close("unresolved", pool)
             latest, grant = preflight(seat, stage, boundary, latest, checked, original, account,
-                                      expected, retry=True)
+                                      expected, intent["assignment"], retry=True)
             now = time.time()
             if now >= intent["resets_at"]:
                 return close("expired", pool)
@@ -529,10 +541,7 @@ def settle_pending(world: desktop.World, original: Path, path: Path, ledger: dic
 
 
 def reconcile(world: desktop.World, root: Path, run_file: Path, target: str, cap: int,
-              reading: dict, limits: dict, path: Path, ledger: dict) -> dict | None:
-    intent = next((entry for entry in ledger["intents"] if entry["status"] in WAITING), None)
-    if intent is None:
-        return None
+              reading: dict, limits: dict, path: Path, ledger: dict, intent: dict) -> dict:
     if intent["status"] == "unresolved":
         return dict(summary(reading, limits), outcome="unresolved", resume=False)
     original = root / "runs" / intent["run"]
@@ -566,9 +575,29 @@ def consume(request, world: desktop.World, checked: dict, args, root: Path, run_
                 run["account"] = account
                 save_record(run_file, run)
         ledger = read_record(path, {"intents": []})
-        result = reconcile(world, root, run_file, args.seat, grant["cap"], reading, limits, path, ledger)
-        if result is not None:
+
+        binding = assignment_id(run, args.seat)
+
+        def checked_resume(result: dict, stage: str, handoff: dict, turn: dict) -> dict:
+            # A provider result belongs to the account. It cannot authorize a different turn.
+            if result.get("resume"):
+                try:
+                    if stage != args.stage or handoff.get("worktree") != boundary.get("worktree"):
+                        raise Refusal("The reset handoff changed")
+                    _, current = preflight(args.seat, stage, handoff, world, checked, run_file, account,
+                                           turn, binding)
+                    if not current["cap"] or reserved_slots(ledger, run_file.name) > current["cap"]:
+                        result["resume"] = False
+                except (OSError, RuntimeError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+                    result["resume"] = False
             return result
+
+        pending = next((entry for entry in ledger["intents"] if entry["status"] in WAITING), None)
+        if pending is not None:
+            result = reconcile(world, root, run_file, args.seat, grant["cap"], reading, limits, path, ledger, pending)
+            if pending.get("assignment") != binding:
+                result["resume"] = False
+            return checked_resume(result, pending["stage"], pending["boundary"], pending["evidence"])
         if not grant["cap"]:
             return dict(summary(reading, limits), outcome="disabled", resume=False)
         expected = evidence(checked, world.terminals[args.seat], args.stage, boundary)
@@ -586,36 +615,44 @@ def consume(request, world: desktop.World, checked: dict, args, root: Path, run_
         reserved = reserved_slots(ledger, run_file.name)
         base = dict(summary(reading, limits), stage=args.stage, pool=pool_id, resume=False,
                     reserved=reserved, max_per_run=grant["cap"])
+
+        def decision(outcome: str, allowed: bool) -> dict:
+            # A settled intent retains the same assignment checks as its first reply.
+            handoff = last["boundary"] if last else boundary
+            if last and last.get("assignment") != binding:
+                allowed = False
+            return checked_resume(dict(base, outcome=outcome, resume=allowed), args.stage, handoff, expected)
+
         if state != "eligible":
-            return dict(base, outcome=state, resume=state == "cleared" and resume)
+            return decision(state, state == "cleared" and resume)
         now = time.time()
         item = limiting_window(pool, args.stage, grant["threshold"], now)
         if item is None:
-            return dict(base, outcome="window_not_limiting",
-                        resume=resume and args.stage == "low" and limits.get("ordinaryUsageAllowed") is True)
+            return decision("window_not_limiting", resume and args.stage == "low")
         base.update(window=item["id"], refill_at=item["reset_at"], remaining=item["remaining"])
         if item["reset_at"] - now <= grant["horizon"]:
             return dict(base, outcome="wait")
         if item["minutes"] == 300 and not boundary.get("no_fallback"):
             return dict(base, outcome="fallback_first")
         if attempted_this_episode(ledger, pool_id, item, args.stage, expected, grant["threshold"]):
-            return dict(base, outcome="already_attempted", resume=last is not None and resume)
+            return decision("already_attempted", last is not None and resume)
         if reserved >= grant["cap"]:
             return dict(base, outcome="cap_reached")
         resets = reading.get("resets")
         if not resets or not resets["count"]:
             return dict(base, outcome="balance_unknown" if not resets else "no_credit")
-        latest, live_grant = preflight(args.seat, args.stage, boundary, world, checked, run_file, account, expected)
+        latest, live_grant = preflight(args.seat, args.stage, boundary, world, checked, run_file, account, expected, binding)
         if live_grant != grant or item["reset_at"] - time.time() <= live_grant["horizon"]:
             return dict(base, outcome="check_again")
         intent = {"key": str(uuid.uuid4()), "account": account, "pool": pool_id, "window": item["id"],
                   "resets_at": item["reset_at"], "remaining": item["remaining"], "stage": args.stage,
-                  "run": run_file.name, "seat": args.seat, "evidence": expected,
+                  "run": run_file.name, "seat": args.seat, "evidence": expected, "assignment": binding,
                   "boundary": boundary, "status": "pending", "retries": 0, "created_at": time.time()}
         ledger["intents"].append(intent)
         save_record(path, ledger)
-        return send_reset(request, path, ledger, intent, reading, limits, pool, checked["scope"],
-                          lambda: scope_current(latest, args.seat, checked))
+        result = send_reset(request, path, ledger, intent, reading, limits, pool, checked["scope"],
+                            lambda: scope_current(latest, args.seat, checked))
+        return checked_resume(result, args.stage, boundary, expected)
 
 
 def main(argv=None) -> int:

@@ -8,6 +8,7 @@ batch shim runs.
 from __future__ import annotations
 
 import subprocess
+from pathlib import Path
 
 
 def quote_for_cmd(arg: str) -> str:
@@ -27,3 +28,17 @@ def cmd_command_line(argv: list[str]) -> str:
 
 def cmd_argv(argv: list[str], comspec: str) -> list[str]:
     return [comspec, "/d", "/s", "/c", cmd_command_line(argv)]
+
+
+def batch_file(path: str) -> bool:
+    return Path(path).suffix.lower() in {".cmd", ".bat"}
+
+
+def windows_command(argv: list[str], comspec: str) -> list[str] | str:
+    """Popen's argument on Windows: a batch file runs through cmd.exe with its arguments quoted for cmd."""
+    if not batch_file(argv[0]):
+        return argv
+    *prefix, command = cmd_argv(argv, comspec)
+    # cmd parses the text after /c itself. CRT argument escaping would
+    # turn the command's quotes into literal backslashes.
+    return subprocess.list2cmdline(prefix) + ' "' + command + '"'

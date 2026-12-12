@@ -200,6 +200,16 @@ HELPER_EXTRA_ARGS=""
 helper_parse_conf "$root/helper.conf.example" ||
     fail "helper.conf.example should parse"
 
+for guide in README.md howto.html docs/index.html; do
+    sed -n '/^\([[:space:]]*<pre>\)\{0,1\}HELPER_AGENT="agent"/,/^HELPER_KATA_PROJECT=/ {
+        s/^.*<pre>//
+        s|</pre>.*$||
+        p
+    }' "$root/$guide" >"$tmp"
+    [ -s "$tmp" ] || fail "missing helper.conf example in $guide"
+    (helper_parse_conf "$tmp") || fail "helper.conf example in $guide should parse"
+done
+
 [ "$(helper_expand_tilde '~')" = "$HOME" ] || fail "expand ~"
 [ "$(helper_normalize_root '~/')" = "$HOME" ] || fail "normalize ~/"
 [ "$(helper_normalize_root "$HOME/")" = "$HOME" ] || fail "normalize HOME/"
@@ -1013,11 +1023,13 @@ case "$1 $2" in
         "$STUB_WS_LABEL" "$3"
     ;;
 "pane get")
+    if [ -f "$STUB_LOG.miss" ]; then rm "$STUB_LOG.miss"; exit 1; fi
     [ "$3" = "$STUB_PANE" ] || exit 1
     printf '{"result":{"pane":{"label":"%s","pane_id":"%s","scroll":{"viewport_rows":32},"tab_id":"%s:t2","workspace_id":"%s"}}}\n' \
         "$STUB_PANE_LABEL" "$3" "${3%%:*}" "${3%%:*}"
     ;;
 "pane list")
+    [ ! -f "$STUB_LOG.offline" ] || exit 1
     printf '{"result":{"panes":[{"agent_status":"idle","cwd":"/repo","pane_id":"w1:p1","scroll":{"viewport_rows":32},"tab_id":"w1:t1","workspace_id":"w1"}%s]}}\n' \
         "$STUB_PANE_EXTRA"
     ;;
@@ -1168,9 +1180,31 @@ run_open || fail "duplicate guard"
 logged 'plugin pane focus w7:p2' || fail "an existing chat should be focused"
 if logged 'plugin pane open'; then fail "must not seat a second chat in w7"; fi
 [ "$(cat "$open_state/pane.id")" = w7:p2 ] || fail "duplicate guard pane state"
+reset_open
+printf 'w7:p2\n' >"$open_state/pane.id"
+: >"$STUB_LOG.miss"
+run_open || fail "rediscover the saved pane"
+logged 'plugin pane focus w7:p2' || fail "recovered home was skipped"
+if logged 'plugin pane open'; then fail "duplicated home after failed lookup"; fi
 STUB_WS_EXTRA=
 STUB_PANE_EXTRA=
 STUB_PANE=
+
+reset_open
+printf 'w7:p2\n' >"$open_state/pane.id"
+STUB_PANE=w7:p2
+STUB_PANE_EXTRA=',{"label":"Lantern","pane_id":"w7:p2","workspace_id":"w7"}'
+: >"$STUB_LOG.miss"
+run_open || fail "recover home in renamed workspace"
+logged 'plugin pane focus w7:p2' || fail "missed moved home"
+if logged 'workspace create'; then fail "created duplicate workspace"; fi
+STUB_PANE=
+STUB_PANE_EXTRA=
+reset_open
+: >"$STUB_LOG.offline"
+if run_open; then fail "failed inventory treated as empty"; fi
+rm "$STUB_LOG.offline"
+if logged 'plugin pane open'; then fail "duplicated home during outage"; fi
 
 # Follow the workspace Herdr reports, and drop the one this run made.
 reset_open
@@ -1377,6 +1411,7 @@ case "$1 $2" in
     exit 0
     ;;
 "agent read")
+    if [ -n "${FAKE_READ_FAIL:-}" ] && grep -q submitted "$FAKE_PANE"; then exit 1; fi
     cat "$FAKE_PANE" 2>/dev/null
     exit 0
     ;;
@@ -1397,6 +1432,10 @@ chmod +x "$fake_prompt/herdr"
 export HERDR_REAL="$fake_prompt/herdr"
 export HERDR_HELPER_OK=1
 export FAKE_PANE="$fake_prompt/pane.txt"
+: >"$FAKE_PANE"
+if FAKE_READ_FAIL=1 sh "$root/bin/herdr" agent prompt w1:p1 "verify once" >/dev/null 2>&1; then
+    fail "unreadable post-send pane accepted as delivery"
+fi
 : >"$FAKE_PANE"
 out=$(sh "$root/bin/herdr" agent prompt w1:p1 "hello there") ||
     fail "prompt relay should succeed after Enter fallback"
@@ -2131,6 +2170,15 @@ goals=$($smoke_python "$root/bin/goals-floor" --herdr "$fake_herdr_arg") || fail
 printf '%s\n' "$goals" | grep -q 'herd_detected 1' || fail "goals-floor herd_detected"
 printf '%s\n' "$goals" | grep -q 'NEEDS YOU' || fail "goals-floor needs you"
 printf '%s\n' "$goals" | grep -q '/goal 2h' || fail "goals-floor goal age"
+
+printf '%s\n' '{"result":{"agents":[null]}}' >"$fake/list.json"
+if goals=$($smoke_python "$root/bin/goals-floor" --herdr "$fake_herdr_arg"); then
+    fail "malformed list reported an empty floor"
+fi
+printf '%s\n' "$goals" | grep -q 'snapshot unavailable' || fail "goals-floor missing failure"
+printf '%s\n' '{"result":{"agents":[]}}' >"$fake/list.json"
+goals=$($smoke_python "$root/bin/goals-floor" --herdr "$fake_herdr_arg") || fail "valid empty list"
+printf '%s\n' "$goals" | grep -q 'herd_detected 0' || fail "verified empty floor"
 
 # launch.sh builds a different command line for each helper CLI, and until now
 # nothing checked any of them. Only `claude` exists on the machine this was

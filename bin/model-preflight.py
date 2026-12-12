@@ -391,7 +391,8 @@ def fugu_models() -> dict[str, set[str]]:
         levels = row.get("supported_reasoning_levels", [])
         if not isinstance(slug, str) or not slug or not isinstance(levels, list):
             fail("availability check failed: Fugu catalog has an invalid model")
-        models[slug] = {str(level.get("effort")) for level in levels if isinstance(level, dict)}
+        if slug not in model_catalog.RETIRED_FUGU:
+            models[slug] = model_catalog.fugu_efforts(levels)
     if not models:
         fail("availability check failed: Fugu catalog is empty")
     return models
@@ -411,7 +412,7 @@ def check(kind: str, model: str, effort: str) -> int:
         if model not in models:
             substitute = None
             for slug in ("fugu",):
-                if slug in models:
+                if models.get(slug):
                     chosen = "high" if "high" in models[slug] else sorted(models[slug])[0]
                     substitute = {
                         "kind": "fugu",
@@ -422,6 +423,8 @@ def check(kind: str, model: str, effort: str) -> int:
                     }
                     break
             return report_unavailable(kind, model, f"{model} is absent from the installed Fugu catalog", substitute)
+        if not models[model]:
+            return report_unavailable(kind, model, f"{model} has no effort levels", None)
         if effort and effort not in models[model]:
             return report_unavailable(
                 kind,

@@ -705,10 +705,13 @@ Field Status Keep visibility does not select usage plans. Group by verified
 provider and account for collection. Display one table row per service.
 Show Service, Session left, Week left, and Week resets. When a service has saved
 usage resets, Resets and Expires columns appear (a note in narrow panes). Never
-spend a reset. Allowances use percentages.
+spend a reset from Plan Usage. Only a registered team lead can use a reset
+under the team policy in manager-duty.md. Allowances use percentages.
+If TeamClaude is configured, keep TC pool and TC Codex separate from
+native readings and saved Codex resets.
 Weekly resets use local time for the limit that sets the weekly percentage.
-Claude uses its total weekly reset when total and model limits have the same
-percentage. Other tied limits with different reset times show Varies. Missing or expired times
+Claude shows the total weekly limit in the table. Show individual model
+limits separately. Other tied limits with different reset times show Varies. Missing or expired times
 show --. Panes under 39 columns retain percentages and ask for more width to
 show resets. Hide IDs, model names, plan codes, credits, source details, and
 tab counts. Each period shows its lowest remaining percentage across that
@@ -729,9 +732,11 @@ comes from its environment or private .env store. No shell code runs from
 that store. Changed keys or profile files hide prior values. Show Fugu as
 its own service. Never count it as OpenAI.
 No quota read sends a model prompt or answers an agent's approval dialog.
-Windows lacks the process environment needed for open Codex, Antigravity,
-and Fugu tabs. The configured Fugu profile read works without process inspection.
-Claude and Grok on Windows say CodexBar has no Windows build.
+On Windows, Lantern can read the environment of a 64-bit agent that runs
+as the same user. Codex uses the Windows profile folder. Claude uses
+USERPROFILE and reads its own /usage. Its Windows reset times need tzdata.
+A configured Fugu profile works without process inspection. Grok has no
+Windows reading because CodexBar has no Windows build.
 
 The private cache keeps each allowance's percentage, reset time, source, and age.
 Values become stale after 120 seconds. A past reset does not prove a full
@@ -739,7 +744,7 @@ allowance. Missing access or a failed read must
 stay visible. The shared collector scans every five seconds and reads usage
 every 60 seconds. It does not send prompts or start model turns. Do not
 answer another agent's approval dialog to collect usage. The watcher
-installs the pinned CodexBar once by itself. When a row says to ask Lantern to
+installs the pinned CodexBar for Grok on macOS and Linux. When a row says to ask Lantern to
 install CodexBar, run `sh "$HERDR_PLUGIN_ROOT/bin/plan-usage" install` and
 report its output.
 Do not change browser cookies or the user's CodexBar configuration.

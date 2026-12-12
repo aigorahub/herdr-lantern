@@ -110,7 +110,10 @@ If the result is `pending`, recheck so the helper can settle the saved
 attempt against its original assignment. If the result names a
 `settled_seat`, give the result to that seat's lead and check the current
 seat again. After `expired` or `void`, check again if the current seat
-still meets a trigger. Report `unresolved` for operator review. Resume
+still meets a trigger. For `unresolved`, retain the ledger and report the
+original seat, window and observed balance for operator review. Keep spending
+blocked until the operator can reconcile the provider record. Never clear
+the ledger or start another debit to resolve an unknown result. Resume
 the same session only when the helper reports `resume`.
 Keep one active assignment. Record the outcome, confirmed resets used,
 saved resets left and next expiry in the execution log, a board status
