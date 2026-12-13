@@ -4,6 +4,12 @@ All notable changes to Lantern, by Elves are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- Right-click a Herdr desktop tab to copy its terminal ID. On macOS,
+  Command-click copies it without switching tabs. Lantern uses copies
+  of the layout and its mods. The tab-copy command restores the original.
+
 ## [0.21.0] - 2026-12-12
 
 ### Added

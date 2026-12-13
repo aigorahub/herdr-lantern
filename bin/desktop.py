@@ -13,6 +13,7 @@ import sys
 import time
 from typing import Callable, NamedTuple
 
+import desktop_tab_copy as tab_copy
 import field_status as field
 from lantern_views import DESKTOP_VIEWS, current_watcher, matches_watcher
 import usage_runtime as runtime
@@ -950,6 +951,7 @@ def open_home() -> dict:
             run([HC, "label", home["address"], "lantern.instance=" + instance,
                  "lantern.helper=" + record["helper_binary"]])
             notices = ensure_views(record, state)
+            notices.extend(tab_copy.auto_enable_tab_copy(state, run, app, APP))
             return {"terminal": home["address"], "reused": True, "notices": notices}
         helper_binary = helper_argv(config, "")[0]
         if home:
@@ -969,6 +971,7 @@ def open_home() -> dict:
         run([HC, "label", made["terminal"], "lantern.desktop=home", "lantern.instance=" + instance,
              "lantern.helper=" + helper_binary])
         notices = ensure_views(record, state)
+        notices.extend(tab_copy.auto_enable_tab_copy(state, run, app, APP))
         return dict(made, native=True, notices=notices)
     finally:
         lock.close()
@@ -993,6 +996,39 @@ def install_launchers() -> None:
         print(path)
 
 
+def tab_copy_command(args: list[str]) -> dict:
+    usage = "Usage: lantern-app tab-copy [enable|revert|status] [--layout <name>]"
+    action = "enable"
+    index = 0
+    if args and not args[0].startswith("-"):
+        action = args[0]
+        index = 1
+    layout_name = None
+    while index < len(args):
+        if args[index] == "--layout" and index + 1 < len(args):
+            layout_name = args[index + 1]
+            index += 2
+        else:
+            raise RuntimeError(usage)
+    if action not in ("enable", "status", "revert") or (layout_name is not None and action != "revert"):
+        raise RuntimeError(usage)
+    state = state_dir()
+    if action == "status":
+        return tab_copy.tab_copy_status(state, run, APP)
+    # Automatic setup already holds open.lock while cloning the active layout.
+    lock = runtime.FileLock(state / "open.lock")
+    try:
+        if not lock.acquire():
+            raise RuntimeError("Lantern is already opening or changing the tab bar")
+        if action == "revert":
+            return tab_copy.revert_tab_copy(state, app, layout_name=layout_name, run_fn=run, app_bin=APP)
+        result = tab_copy.enable_tab_copy(state, run, app, APP)
+        assert result is not None
+        return result
+    finally:
+        lock.close()
+
+
 def watch_readout(argv: list[str]) -> None:
     if os.name == "nt":
         # Keep the process that wrote the start receipt as the watcher.
@@ -1013,6 +1049,8 @@ def main() -> int:
             read_model(args)
         elif command == "install":
             install_launchers()
+        elif command == "tab-copy":
+            print(json.dumps(tab_copy_command(args)))
         elif command == "snapshot":
             print(json.dumps(read_world().view))
         elif command == "open":
@@ -1032,7 +1070,7 @@ def main() -> int:
                 os.environ["HERDR_PANE_ID"] = record["pane"]
             watch_readout(watcher_args(command, state_dir(), sys.executable))
         else:
-            raise RuntimeError("Usage: lantern-app [open|install|snapshot|chat|field|system|usage|read-model]")
+            raise RuntimeError("Usage: lantern-app [open|install|tab-copy|snapshot|chat|field|system|usage|read-model]")
         return 0
     except (RuntimeError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         print("lantern-app: " + field.clean(exc, 400), file=sys.stderr)

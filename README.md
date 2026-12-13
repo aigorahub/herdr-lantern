@@ -82,6 +82,19 @@ Run `lantern-app open` to add the pane to an existing Lantern tab. If that
 tab has extra panes, move them to another tab first. Use Up and Down Arrow to
 scroll a readout. In Memory & Disk, use Left and Right Arrow to see long names.
 
+Right-click a desktop tab and choose **Copy terminal ID**. On macOS,
+Command-click copies the ID without switching tabs. Lantern copies the
+focused terminal in that tab, or the first terminal if none has focus.
+Right-clicks inside the terminal still open the usual menu.
+
+On a supported layout, `lantern-app open` makes personal copies of the
+layout, tab bar and menu. The originals stay intact. Run
+`lantern-app tab-copy status` to see the active setup.
+`lantern-app tab-copy revert` restores the original layout and turns off
+automatic setup. Use `lantern-app tab-copy enable` to turn it back on.
+If you have changed layouts, use `lantern-app tab-copy revert --layout NAME`
+to choose the layout to restore.
+
 Lantern reads your existing `helper.conf` and spawn
 defaults. It keeps the old Lantern chat and all existing agents. New work
 uses the app's own spaces and terminals. Existing direct connections to old

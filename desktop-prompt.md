@@ -198,7 +198,7 @@ Field Status and Plan Usage run beside this chat. They include native and
 bridged legacy agents. Memory & Disk shows local RAM pressure, swap use,
 memory consumers and their growth, and available disk space.
 Use `$LANTERN_DESKTOP_COMMAND open` to show this chat.
-It also rebuilds a closed readout. Do not use the legacy `field-status pane`
+It also rebuilds a closed readout and ensures personal tab-bar and context-menu clones add `Copy terminal ID` (right-click a tab, or `⌘-click` on macOS without switching tabs) while leaving terminal-body right-click untouched. Use `$LANTERN_DESKTOP_COMMAND tab-copy [enable|revert|status]` when the user asks to enable, inspect, or revert that tab behavior. Do not use the legacy `field-status pane`
 or `plan-usage pane` commands in the desktop app.
 Use the existing field_status.py note command with LANTERN_HERD_STATE_DIR
 for important notes, exact user actions, and keep pins. Locate field_status.py and
