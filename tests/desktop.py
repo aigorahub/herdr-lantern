@@ -1124,6 +1124,16 @@ export default class TerminalsBar extends View {
                 reenabled = desktop.tab_copy.enable_tab_copy(state, fake_run, fake_app, desktop.APP, home=home)
                 self.assertIn(reenabled["status"], {"enabled", "already_enabled"})
 
+                if start_layout == "main":
+                    active["layout"] = "terminals"
+                    latest = desktop.tab_copy.enable_tab_copy(state, fake_run, fake_app, desktop.APP, home=home)
+                    active["layout"] = reenabled["active_layout"]
+                    desktop.tab_copy.revert_tab_copy(state, fake_app, home=home, run_fn=fake_run, app_bin=desktop.APP)
+                    self.assertEqual(active["layout"], "main")
+                    active["layout"] = latest["active_layout"]
+                    desktop.tab_copy.revert_tab_copy(state, fake_app, home=home, run_fn=fake_run, app_bin=desktop.APP)
+                    self.assertEqual(active["layout"], "terminals")
+
     def test_tab_copy_check_failure_cleans_up_clones_without_switching_layout(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

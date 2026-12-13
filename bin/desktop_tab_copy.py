@@ -609,7 +609,6 @@ def revert_tab_copy(state: Path, app_fn: Callable[..., dict],
         if not after or after["layout"] != target:
             raise RuntimeError("Herdr did not confirm the requested layout")
     record["disabled"] = True
-    record["original_layout"] = target
     field.write_json(state / "tab-copy.json", record)
     return {"status": "reverted", "active_layout": target, "disabled": True}
 
