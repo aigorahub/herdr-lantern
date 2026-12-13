@@ -159,48 +159,29 @@ cmd_apply() {
         printf '%s\n' "onboard: could not create config directories" >&2
         exit 1
     }
-    lock_dir=$state_dir/apply.lock
-    if ! mkdir "$lock_dir" 2>/dev/null; then
-        printf '%s\n' "onboard apply: another apply is already running" >&2
-        exit 1
-    fi
-    trap 'rmdir "$lock_dir" 2>/dev/null || true' EXIT
-    if [ ! -f "$conf" ]; then
-        cp "$plugin_root/helper.conf.example" "$conf" || {
-            printf '%s\n' "onboard: could not seed $conf" >&2
-            exit 1
-        }
-    fi
-    load_conf || exit 1
-
     if [ "$keep" = 1 ]; then
-        helper_onboard_mark "$state_dir" || exit 1
-        cmd_show
-        return 0
+        kind=
+        model=
+        effort=
+    else
+        [ -n "$kind" ] || {
+            printf '%s\n' "onboard apply: --kind is required (or use --keep)" >&2
+            exit 2
+        }
+        kind=$(helper_normalize_spawn_kind "$kind")
+        case $kind in
+        *[!a-z0-9_-]* | '')
+            printf '%s\n' "onboard apply: invalid kind '$kind'" >&2
+            exit 2
+            ;;
+        esac
+        model=$(helper_normalize_spawn_model "$kind" "$model")
     fi
-
-    [ -n "$kind" ] || {
-        printf '%s\n' "onboard apply: --kind is required (or use --keep)" >&2
-        exit 2
-    }
-    kind=$(helper_normalize_spawn_kind "$kind")
-    case $kind in
-    *[!a-z0-9_-]* | '')
-        printf '%s\n' "onboard apply: invalid kind '$kind'" >&2
-        exit 2
-        ;;
-    esac
-    model=$(helper_normalize_spawn_model "$kind" "$model")
-
+    python_cmd=$(helper_detect_python) || { printf '%s\n' "onboard: Python 3 required" >&2; exit 1; }
+    $python_cmd "$plugin_root/bin/onboard_apply.py" "$conf" "$kind" "$model" "$effort" || exit 1
     if [ "$kind" = gemini ]; then
-        "$plugin_root/bin/model-route" gemini "$model${effort:+ $effort}" >/dev/null || exit 2
         printf '%s\n' 'Gemini: requested ID only; CLI may remap. Target pane launcher still needs owner verification.' >&2
     fi
-
-    helper_conf_set_keys "$conf" \
-        HELPER_SPAWN_KIND "$kind" \
-        HELPER_SPAWN_MODEL "$model" \
-        HELPER_SPAWN_EFFORT "$effort" || exit 1
     helper_onboard_mark "$state_dir" || exit 1
     load_conf || exit 1
     cmd_show

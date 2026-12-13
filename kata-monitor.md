@@ -7,7 +7,10 @@ its job as below. Its shape is `{"version":1,"owner":{"terminal":"...",
 version. Write atomically via a same-directory temporary file and rename. No
 secrets. Set up a monitor only when this chat first has
 unfinished recurring work to watch. Use one Kata job for all unfinished work,
-including later assignments; no host timer or supervisor.
+including later assignments. Keep schedule ownership with Kata and delivery
+with herdr-kata. Field Status only observes work. A second scheduler could
+deliver the same wake twice. A recorded occurrence does not prove delivery.
+Check the worker report before repeating work.
 
 Check `kata`, `herdr-kata`, and `HC_TERMINAL_ID`; verify the terminal, creation
 time and `reported: true` with `hc get "$HC_TERMINAL_ID"`. Get `core_id` from

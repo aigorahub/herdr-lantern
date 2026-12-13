@@ -188,11 +188,33 @@ class GeminiModels(unittest.TestCase):
                 result = subprocess.run(command + args, capture_output=True, text=True)
                 self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_shared_config_rejects_live_apply_and_recovers_after_exit(self):
+        from usage_runtime import FileLock
+        conf = self.root / "shared"
+        state = self.root / "other"
+        command = ["sh", str(ROOT / "bin/onboard"), "--config-dir", str(conf),
+                   "--state-dir", str(state), "apply", "--kind", "codex"]
+        lock = FileLock(conf / ".lantern" / "apply.lock")
+        try:
+            self.assertTrue(lock.acquire())
+            self.assertNotEqual(subprocess.run(command, capture_output=True).returncode, 0)
+            self.assertFalse((conf / "helper.conf").exists())
+        finally:
+            lock.close()
+        (state / "apply.lock").mkdir(parents=True)
+        applied = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(applied.returncode, 0, applied.stderr)
+        self.assertTrue((state / "onboarded").exists())
+
     def test_onboard_requires_explicit_validated_gemini(self):
         conf = self.root / 'conf'
         env = dict(os.environ, HERDR_PLUGIN_ROOT=str(ROOT), HERDR_PLUGIN_CONFIG_DIR=str(conf))
         bad = subprocess.run(['sh', str(ROOT / 'bin/onboard'), 'apply', '--kind', 'gemini'], env=env, capture_output=True, text=True)
         self.assertNotEqual(bad.returncode, 0)
+        inventory = subprocess.run(['sh', str(ROOT / 'bin/onboard'), 'apply', '--kind', 'gemini',
+                                    '--model', 'list'], env=env, capture_output=True, text=True)
+        self.assertNotEqual(inventory.returncode, 0)
+        self.assertFalse((conf / "state/onboarded").exists())
         good = subprocess.run(['sh', str(ROOT / 'bin/onboard'), 'apply', '--kind', 'gemini', '--model', 'gemini-3.8-flash'], env=env, capture_output=True, text=True)
         self.assertEqual(good.returncode, 0, good.stderr)
         self.assertIn('gemini-3.8-flash', (conf / 'helper.conf').read_text())

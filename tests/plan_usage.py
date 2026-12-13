@@ -110,6 +110,14 @@ for line in sys.stdin:
             updated["ordinaryUsageAllowed"] = True
             updated["rateLimitsByLimitId"]["active"]["primary"]["usedPercent"] = mode["after_reset"]
             path.write_text(json.dumps(updated))
+        if mode.get("turn_change"):
+            path = root / "rollout-fixture.jsonl"
+            path.write_text(path.read_text().replace('"turn"', '"next-turn"'))
+        if mode.get("block_pool"):
+            path = root / "limits.json"
+            updated = json.loads(path.read_text())
+            updated["rateLimitsByLimitId"]["active"]["rateLimitReachedType"] = "rate_limit_reached"
+            path.write_text(json.dumps(updated))
         if mode.get("drop"):
             sys.exit(1)
         result = {"outcome": mode.get("outcome", "reset")}
@@ -290,6 +298,72 @@ for line in sys.stdin:
         self.assertIsNone(result["ordinary_usage_allowed"])
         self.assertEqual(len(self.calls()), 2)
         self.assertEqual(self.calls()[0], self.calls()[1])
+
+    def test_lost_reply_recovery_does_not_resume_new_turn(self):
+        self.register()
+        self.mode.write_text('{"after_reset":10,"drop":true}')
+        self.assertEqual(self.attempt()["outcome"], "pending")
+        self.turn(spent=True, turn_id="new-turn")
+        result = self.attempt()
+        self.assertEqual(result["outcome"], "restored")
+        self.assertFalse(result["resume"])
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_turn_changed_during_reset_keeps_debit_without_resume(self):
+        self.register()
+        self.mode.write_text('{"after_reset":10,"turn_change":true}')
+        result = self.attempt()
+        self.assertTrue(result["reset_used"])
+        self.assertFalse(result["resume"])
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_low_permission_cannot_override_blocked_pool(self):
+        self.register()
+        self.clean_pushed_boundary()
+        self.turn(spent=False)
+        self.write_limits(used=95, ordinary=True, reached="rate_limit_reached")
+        self.assertFalse(self.early_attempt()["resume"])
+        self.assertFalse(self.calls())
+        self.write_limits(used=95, ordinary=True)
+        self.mode.write_text('{"after_reset":10,"block_pool":true,"outcome":"nothingToReset"}')
+        self.assertFalse(self.early_attempt()["resume"])
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_pending_recovery_cannot_authorize_another_worktree(self):
+        self.register()
+        self.clean_pushed_boundary()
+        self.turn(spent=False)
+        self.write_limits(used=95, ordinary=True)
+        self.mode.write_text('{"drop":true,"after_reset":5}')
+        self.assertEqual(self.early_attempt()["outcome"], "pending")
+        self.worktree = self.root
+        result = self.early_attempt()
+        self.assertEqual(result["outcome"], "restored")
+        self.assertFalse(result["resume"])
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_replacement_lead_cannot_resume_an_old_debit(self):
+        self.register()
+        self.mode.write_text('{"drop":true,"after_reset":5}')
+        self.assertEqual(self.attempt()["outcome"], "pending")
+        self.world.terminals["lead1"]["created_ms"] += 1
+        self.register()
+        self.assertFalse(self.attempt()["resume"])
+        self.assertFalse(self.attempt()["resume"])
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_pool_block_retains_pending_debit(self):
+        self.grant(2)
+        self.register()
+        self.clean_pushed_boundary()
+        self.turn(spent=False)
+        self.write_limits(used=95, ordinary=True)
+        self.mode.write_text('{"drop":true,"block_pool":true,"after_reset":94}')
+        self.assertEqual(self.early_attempt()["outcome"], "pending")
+        self.assertFalse(self.early_attempt()["resume"])
+        self.write_limits(used=94, ordinary=True)
+        self.assertEqual(self.early_attempt()["outcome"], "restored")
+        self.assertEqual(len(self.calls()), 1)
 
     def test_rolled_window_closes_lost_reply_without_freeing_its_reservation(self):
         self.register()
@@ -508,6 +582,457 @@ for line in sys.stdin:
 
 
 class TeamClaudeTests(unittest.TestCase):
+    def test_pool_rows_and_footer_for_failed_and_empty_reads(self):
+        scope = self.scope()
+        codex = sources.configured_teamclaude_codex_scope(scope)
+        empty = sources.parse_teamclaude_codex({"accounts": []}, codex, time.time())
+        for state, token in (("Last update failed", "failed"), ("Sign in required", "denied"),
+                             ("Measured", "Source"), ("Reading usage", "Source")):
+            with self.subTest(state=state):
+                row = dict(empty, state=state) if state == "Measured" else {"provider": "teamclaude_codex", "state": state}
+                snapshot = {"rows": [{"provider": "teamclaude", "state": "Measured", "windows": []}, row]}
+                output = usage.render(snapshot, width=45)
+                table, footer = output.strip().split("\n\n")
+                self.assertEqual([line.split()[:2] for line in table.splitlines()[2:]], [["TC", "pool"], ["TC", "Codex"]])
+                self.assertEqual(len(footer.splitlines()), 1)
+                self.assertIn(token, footer)
+                self.assertIn("TeamClaude", footer)
+        rows = [{"provider": "teamclaude", "state": "Reading usage"},
+                {"provider": "teamclaude_codex", "state": "Reading usage"}]
+        self.assertNotIn("Widen pane", usage.render({"rows": rows}, width=30))
+        self.assertIn("Widen pane", usage.render({"rows": rows + [{"provider": "grok", "state": "Reading usage"}]}, width=30))
+
+    def test_restart_keeps_prior_pool_rows_then_reports_failed_read(self):
+        env = {"LANTERN_TEAMCLAUDE_URL": "https://proxy.example.com", "LANTERN_TEAMCLAUDE_API_KEY": "key"}
+        for legacy in (False, True):
+            with self.subTest(legacy=legacy), tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, env, clear=True):
+                root = Path(tmp); server = {"key": "server", "lifetime": "one"}
+                pool = sources.configured_teamclaude_scope(env)
+                codex = sources.configured_teamclaude_codex_scope(pool)
+                original = usage.Collector(root / "state", root / "shared", "herdr", server)
+                original.validated = True
+                original.bindings = {scope["key"]: {"scope": scope, "tabs": set()} for scope in (pool, codex)}
+                original.write(); original.close()
+                if legacy:
+                    path = root / "shared" / "snapshot.json"
+                    snapshot = json.loads(path.read_text()); snapshot.pop("membership")
+                    snapshot["rows"] = [row for row in snapshot["rows"] if row["provider"] == "teamclaude"]
+                    path.write_text(json.dumps(snapshot))
+                collector = usage.Collector(root / "state", root / "shared", "herdr", server)
+                self.addCleanup(collector.close)
+                output = usage.render(collector.write())
+                self.assertIn("Source", output)
+                self.assertNotIn("failed", output)
+                with patch.object(runtime, "server_identity", return_value=server), \
+                     patch.object(field, "snapshot", return_value=([], [], [])), \
+                     patch.object(sources, "configured_fugu_scope", return_value=None):
+                    collector.scan()
+                failed = Future(); failed.set_exception(sources.SourceError("Sign in required"))
+                collector.pending[codex["key"]] = (failed, collector.generation(collector.bindings[codex["key"]]))
+                collector.drain()
+                row = next(row for row in collector.write()["rows"] if row["provider"] == "teamclaude_codex")
+                self.assertEqual(row["state"], "Sign in required")
+
+    def test_opted_in_pool_keeps_native_and_pinned_rows(self):
+        env = {"LANTERN_TEAMCLAUDE_URL": "https://proxy.example.com", "LANTERN_TEAMCLAUDE_API_KEY": "key"}
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, env, clear=True):
+            root = Path(tmp); server = {"key": "fixture", "lifetime": "one"}
+            collector = usage.Collector(root / "state", root / "shared", "herdr", server)
+            self.addCleanup(collector.close)
+            tabs = [{"tab_id": name} for name in ("a", "b", "c", "d")]
+            agents = [{"agent": agent, "tab_id": tab, "pane_id": tab, "agent_status": "done"}
+                      for agent, tab in (("claude", "a"), ("codex", "b"), ("codex", "c"), ("codex", "d"))]
+            scopes = {"a": {"key": "native-claude", "provider": "claude"},
+                      "b": {"key": "native-codex", "provider": "codex"},
+                      "c": {"key": "fugu", "provider": "fugu"}}
+            def verify(_binary, _provider, agent, *_):
+                if agent["pane_id"] == "d":
+                    raise sources.SourceError("Account unknown")
+                return scopes[agent["pane_id"]]
+
+            pinned = {"key": "pinned-claude", "provider": "claude"}
+            field.write_json(collector.shared / "usage-preferences.json", {"pinned_providers": ["claude"]})
+            with patch.object(runtime, "server_identity", return_value=server), \
+                    patch.object(field, "snapshot", return_value=(tabs, agents, [])), \
+                    patch.object(usage, "verified_scope", side_effect=verify), \
+                    patch.object(usage.shutil, "which", return_value="/usr/bin/claude"), \
+                    patch.object(sources, "scope_for", return_value=pinned), \
+                    patch.object(sources, "configured_fugu_scope", return_value=scopes["c"]):
+                collector.scan()
+                rows = collector.write()["rows"]
+                self.assertEqual({row["provider"] for row in rows}, {"claude", "codex", "teamclaude", "teamclaude_codex", "fugu"})
+                self.assertIn("native-codex", collector.bindings)
+                self.assertIn("fugu", collector.bindings)
+                self.assertEqual(collector.notices[("codex", "Account unknown")], {"d"})
+                now = 1800000000
+                collector.cache["native-codex"] = {"state": "Measured", "result": dict(
+                    measured(), resets={"count": 2, "expiry_known": True, "expires_at": None})}
+                self.assertNotIn(("claude", sources.CODEXBAR_WINDOWS), collector.notices)
+                self.assertIn("native-claude", collector.bindings)
+                self.assertIn("pinned-claude", collector.bindings)
+                collector.cache["native-claude"] = {"state": "Measured", "result": {
+                    "provider": "claude", "account": "native-claude", "observed_at": now,
+                    "windows": [{"scope": "model", "label": "Sonnet", "minutes": 10080, "remaining": 27}]}}
+                output = usage.render(collector.write(), now=now, width=88)
+                for name in ("Claude", "OpenAI", "TC pool", "TC Codex"):
+                    self.assertRegex(output, rf"(?m)^{name} +[^:]+$")
+                self.assertRegex(output, r"(?m)^OpenAI .*\s2  --$")
+                self.assertIn("Claude Sonnet: 27%", output)
+
+    def test_pool_configuration_error_does_not_create_an_excluded_claude_row(self):
+        env = {"LANTERN_TEAMCLAUDE_URL": "https://proxy.example.com"}
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, env, clear=True):
+            root = Path(tmp); server = {"key": "fixture", "lifetime": "one"}
+            collector = usage.Collector(root / "state", root / "shared", "herdr", server)
+            self.addCleanup(collector.close)
+            with patch.object(runtime, "server_identity", return_value=server), \
+                    patch.object(field, "snapshot", return_value=([], [], [])):
+                field.write_json(collector.shared / "usage-preferences.json", {"excluded_providers": ["claude"]})
+                collector.scan()
+                snapshot = collector.write()
+                self.assertEqual({row["provider"] for row in snapshot["rows"]}, {"teamclaude_codex"})
+                self.assertIn("TeamClaude API key missing", usage.render(snapshot))
+                field.write_json(collector.shared / "usage-preferences.json", {"excluded_providers": ["teamclaude"]})
+                collector.scan()
+                self.assertEqual(collector.write()["rows"], [])
+
+    def test_pool_stale_footer_for_age_failed_read_and_expired_reset(self):
+        now = 1800000000
+        pool = self.scope()
+        codex = sources.configured_teamclaude_codex_scope(pool)
+        claude = sources.parse_teamclaude({"accounts": [{"type": "oauth", "tier": {"weight": 1},
+                "buckets": {"fiveHour": {"utilization": .101}}}]}, pool, now - 121)
+        codex_row = sources.parse_teamclaude_codex({"accounts": [
+            {"type": "oauth", "provider": "codex", "quota": {"unified7d": .8, "unified7dReset": (now + 3600) * 1000}},
+            {"type": "oauth", "provider": "codex", "quota": {"unified7d": .1, "unified7dReset": (now - 1) * 1000}}]}, codex, now - 30)
+        failed_row = sources.parse_teamclaude_codex({"accounts": [
+            {"type": "oauth", "provider": "codex", "quota": {"unified7d": .6}}]}, codex, now)
+        cases = [([dict(claude, state="Measured"), {"provider": "teamclaude_codex", "state": state}], (token,), "89.9%*")
+                 for state, token in (("Last update failed", "failed"), ("Sign in required", "denied"))]
+        cases += [([dict(failed_row, state="Last update failed")], ("failed",), "40%*"),
+                  ([dict(failed_row, state="Last update failed"),
+                    {"provider": "teamclaude", "state": "Sign in required"}], ("failed", "denied"), "40%*"),
+                  ([dict(claude, state="Measured")], (), "89.9%*"),
+                  ([claude], (), "89.9%*"),
+                  ([dict(codex_row, state="Measured")], (), "55%*")]
+        for rows, tokens, value in cases:
+            with self.subTest(tokens=tokens, value=value):
+                output = usage.render({"rows": rows}, now=now, width=45)
+                table, footer = output.strip().split("\n\n")
+                self.assertIn(value, table)
+                self.assertEqual(len(footer.splitlines()), 1)
+                self.assertIn("stale", footer)
+                self.assertIn("*", footer)
+                if tokens:
+                    for token in tokens:
+                        self.assertIn(token, footer)
+                else:
+                    self.assertNotRegex(footer, r"failed|denied")
+                self.assertNotIn("Waiting for fresh limits", output)
+
+    def test_two_fractional_percentages_keep_stale_asterisks_at_21_columns(self):
+        now = 1800000000
+        row = {"provider": "teamclaude_codex", "state": "Measured", "observed_at": now - 121,
+               "windows": [{"minutes": minutes, "remaining": 89.9} for minutes in (300, 10080)]}
+        output = usage.render({"rows": [row]}, now=now, width=21)
+        self.assertTrue(any(line.count("89.9%*") == 2 for line in output.splitlines()), output)
+        self.assertTrue(all(len(line) <= 21 for line in output.splitlines()), output)
+
+    def test_routed_codex_tabs_can_join_and_leave_during_a_pool_read(self):
+        env = {"LANTERN_TEAMCLAUDE_URL": "https://proxy.example.com", "LANTERN_TEAMCLAUDE_API_KEY": "key"}
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, env, clear=True):
+            root = Path(tmp); server = {"key": "server", "lifetime": "one"}
+            scope = sources.configured_teamclaude_codex_scope(sources.configured_teamclaude_scope(env))
+            collector = usage.Collector(root / "state", root / "shared", "herdr", server)
+            self.addCleanup(collector.close)
+            tabs = []
+            agent = {"agent": "codex", "tab_id": "a", "pane_id": "p", "agent_status": "done"}
+            with patch.object(runtime, "server_identity", return_value=server), \
+                    patch.object(field, "snapshot", return_value=(tabs, [agent], [])), \
+                    patch.object(usage, "verified_scope", return_value=scope), \
+                    patch.object(sources, "configured_fugu_scope", return_value=None):
+                collector.scan()
+                for tab_ids, used, remaining in ((["a"], .6, 40), ([], .4, 60)):
+                    with self.subTest(tabs=tab_ids):
+                        future = Future()
+                        collector.pending[scope["key"]] = future, collector.generation(collector.bindings[scope["key"]])
+                        tabs[:] = [{"tab_id": tab} for tab in tab_ids]
+                        collector.scan()
+                        payload = {"accounts": [{"type": "oauth", "provider": "codex", "quota": {"unified7d": used}}]}
+                        future.set_result(sources.parse_teamclaude_codex(payload, scope, time.time()))
+                        collector.drain()
+                        snapshot = collector.write()
+                        row = next(row for row in snapshot["rows"] if row["provider"] == "teamclaude_codex")
+                        self.assertEqual(row["tabs"], len(tab_ids))
+                        self.assertEqual(row["windows"][0]["remaining"], remaining)
+                        self.assertIn({"provider": "teamclaude_codex", "tabs": tab_ids}, snapshot["membership"])
+                        self.assertNotIn("codex", {item["provider"] for item in snapshot["rows"]})
+
+    def test_pool_rows_preserve_native_layout_and_stale_reset_credits(self):
+        now = 1800000000
+        native_claude = {"provider": "claude", "state": "Measured", "observed_at": now,
+                         "windows": [{"id": "secondary", "minutes": 10080, "remaining": 54.3,
+                                      "scope": "service", "reset_at": now + 3600}]}
+        native_codex = dict(measured(), observed_at=now,
+                            resets={"count": 2, "expiry_known": True, "expires_at": now + 3600})
+        pools = [{"provider": provider, "state": "Last update failed", "observed_at": now,
+                  "windows": [{"id": "week", "minutes": 10080, "remaining": 89.9}]}
+                 for provider in ("teamclaude", "teamclaude_codex")]
+        for width in (30, 32, 39, 45, 50, 68, 69, 80, 100):
+            for state in ("Measured", "Last update failed"):
+                with self.subTest(width=width, state=state):
+                    rows = [native_claude, dict(native_codex, state=state)]
+                    native = usage.render({"rows": rows}, now=now, width=width, zone=timezone.utc)
+                    mixed = usage.render({"rows": rows + pools}, now=now, width=width, zone=timezone.utc)
+                    table = native.rstrip().split("\n\n", 1)[0]
+                    self.assertTrue(mixed.startswith(table + "\n"), mixed)
+                    self.assertTrue(all(len(line) <= width for line in mixed.splitlines()), mixed)
+                    if width >= 69:
+                        self.assertIn("Resets", table.splitlines()[0])
+                        openai = next(line for line in table.splitlines() if line.startswith("OpenAI"))
+                        self.assertIn("--*" if state == "Last update failed" else "2  Jan 15", openai)
+
+    def test_status_only_enabled_codex_subscriptions_and_known_windows(self):
+        scope = sources.configured_teamclaude_codex_scope(sources.configured_teamclaude_scope({"LANTERN_TEAMCLAUDE_URL": "https://proxy.example.com", "LANTERN_TEAMCLAUDE_API_KEY": "key"}))
+        payload = {"accounts": [
+            {"name": "private-one", "type": "oauth", "provider": "codex", "quota": {"unified5h": 1, "unified7d": .6, "unified7dReset": 1800000000000}},
+            {"name": "private-two", "type": "oauth", "provider": "codex", "quota": {"unified5h": .05, "unified7d": .2}},
+            {"type": "apikey", "provider": "codex", "quota": {"unified7d": 1}},
+            {"type": "oauth", "provider": "codex", "disabled": True, "quota": {"unified7d": 1}},
+            {"type": "oauth", "provider": "anthropic", "quota": {"unified7d": 1}}]}
+        result = sources.parse_teamclaude_codex(payload, scope, 1700000000)
+        self.assertEqual([w["remaining"] for w in result["windows"]], [47.5, 60])
+        self.assertEqual(result["windows"][1]["reset_at"], 1800000000)
+        self.assertNotIn("private-", json.dumps(result))
+        self.assertEqual(sources.parse_teamclaude_codex({"accounts": []}, scope, 0)["windows"], [])
+        with self.assertRaises(sources.SourceError):
+            sources.parse_teamclaude_codex({}, scope, 0)
+        for quota in ({"unified5h": True, "unified7d": -1}, {"unified7d": "0.5"}, {"unified7d": 10**400}):
+            with self.subTest(quota=quota):
+                result = sources.parse_teamclaude_codex({"accounts": [{"type": "oauth", "provider": "codex", "quota": quota}]}, scope, 0)
+                self.assertEqual(result["windows"], [])
+        spent = sources.parse_teamclaude_codex({"accounts": [{"type": "oauth", "provider": "codex", "quota": {"unified7d": 1.1}}]}, scope, 0)
+        self.assertEqual(spent["windows"][0]["remaining"], 0)
+
+    @needs_tomllib
+    def test_verified_seats_require_matching_origin_and_stable_route(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); pool = self.scope()
+            codex = root / "codex"; codex.touch(); codex.chmod(0o755)
+            config = root / "config.toml"
+            config.write_text('model_provider = "custom"\n[model_providers.custom]\nbase_url = "https://proxy.example.com/backend-api/codex"\n')
+            env = {"HOME": tmp, "CODEX_HOME": tmp}
+            process = {"argv": ["codex"], "executable": str(codex), "started_ns": 2**63 - 1}
+            scope = sources.scope_for("codex", process, env, pool)
+            self.assertEqual(scope["provider"], "teamclaude")
+            for options in (["-c", "model_provider=custom"], ["--config", "model_provider=custom"],
+                            ["--config=model_provider=custom"]):
+                with self.subTest(options=options):
+                    routed = dict(process, argv=["codex", *options])
+                    self.assertEqual(sources.scope_for("codex", routed, env, pool)["key"], scope["key"])
+            process["argv"] += ["-c", 'model_provider="custom"']
+            for suffix in ("/backend-api/codex/",):
+                config.write_text(f'model_provider = "custom"\n[model_providers.custom]\nbase_url = "https://proxy.example.com{suffix}"\n')
+                self.assertEqual(sources.scope_for("codex", process, env, pool)["key"], scope["key"])
+            for url in ("https://proxy.example.com/v1", "https://other.example/backend-api/codex",
+                        "https://proxy.example.com/backend-api/codex?x=1", "https://proxy.example.com/backend-api/codex#x",
+                        "https://proxy.example.com/backend-api/codex?", "https://proxy.example.com/backend-api/codex#"):
+                with self.subTest(url=url), self.assertRaises(sources.SourceError):
+                    config.write_text(f'model_provider = "custom"\n[model_providers.custom]\nbase_url = "{url}"\n')
+                    sources.scope_for("codex", process, env, pool)
+            config.write_text('model_provider = "custom"\n[model_providers.custom]\nbase_url = "https://proxy.example.com/backend-api/codex"\n')
+            for option in ('-cmodel_provider="other"', '-pother'):
+                with self.subTest(option=option), self.assertRaises(sources.SourceError):
+                    sources.scope_for("codex", dict(process, argv=["codex", option]), env, pool)
+            for options in (["--remote", "ws://remote.example"], ["--remote=ws://remote.example"]):
+                with self.subTest(options=options), self.assertRaises(sources.SourceError):
+                    sources.scope_for("codex", dict(process, argv=["codex", *options]), env, pool)
+            with self.assertRaises(sources.SourceError):
+                sources.scope_for("codex", dict(process, argv=["codex", "-c", 'model_provider="custom\' ']), env, pool)
+            config.write_text('model_provider = "custom"\n[model_providers.custom]\nbase_url = "https://other.example/v1"\n')
+            with self.assertRaises(sources.SourceError):
+                sources.scope_for("codex", process, env, pool)
+
+    @needs_tomllib
+    def test_codex_profiles_inherit_pool_url_through_deep_provider_overrides(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            codex = root / "codex"; codex.touch(); codex.chmod(0o755)
+            config = root / "config.toml"
+            nested = ".".join(["nested"] * 1100)
+            config.write_text(
+                'model_provider = "custom"\n[model_providers.custom]\n'
+                'base_url = "https://proxy.example.com/backend-api/codex"\n'
+                f'[model_providers.custom.{nested}]\nold = true\n'
+                '[profiles.legacy.model_providers.custom]\nrequest_max_retries = 2\n'
+                f'[profiles.legacy.model_providers.custom.{nested}]\nnew = true\n')
+            (root / "modern.config.toml").write_text('[model_providers.custom]\nrequest_max_retries = 3\n'
+                                                     f'[model_providers.custom.{nested}]\nnew = true\n')
+            for profile in ("legacy", "modern"):
+                with self.subTest(profile=profile):
+                    process = {"argv": ["codex", "-p", profile], "executable": str(codex),
+                               "started_ns": 2**63 - 1}
+                    scope = sources.scope_for("codex", process, {"HOME": tmp, "CODEX_HOME": tmp}, self.scope())
+                    self.assertEqual(scope["row"], "teamclaude_codex")
+
+    @needs_tomllib
+    def test_saved_codex_thread_commands_keep_native_fallback(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            codex = root / "codex"; codex.touch(); codex.chmod(0o755)
+            (root / "config.toml").write_text('model_provider = "custom"\n[model_providers.custom]\n'
+                                             'base_url = "https://proxy.example.com/backend-api/codex"\n')
+            env = {"HOME": tmp, "CODEX_HOME": tmp}
+            pool = self.scope()
+            for command in (["resume", "--last"], ["fork", "thread"], ["exec", "resume", "thread"],
+                            ["e", "fork", "thread"], ["agents"], ["exec", "--ignore-user-config"]):
+                with self.subTest(command=command):
+                    process = {"argv": ["codex", *command], "executable": str(codex), "started_ns": 2**63 - 1}
+                    with self.assertRaises(sources.SourceError) as native:
+                        sources.scope_for("codex", process, env)
+                    with self.assertRaisesRegex(sources.SourceError, native.exception.state):
+                        sources.scope_for("codex", process, env, pool)
+
+    @needs_tomllib
+    def test_pool_config_resolution_error_keeps_a_valid_native_scope(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            codex = root / "codex"; codex.touch(); codex.chmod(0o755)
+            (root / "config.toml").write_text('model_provider = "openai"\n')
+            process = {"argv": ["codex"], "executable": str(codex), "started_ns": 2**63 - 1}
+            env = {"HOME": tmp, "CODEX_HOME": tmp}
+            native = sources.scope_for("codex", process, env)
+            with patch.object(sources, "merge_toml_tables", side_effect=RuntimeError("pool merge failed")):
+                self.assertEqual(sources.scope_for("codex", process, env, self.scope()), native)
+
+    @needs_tomllib
+    def test_unrelated_codex_home_changes_leave_legacy_pool_seat_bound(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            parent = Path(tmp)
+            root = parent / "codex-home"
+            root.mkdir()
+            codex = parent / "codex"; codex.touch(); codex.chmod(0o755)
+            config = root / "config.toml"
+            config.write_text('[model_providers.custom]\nbase_url = "https://proxy.example.com/backend-api/codex"\n'
+                              '[profiles.pool]\nmodel_provider = "custom"\n')
+            # Windows can report creation before the last write. Start the
+            # simulated process after setup and before unrelated changes.
+            started_ns = max(max(info.st_ctime_ns, info.st_mtime_ns)
+                             for info in (parent.stat(), root.stat(), config.stat()))
+            process = {"argv": ["codex", "--profile=pool"], "executable": str(codex), "started_ns": started_ns}
+            env = {"HOME": tmp, "CODEX_HOME": str(root)}
+            pool = self.scope()
+            original = sources.scope_for("codex", process, env, pool)
+            time.sleep(.02)
+            (root / "history.jsonl").touch()
+            (parent / "other-file").touch()
+            current = sources.scope_for("codex", process, env, pool)
+            self.assertEqual(current["row"], "teamclaude_codex")
+            self.assertEqual(current["key"], original["key"])
+
+    def test_windows_filetime_start_preserves_100_nanosecond_ticks(self):
+        with patch.object(runtime.sys, "platform", "win32"):
+            self.assertEqual(runtime.process_start_ns("116444736000000011"), 1100)
+            self.assertIsNone(runtime.process_start_ns(""))
+
+    @needs_tomllib
+    def test_codex_route_rejects_config_replaced_just_after_parsing(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            codex = root / "codex"; codex.touch(); codex.chmod(0o755)
+            config = root / "config.toml"
+            config.write_text('model_provider = "custom"\n[model_providers.custom]\n'
+                              'base_url = "https://proxy.example.com/backend-api/codex"\n')
+            original = sources.codex_settings
+
+            def change_config(*args, **kwargs):
+                settings = original(*args, **kwargs)
+                config.write_text('model_provider = "openai"\n')
+                return settings
+
+            process = {"pid": 101, "argv": ["codex"]}
+            pane = {"foreground_processes": [process]}
+            with patch.object(sources, "codex_settings", side_effect=change_config), \
+                    patch.object(runtime, "process_environment", return_value={"HOME": tmp, "CODEX_HOME": tmp}), \
+                    patch.object(runtime, "process_start", return_value="started"), \
+                    patch.object(runtime, "process_start_ns", return_value=2**63 - 1), \
+                    patch.object(runtime, "process_executable", return_value=str(codex)), \
+                    patch.object(field, "control", return_value={"process_info": pane}):
+                with self.assertRaisesRegex(sources.SourceError, "Account unknown"):
+                    usage.verified_scope("herdr", "codex", {"pane_id": "p"}, self.scope())
+
+    @needs_tomllib
+    def test_codex_route_written_after_launch_keeps_native_behavior(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            codex = root / "codex"; codex.touch(); codex.chmod(0o755)
+            config = root / "config.toml"
+            config.write_text('model_provider = "custom"\n[model_providers.custom]\n'
+                              'base_url = "https://proxy.example.com/backend-api/codex"\n')
+            changed_ns = config.stat().st_mtime_ns
+            process = {"pid": 101, "argv": ["codex"]}
+            pane = {"foreground_processes": [process]}
+            with patch.object(runtime, "process_environment", return_value={"HOME": tmp, "CODEX_HOME": tmp}), \
+                    patch.object(runtime, "process_start", return_value="started"), \
+                    patch.object(runtime, "process_executable", return_value=str(codex)), \
+                    patch.object(field, "control", return_value={"process_info": pane}):
+                for start_ns in (changed_ns - 1, None):
+                    with self.subTest(start_ns=start_ns), \
+                            patch.object(runtime, "process_start_ns", return_value=start_ns), \
+                            self.assertRaisesRegex(sources.SourceError, "Limits unavailable"):
+                        usage.verified_scope("herdr", "codex", {"pane_id": "p"}, self.scope())
+                with patch.object(runtime, "process_start_ns", return_value=2**63 - 1):
+                    scope = usage.verified_scope("herdr", "codex", {"pane_id": "p"}, self.scope())
+                    self.assertEqual(scope["row"], "teamclaude_codex")
+
+    @needs_tomllib
+    @unittest.skipUnless(sys.platform == "darwin" or sys.platform.startswith("linux"), "Native Codex path metadata")
+    def test_retargeting_codex_home_symlink_after_launch_cannot_expose_an_old_pool_config(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            codex = root / "codex"; codex.touch(); codex.chmod(0o755)
+            home, original, replacement = (root / name for name in ("seat", "openai", "pool"))
+            original.mkdir()
+            replacement.mkdir()
+            home.symlink_to(original, target_is_directory=True)
+            (original / "config.toml").write_text('model_provider = "openai"\n')
+            (replacement / "config.toml").write_text('model_provider = "custom"\n[model_providers.custom]\n'
+                                                     'base_url = "https://proxy.example.com/backend-api/codex"\n')
+            started_ns = max(path.stat().st_ctime_ns for path in (root, original, replacement / "config.toml"))
+            process = {"argv": ["codex"], "executable": str(codex), "started_ns": started_ns}
+            env = {"HOME": tmp, "CODEX_HOME": str(home)}
+            pool = self.scope()
+            self.assertEqual(sources.scope_for("codex", process, env, pool)["provider"], "codex")
+            time.sleep(.02)
+            home.unlink()
+            home.symlink_to(replacement, target_is_directory=True)
+            with self.assertRaisesRegex(sources.SourceError, "Limits unavailable"):
+                sources.scope_for("codex", process, env, pool)
+
+    @needs_tomllib
+    def test_swapped_codex_home_invalidates_the_config_read_during_confirmation(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            codex = root / "codex"; codex.touch(); codex.chmod(0o755)
+            home, replacement = root / "seat", root / "replacement"
+            home.mkdir()
+            replacement.mkdir()
+            (home / "config.toml").write_text('model_provider = "custom"\n[model_providers.custom]\n'
+                                              'base_url = "https://proxy.example.com/backend-api/codex"\n')
+            (replacement / "config.toml").write_text('model_provider = "openai"\n')
+            process = {"pid": 101, "argv": ["codex"]}
+            pane = {"foreground_processes": [process]}
+            with patch.object(runtime, "process_environment", return_value={"HOME": tmp, "CODEX_HOME": str(home)}), \
+                    patch.object(runtime, "process_start", return_value="started"), \
+                    patch.object(runtime, "process_start_ns", return_value=2**63 - 1), \
+                    patch.object(runtime, "process_executable", return_value=str(codex)):
+                checked = usage.inspect_process("codex", pane, self.scope())
+                self.assertEqual(checked["scope"]["row"], "teamclaude_codex")
+                home.rename(root / "old")
+                replacement.rename(home)
+                with self.assertRaisesRegex(sources.SourceError, "Account unknown"):
+                    usage.confirm_process(checked, lambda: pane)
+
     def scope(self, **overrides):
         return sources.configured_teamclaude_scope(dict(
             LANTERN_TEAMCLAUDE_URL="https://proxy.example.com",
@@ -518,7 +1043,11 @@ class TeamClaudeTests(unittest.TestCase):
         for url in ("http://proxy.example.com", "https://user:pass@proxy.example.com",
                     "https://proxy.example.com?key=secret", "https://proxy.example.com/#x",
                     "https://proxy.example.com/other", "https://proxy.example.com?",
-                    "https://proxy.example.com#", "https://pröxy.example.com", "file:///tmp/key"):
+                    "https://proxy.example.com#", "https://pröxy.example.com", "file:///tmp/key",
+                    "https://proxy%2eexample.com", "https://proxy%40example.com",
+                    "https://proxy.example.com%00.invalid", "https://proxy\x00.example.com",
+                    "https://proxy\n.example.com", "https://proxy .example.com",
+                    "https://proxy_example.com", "https://[fe80::1%25eth0]"):
             with self.subTest(url=url), self.assertRaises(sources.SourceError):
                 sources.configured_teamclaude_scope({"LANTERN_TEAMCLAUDE_URL": url,
                                                      "LANTERN_TEAMCLAUDE_API_KEY": "key"})
@@ -529,21 +1058,27 @@ class TeamClaudeTests(unittest.TestCase):
                                                      "LANTERN_TEAMCLAUDE_API_KEY": "rotated"})
         self.assertNotEqual(first["key"], second["key"])
         self.assertNotIn("synthetic-secret", json.dumps(first["env"]))
+        ipv6 = sources.configured_teamclaude_scope({"LANTERN_TEAMCLAUDE_URL": "http://[::1]:8080/",
+                                                   "LANTERN_TEAMCLAUDE_API_KEY": "key"})
+        self.assertEqual(ipv6["url"], "http://[::1]:8080/teamclaude/quota")
 
-    def test_fleet_fraction_is_not_a_percent_or_a_complete_reset(self):
-        payload = {"aggregate": {"fiveHour": {"utilization": .25, "knownAccounts": 2},
-                                 "weeklyShared": {"utilization": .8, "knownAccounts": 2,
-                                                  "nextResetAt": 1800000000000}},
-                   "accounts": [{"name": "private-account"}], "unknownTiers": []}
+    def test_claude_mean_excludes_disabled_unknown_api_and_backend(self):
+        def account(weight, used, **extra):
+            return {"type": "oauth", "tier": {"weight": weight}, "buckets": {"fiveHour": {"utilization": used, "resetAt": 1800000000000}}, **extra}
+        payload = {"accounts": [account(1, 0), account(2, .5), account(20, 1, disabled=True),
+                                account(1, -1),
+                                account(None, 1), account(20, 1, type="apikey"),
+                                {"type": "oauth", "tier": {"weight": 20}, "buckets": {"fiveHour": {"utilization": 1, "source": "backendWeekly"}}}]}
         result = sources.parse_teamclaude(payload, self.scope(), 1700000000)
-        self.assertEqual([x["remaining"] for x in result["windows"]], [75, 20])
-        self.assertIsNone(result["windows"][1]["reset_at"])
-        self.assertNotIn("private-account", json.dumps(result))
-        self.assertNotIn("synthetic-secret", json.dumps(result))
-        for bad in (None, {}, {"aggregate": {"fiveHour": {"utilization": True}}},
-                    {"aggregate": {"fiveHour": {"utilization": 40, "knownAccounts": 1}}}):
-            with self.subTest(payload=bad), self.assertRaises(sources.SourceError):
-                sources.parse_teamclaude(bad, self.scope(), 1700000000)
+        self.assertEqual(result["windows"][0]["remaining"], 66.7)
+        self.assertEqual(result["windows"][0]["reset_at"], 1800000000)
+        heavy = sources.parse_teamclaude({"accounts": [account(1e308, .5), account(1e308, .5)]},
+                                         self.scope(), 1700000000)
+        self.assertEqual(heavy["windows"][0]["remaining"], 50)
+        self.assertEqual(sources.parse_teamclaude({"accounts": []}, self.scope(), 0)["windows"], [])
+        for bad in (None, {}, {"accounts": {}}):
+            with self.assertRaises(sources.SourceError):
+                sources.parse_teamclaude(bad, self.scope(), 0)
 
     def test_authenticated_read_redirect_refusal_and_cache_privacy(self):
         requests = []
@@ -558,11 +1093,11 @@ class TeamClaudeTests(unittest.TestCase):
                     self.send_header("Location", "/leak")
                     self.end_headers()
                     return
-                if self.mode == "unauthorized":
-                    self.send_response(401); self.end_headers(); return
+                if self.mode in (401, 403):
+                    self.send_response(self.mode); self.end_headers(); return
                 self.send_response(200); self.end_headers()
-                self.wfile.write(json.dumps({"aggregate": {"weeklyShared": {
-                    "utilization": .3, "knownAccounts": 1}}}).encode())
+                payload = {"accounts": [{"type": "oauth", "provider": "codex", "quota": {"unified7d": .6}}]} if self.path.endswith("/status") else {"accounts": [{"type": "oauth", "tier": {"weight": 1}, "buckets": {"weeklyShared": {"utilization": .3}}}]}
+                self.wfile.write(json.dumps(payload).encode())
         server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
         thread = threading.Thread(target=server.serve_forever, daemon=True)
         thread.start()
@@ -583,19 +1118,32 @@ class TeamClaudeTests(unittest.TestCase):
                 self.assertIn(scope["key"], collector.bindings)
                 result = sources.fetch(scope, root, threading.Event())
                 collector.cache[scope["key"]] = {"result": result, "state": "Measured"}
+                codex = sources.configured_teamclaude_codex_scope(sources.configured_teamclaude_scope(env))
+                collector.cache[codex["key"]] = {"result": sources.fetch(codex, root, threading.Event()), "state": "Measured"}
                 snapshot = collector.write()
-                self.assertEqual(snapshot["rows"][0]["tabs"], 0)
+                self.assertTrue(all(row["tabs"] == 0 for row in snapshot["rows"]))
                 self.assertIn("70%", usage.render(snapshot))
-                self.assertIn("known accounts only", usage.render(snapshot, width=120))
+                self.assertIn("40%", usage.render(snapshot))
                 self.assertNotIn("synthetic-secret", (root / "shared/snapshot.json").read_text())
-                for mode, error in (("redirect", "Last update failed"), ("unauthorized", "Sign in required")):
-                    Handler.mode = mode
-                    with self.assertRaisesRegex(sources.SourceError, error):
-                        sources.fetch(scope, root, threading.Event())
+                Handler.mode = "redirect"
+                with self.assertRaisesRegex(sources.SourceError, "Last update failed"):
+                    sources.fetch(scope, root, threading.Event())
+                for mode in (401, 403):
+                    with self.subTest(status=mode):
+                        Handler.mode = mode
+                        collector.cache[scope["key"]] = {"result": result, "state": "Measured"}
+                        future = collector.pool.submit(sources.fetch, scope, root, collector.cancel)
+                        collector.pending[scope["key"]] = (future, collector.generation(collector.bindings[scope["key"]]))
+                        with self.assertRaisesRegex(sources.SourceError, "Sign in required"):
+                            future.result(timeout=5)
+                        collector.drain()
+                        row = next(row for row in collector.write()["rows"] if row["provider"] == "teamclaude")
+                        self.assertNotIn("windows", row)
+                        self.assertIn("TeamClaude: denied", usage.render(collector.write()))
                 with patch.dict(os.environ, {"LANTERN_TEAMCLAUDE_API_KEY": "rotated"}):
                     collector.scan()
                     self.assertFalse(collector.cache)
-        self.assertEqual(requests, [("/teamclaude/quota", "synthetic-secret")] * 3)
+        self.assertEqual(requests, [("/teamclaude/quota", "synthetic-secret"), ("/teamclaude/status", "synthetic-secret")] + [("/teamclaude/quota", "synthetic-secret")] * 3)
 
 
 class ConfiguredFuguTests(unittest.TestCase):
@@ -630,6 +1178,53 @@ class ConfiguredFuguTests(unittest.TestCase):
         Path(process["executable"]).touch(); Path(process["executable"]).chmod(0o700)
         opened = sources.scope_for("codex", process, self.env)
         self.assertEqual(scope["key"], opened["key"])
+
+    @needs_tomllib
+    def test_adding_an_override_invalidates_the_legacy_profile_stamp(self):
+        modern = self.root / "fugu.config.toml"
+        modern.unlink()
+        (self.root / "config.toml").write_text(self.provider + '\n[profiles.fugu]\nmodel_provider = "sakana"\n')
+        legacy = sources.configured_fugu_scope(self.env)
+        modern.write_text('model_provider = "different"\n')
+        self.assertNotEqual(sources.current_stamp(legacy), legacy["stamp"])
+
+    @needs_tomllib
+    def test_deep_table_can_extend_a_provider_with_existing_settings(self):
+        prefix = "[model_providers.other.nested]\nsetting = 1\n"
+        deep = "[model_providers.other." + ".".join(["nested"] * 1100) + "]\nflag = true\n"
+        config = self.root / "config.toml"
+        config.write_text(self.provider + prefix + deep)
+        settings = sources.codex_settings(self.root, [])
+        nested = settings[2]["other"]["nested"]
+        self.assertEqual(nested["setting"], 1)
+        for _ in range(1099):
+            nested = nested["nested"]
+        self.assertTrue(nested["flag"])
+        config.write_text(self.provider + prefix + "nested = false\n" + deep)
+        with self.assertRaises(ValueError):
+            sources.codex_settings(self.root, [])
+
+    @needs_tomllib
+    def test_deep_unrelated_codex_provider_tables_keep_the_configured_fugu_row(self):
+        table = "[model_providers.other." + ".".join(["nested"] * 1100) + "]\n"
+        (self.root / "config.toml").write_text(self.provider + table + "old = true\n")
+        (self.root / "fugu.config.toml").write_text('model_provider = "sakana"\n' + table + "new = true\n")
+        shared = self.home / "shared"
+        server = {"key": "server", "lifetime": "one"}
+        collector = usage.Collector(self.home / "state", shared, "herdr", server)
+        self.addCleanup(collector.close)
+        field.write_json(shared / "usage-preferences.json", {"excluded_providers": ["teamclaude"]})
+        with patch.dict(os.environ, self.env, clear=True), \
+                patch.object(runtime, "server_identity", return_value=server), \
+                patch.object(field, "snapshot", return_value=([], [], [])):
+            collector.scan()
+            rows = collector.write()["rows"]
+            self.assertEqual([(row["provider"], row["state"]) for row in rows], [("fugu", "Reading usage")])
+            (self.root / "config.toml").write_text("value = " + "[" * 1100 + "0" + "]" * 1100)
+            collector.scan()
+            rows = collector.write()["rows"]
+            self.assertEqual([(row["provider"], row["state"]) for row in rows], [("fugu", "Account unknown")])
+            self.assertFalse(collector.scan_error)
 
     @needs_tomllib
     def test_standalone_modern_and_legacy_profiles_use_the_same_settings(self):
@@ -782,7 +1377,8 @@ class UsageTests(unittest.TestCase):
                     collector.scan()
                 fugu.assert_not_called()
                 teamclaude.assert_not_called()
-                expected = {"agy-login"} if os.name == "nt" else {"grok-login", "claude-login", "agy-login"}
+                # Claude reads its own /usage, so only Grok waits on CodexBar, which has no Windows build.
+                expected = {"claude-login", "agy-login"} if os.name == "nt" else {"grok-login", "claude-login", "agy-login"}
                 self.assertEqual(set(collector.bindings), expected)
                 self.assertEqual(collector.configured_keys, expected)
                 for binding in collector.bindings.values():
@@ -798,8 +1394,7 @@ class UsageTests(unittest.TestCase):
                 self.assertIn("09:00", output)
                 self.assertNotIn("Fugu", output)
                 if os.name == "nt":
-                    self.assertEqual(collector.notices, {
-                        (provider, sources.CODEXBAR_WINDOWS): set() for provider in ("claude", "grok")})
+                    self.assertEqual(collector.notices, {("grok", sources.CODEXBAR_WINDOWS): set()})
                 for invalid in ({"excluded_providers": None, "pinned_providers": [{}]},):
                     field.write_json(root / "shared/usage-preferences.json", invalid)
                     with patch.object(runtime, "server_identity", return_value=server), \
@@ -1184,7 +1779,8 @@ class UsageTests(unittest.TestCase):
                         patch.object(usage, "verified_scope", side_effect=sources.SourceError("Account unknown")):
                     collector.scan()
                 rows = {row["provider"]: row["state"] for row in collector.write()["rows"]}
-                self.assertEqual(rows, {"agy": "Account unknown", "claude": "CodexBar has no Windows build", "grok": "CodexBar has no Windows build"})
+                # Claude reads its own /usage, so on Windows only Grok stops at the missing CodexBar build.
+                self.assertEqual(rows, {"agy": "Account unknown", "claude": "Account unknown", "grok": "CodexBar has no Windows build"})
             finally:
                 collector.close()
 
@@ -1236,6 +1832,27 @@ class UsageTests(unittest.TestCase):
                 self.assertEqual(collector.cache["a"]["next_at"], 1000)
             finally:
                 collector.close()
+
+    def test_unexpected_parse_error_does_not_stop_other_reads(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary)
+            collector = usage.Collector(root / "state", root / "shared", "herdr", {"key": "s"})
+            self.addCleanup(collector.close)
+            collector.validated = True
+            for key, provider in (("bad", "teamclaude"), ("good", "codex")):
+                scope = {"key": key, "provider": provider, "files": []}
+                scope["stamp"] = sources.current_stamp(scope)
+                entry = {"scope": scope, "tabs": set()}
+                collector.bindings[key] = entry
+                future = Future()
+                collector.pending[key] = future, collector.generation(entry)
+                if key == "bad":
+                    future.set_exception(TypeError("Unexpected quota payload"))
+                else:
+                    future.set_result(measured())
+            collector.drain()
+            rows = {row["provider"]: row["state"] for row in collector.write()["rows"]}
+            self.assertEqual(rows, {"teamclaude": "Last update failed", "codex": "Measured"})
 
     def test_stale_and_expired_resets_do_not_change_usage(self):
         row = dict(measured(), state="Last update failed", tabs=2)
@@ -1316,7 +1933,7 @@ class UsageTests(unittest.TestCase):
                 row["windows"].reverse()
                 self.assertEqual(usage.render({"rows": [row]}, now=now, width=61, zone=timezone.utc), output)
 
-    @unittest.skipIf(os.name == "nt", "Windows reads Claude through CodexBar, not claude /usage")
+    @unittest.skipIf(os.name == "nt", "Windows Python has no time zone data without tzdata, so the reset stays unknown")
     def test_claude_absent_session_does_not_copy_weekly_limit(self):
         now = 1794869400
         auth = {"loggedIn": True, "email": "test@example.invalid", "orgId": "org", "subscriptionType": "max"}
@@ -1349,11 +1966,20 @@ class UsageTests(unittest.TestCase):
                          {"result": "Current week (all models): 101% used"}, {"result": "Total cost: $0.00"}):
             with self.subTest(mutation=mutation), self.assertRaises(sources.SourceError):
                 sources.parse_claude(dict(payload, **mutation), now, auth)
+
+    def test_claude_reads_its_own_usage_on_every_system(self):
+        # Claude doesn't need CodexBar, so Windows reads it the same way: npm's claude.cmd launcher, a home from
+        # USERPROFILE (Windows sets no HOME), and SYSTEMROOT, without which a Windows child has no network.
+        auth = {"loggedIn": True, "email": "test@example.invalid", "orgId": "org", "subscriptionType": "max"}
+        payload = {"is_error": False, "num_turns": 0, "subtype": "success",
+                   "result": "Current week (all models): 61% used · resets Nov 22 at 4am (America/New_York)\n"}
         with tempfile.TemporaryDirectory() as temporary:
             home = Path(temporary)
-            exe = home / "claude"
+            exe = home / ("claude.cmd" if os.name == "nt" else "claude")
             exe.touch(); exe.chmod(0o700)
-            scope = sources.scope_for("claude", {"argv": ["claude"], "executable": str(exe)}, {"HOME": str(home)})
+            env = {"USERPROFILE" if os.name == "nt" else "HOME": str(home), "SYSTEMROOT": "C:\\Windows"}
+            scope = sources.scope_for("claude", {"argv": [str(exe)], "executable": str(exe)}, sources.agent_env("claude", env))
+            self.assertEqual(scope["env"]["SYSTEMROOT"], "C:\\Windows")
             with patch.object(sources, "resolve_codexbar", side_effect=AssertionError("direct claude read")), \
                     patch.object(sources, "auth_status", return_value=auth), \
                     patch.object(runtime, "capture", return_value=(0, json.dumps(payload).encode())) as probe:
@@ -1450,6 +2076,19 @@ class UsageTests(unittest.TestCase):
                 self.assertEqual("Percent left." in output, width < 32, (width, output))
                 for line in output.splitlines():
                     self.assertLessEqual(len(line), width, (width, line))
+
+    def test_failed_higher_allowance_login_stays_visible_without_resets(self):
+        now = 1800000000
+        fresh = dict(measured("fresh"), state="Measured", observed_at=now)
+        cached = dict(measured("cached"), state="Last update failed", observed_at=now)
+        for window in cached["windows"]:
+            window["remaining"] = 99
+        for row in (fresh, cached):
+            for window in row["windows"]:
+                window["reset_at"] = now + 3600
+        output = usage.render({"rows": [fresh, cached]}, now=now, width=88)
+        self.assertIn("Waiting for fresh limits: OpenAI", output)
+        self.assertNotIn("99%", output)
 
     def test_stale_resets_on_a_higher_allowance_login_are_not_reported_as_current(self):
         now = 1800000000
@@ -1574,6 +2213,9 @@ class UsageTests(unittest.TestCase):
         self.assertTrue(screen.stop.is_set())
         self.assertEqual(page("Short\n", 20, 40, 10), ("Short", 0))
         self.assertEqual(len(page(output, 0, 20, 1)[0].splitlines()), 1)
+        self.assertEqual(page(output, 0, 20, 1), ("Line 0", 0))
+        self.assertEqual(page(output, 30, 20, 1), ("Line 29", 29))
+        self.assertEqual(page(output, 1, 20, 1, sideways=True), ("Line 1", 1))
         self.assertEqual(fit("你好abcdef", 6), "你好ab")
         self.assertEqual(fit("你好abcdef", 4, column=1), " 好a")
         self.assertEqual(fit("e\u0301xyz", 2, column=1), "xy")
@@ -2037,6 +2679,65 @@ for line in sys.stdin:
                     patch.object(runtime, "process_executable", return_value=str(exe)):
                 scope = usage.verified_scope("herdr", "claude", {"pane_id": "p"})
             self.assertEqual((scope["provider"], scope["executable"]), ("claude", str(exe)))
+
+    @unittest.skipUnless(os.name == "nt", "reads a Windows process's own environment block")
+    def test_windows_agent_environment_and_program_are_read(self):
+        # Without this read, every Codex and Claude tab on Windows showed Account unknown.
+        with tempfile.TemporaryDirectory() as temporary:
+            env = {key: value for key, value in os.environ.items() if key.upper() not in ("HOME", "USERPROFILE")}
+            env.update({"Lantern_Probe": "seen", "HOME": "C:\\elsewhere", "USERPROFILE": temporary})
+            child = subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE, env=env)
+            try:
+                read = runtime.process_environment(child.pid)
+                self.assertEqual(read["LANTERN_PROBE"], "seen")
+                self.assertEqual(os.path.normcase(os.path.realpath(runtime.process_executable(child.pid))),
+                                 os.path.normcase(os.path.realpath(sys.executable)))
+                # Codex takes its home from the profile folder even when USERPROFILE says otherwise; Claude follows
+                # USERPROFILE. An inherited HOME counts for neither. The lookup runs under the changed USERPROFILE,
+                # as it would in a Codex tab, and must still name the real profile.
+                # JSON keeps a non-ASCII profile path intact through the child's console code page.
+                asked = json.loads(subprocess.run(
+                    [sys.executable, "-c", "import json, sys; sys.path.insert(0, sys.argv[1]); "
+                     "import usage_runtime; print(json.dumps(usage_runtime.windows_profile()))", str(ROOT / "bin")],
+                    env=env, capture_output=True, text=True, check=True).stdout)
+                self.assertEqual(os.path.normcase(asked), os.path.normcase(os.environ["USERPROFILE"]))
+                self.assertEqual(sources.agent_home("codex", read), runtime.windows_profile())
+                self.assertEqual(sources.agent_home("claude", read), temporary)
+            finally:
+                child.stdin.close()
+                child.wait()
+        # A 32-bit program's memory has another layout, so it is never read.
+        wow64 = Path(os.environ["SYSTEMROOT"]) / "SysWOW64" / "cmd.exe"
+        if wow64.is_file():
+            child = subprocess.Popen([str(wow64), "/c", "pause"], stdin=subprocess.PIPE, stdout=subprocess.DEVNULL)
+            try:
+                with self.assertRaisesRegex(RuntimeError, "Account unknown"):
+                    runtime.process_environment(child.pid)
+            finally:
+                child.kill()
+                child.wait()
+        # A process Lantern can't open (System, pid 4) is refused.
+        with self.assertRaisesRegex(RuntimeError, "Account unknown"):
+            runtime.process_environment(4)
+
+    @unittest.skipUnless(os.name == "nt", "runs a batch file through cmd.exe")
+    def test_windows_npm_claude_cmd_runs_from_a_plain_folder_and_is_refused_where_npm_cannot(self):
+        # npm's claude.cmd runs through cmd.exe. A folder with a space works; one with "&" breaks npm's own
+        # SET dp0=%~dp0 line, so the pin is refused with a message instead of failing every read.
+        with tempfile.TemporaryDirectory() as temporary:
+            env = {"USERPROFILE": temporary, "SYSTEMROOT": os.environ["SYSTEMROOT"], "COMSPEC": os.environ["COMSPEC"]}
+            for name in ("npm dir", "R&D"):
+                folder = Path(temporary) / name
+                folder.mkdir()
+                (folder / "claude.cmd").write_bytes(b"@echo off\r\necho ran %*\r\n")
+            script = str(Path(temporary) / "npm dir" / "claude.cmd")
+            scope = sources.scope_for("claude", {"argv": [script], "executable": script}, sources.agent_env("claude", env))
+            code, output = runtime.capture([scope["executable"], "auth", "status", "--json"], scope["env"],
+                                           time.monotonic() + 20)
+            self.assertEqual((code, output.decode().strip()), (0, "ran auth status --json"))
+            refused = str(Path(temporary) / "R&D" / "claude.cmd")
+            with self.assertRaisesRegex(sources.SourceError, "^npm's claude.cmd can't run from a path with &"):
+                sources.scope_for("claude", {"argv": [refused], "executable": refused}, sources.agent_env("claude", env))
 
     @unittest.skipIf(os.name == "nt" or not shutil.which("cc"), "needs a C compiler on macOS or Linux")
     def test_program_path_survives_its_file_being_deleted(self):
@@ -3435,6 +4136,74 @@ class DesktopScanTests(unittest.TestCase):
         self.assertEqual(snapshot["rows"], [])
         self.assertEqual(snapshot["membership"], [])
 
+    def test_switched_pinned_login_drops_cached_reading_on_failed_confirmation(self):
+        collector = self.collector()
+        world = desktop_world(())
+        field.write_json(collector.shared / "usage-preferences.json", {"pinned_providers": ["claude"]})
+        cli = self.root / "claude.exe"
+        cli.touch()
+        cli.chmod(0o700)
+        env = {"HOME": str(self.root), "USERPROFILE": str(self.root), "CLAUDE_CONFIG_DIR": str(self.root / "A")}
+        with patch.dict(os.environ, env, clear=True), patch.object(usage.shutil, "which", return_value=str(cli)):
+            self.scan_desktop_pair(collector, world, world)
+            prior, = collector.bindings
+            collector.cache[prior] = {"state": "Measured", "result": dict(measured(), provider="claude")}
+            os.environ["CLAUDE_CONFIG_DIR"] = str(self.root / "B")
+            self.scan_desktop_pair(collector, world, subprocess.TimeoutExpired("desktop read", 2))
+            self.assertNotIn(prior, collector.bindings)
+            self.assertNotIn(prior, collector.cache)
+
+    def test_rotated_pool_key_cannot_reuse_cache_after_failed_confirmation(self):
+        collector = self.collector()
+        world = desktop_world(())
+        env = {"LANTERN_TEAMCLAUDE_URL": "https://pool.example", "LANTERN_TEAMCLAUDE_API_KEY": "old"}
+        with patch.dict(os.environ, env, clear=True):
+            self.scan_desktop_pair(collector, world, world)
+            prior = sources.configured_teamclaude_scope(os.environ)["key"]
+            self.assertIn(prior, collector.bindings)
+            collector.cache[prior] = {"state": "Measured", "result": dict(measured(), provider="teamclaude")}
+            os.environ["LANTERN_TEAMCLAUDE_API_KEY"] = "new"
+            self.scan_desktop_pair(collector, world, subprocess.TimeoutExpired("desktop read", 2))
+            self.assertNotIn(prior, collector.bindings)
+            self.assertNotIn(prior, collector.cache)
+
+    def test_configured_login_without_tabs_needs_a_current_stamp_on_failed_confirmation(self):
+        collector = self.collector()
+        world = desktop_world(())
+        config = self.root / "fugu.config.toml"
+        config.write_text("first")
+        scope = {"key": "old", "provider": "fugu", "files": [str(config)]}
+        stamp = sources.current_stamp
+        scope["stamp"] = stamp(scope)
+        timeout = subprocess.TimeoutExpired("desktop read", 2)
+        with logins(), patch.object(sources, "current_stamp", side_effect=stamp), \
+                patch.object(sources, "configured_fugu_scope", return_value=scope):
+            self.scan_desktop_pair(collector, world, world)
+            collector.cache["old"] = {"state": "Measured", "result": dict(measured(), provider="fugu")}
+            self.scan_desktop_pair(collector, world, timeout)
+            self.assertTrue(collector.write()["rows"])
+            config.write_text("different account")
+            self.scan_desktop_pair(collector, world, timeout)
+            self.assertEqual(collector.write()["rows"], [])
+            self.assertNotIn("old", collector.cache)
+
+    def test_excluding_codex_retains_a_fugu_profile_only(self):
+        collector = self.collector()
+        world = desktop_world(("codex", "codex"))
+        world.terminals["term0"]["foreground"]["argv"] += ["-p", "fugu"]
+        field.write_json(collector.shared / "usage-preferences.json", {"excluded_providers": ["codex"]})
+
+        def local_scope(provider, process, env):
+            service = "fugu" if "fugu" in process["argv"] else provider
+            return {"key": service, "provider": service, "stamp": "stamp"}
+
+        with logins(), patch.object(sources, "scope_for", side_effect=local_scope), \
+                patch.object(collector.pool, "submit") as submit:
+            self.scan_desktop_pair(collector, world, world)
+            collector.schedule()
+            self.assertEqual([call.args[1]["provider"] for call in submit.call_args_list], ["fugu"])
+            self.assertEqual(collector.bindings["fugu"]["tabs"], {"t0"})
+
     def test_configured_binding_with_a_changed_stamp_is_removed_after_last_tab(self):
         collector = self.collector()
         world = desktop_world(argv=["codex", "-p", "fugu"])
@@ -3456,6 +4225,25 @@ class DesktopScanTests(unittest.TestCase):
                 self.scan_desktop_pair(collector, world, subprocess.TimeoutExpired("desktop read", 2))
         self.assertEqual(collector.bindings, {})
         self.assertNotIn("old", collector.cache)
+
+    def test_pool_exclusion_and_rotation_drop_cached_rows_during_timeout(self):
+        collector = self.collector()
+        world = desktop_world(argv=["codex"])
+        env = {"LANTERN_TEAMCLAUDE_URL": "https://proxy.example.com", "LANTERN_TEAMCLAUDE_API_KEY": "fixture"}
+        with logins(stamps=lambda scope: scope.get("stamp", "fixture")), patch.dict(os.environ, env), patch.object(sources, "scope_for", side_effect=sources.SourceError("Account unknown")):
+            self.scan_desktop_pair(collector, world, world)
+            old = set(collector.bindings)
+            self.assertEqual(len(old), 2)
+            for key in old:
+                collector.cache[key] = {"state": "Measured", "result": {"account": key, "provider": collector.bindings[key]["scope"].get("row", "teamclaude"), "windows": [], "observed_at": time.time()}}
+            field.write_json(collector.shared / "usage-preferences.json", {"excluded_providers": ["codex"]})
+            self.scan_desktop_pair(collector, world, subprocess.TimeoutExpired("desktop read", 2))
+            self.assertEqual(len(collector.bindings), 1)
+            self.assertFalse(any(row["provider"] == "teamclaude_codex" for row in collector.write()["rows"]))
+            os.environ["LANTERN_TEAMCLAUDE_API_KEY"] = "rotated"
+            self.scan_desktop_pair(collector, world, subprocess.TimeoutExpired("desktop read", 2))
+            self.assertFalse(old & set(collector.bindings))
+            self.assertFalse(old & set(collector.cache))
 
     def test_excluded_provider_drops_and_pinned_provider_survives_confirmation_failure(self):
         collector = self.collector()
