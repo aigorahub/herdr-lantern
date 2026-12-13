@@ -1,11 +1,13 @@
 """Enable and manage Copy terminal ID on Herdr desktop tabs."""
 from __future__ import annotations
 
+from itertools import count
 import json
 import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import tempfile
 from typing import Callable
 
@@ -68,17 +70,29 @@ def shipped_inventory(home: Path) -> tuple[set[str], set[str]]:
     return layouts, mods
 
 
+def copy_names(base: str, source: str):
+    yield base
+    yield f"{source}-lantern"
+    for index in count(2):
+        yield f"{base}-{index}"
+
+
+def check_name(name: str) -> str:
+    # A layout or mod name is a single file name in the desktop app's home.
+    if not isinstance(name, str) or not name or name in (".", "..") or "/" in name or "\\" in name or Path(name).drive:
+        raise TabCopyUnsupported("Invalid desktop layout or mod name")
+    return name
+
+
 def free_layout_name(home: Path, source: str, shipped_layouts: set[str]) -> str:
     settings = field.read_json(home / "settings.json", {})
     saved = settings.get("layouts") if isinstance(settings, dict) else {}
     saved_names = set(saved) if isinstance(saved, dict) else set()
-    candidates = [f"my-{source}", f"{source}-lantern", *(f"my-{source}-{i}" for i in range(2, 100))]
-    for candidate in candidates:
+    for candidate in copy_names(f"my-{source}", source):
         if (candidate not in shipped_layouts and candidate not in saved_names
-                and not (home / "layouts" / f"{candidate}.json").exists()
-                and not (home / "layouts" / ".state" / f"{candidate}.json").exists()):
+                and not os.path.lexists(home / "layouts" / f"{candidate}.json")
+                and not os.path.lexists(home / "layouts" / ".state" / f"{candidate}.json")):
             return candidate
-    raise RuntimeError(f"No free personal layout name available for {source}")
 
 
 def free_mod_name(home: Path, source: str, role: str, shipped_mods: set[str]) -> str:
@@ -86,11 +100,9 @@ def free_mod_name(home: Path, source: str, role: str, shipped_mods: set[str]) ->
         base = "my-menu" if source == "menu" else f"my-{source}"
     else:
         base = "my-tabs" if source in {"sheet-tabs", "tabs"} else f"my-{source}"
-    candidates = [base, f"{source}-lantern", *(f"{base}-{i}" for i in range(2, 100))]
-    for candidate in candidates:
-        if candidate not in shipped_mods and not (home / "mods" / candidate).exists():
+    for candidate in copy_names(base, source):
+        if candidate not in shipped_mods and not os.path.lexists(home / "mods" / candidate):
             return candidate
-    raise RuntimeError(f"No free personal mod name available for {source}")
 
 
 def find_tabs_block(node: object) -> dict | None:
@@ -338,13 +350,9 @@ def patch_tab_js(source: str, menu_mod: str) -> str:
                 "            }\n"
                 "          }\n"
                 "        })\n"
-                '        .on_mouse_up("left", (_e, cx) => {\n'
-                "          if (this.copyPress) {\n"
-                "            this.copyPress = false;\n"
-                "            cx.stop_propagation();\n"
-                "            return;\n"
-                "          }\n"
-                '          run("tab.select", { id: c.id });\n'
+                "        .on_click(() => {\n"
+                '          if (!this.copyPress) run("tab.select", { id: c.id });\n'
+                "          this.copyPress = false;\n"
                 "        })"
                 f'{match.group(3)}(_e, cx) => cx.stop_propagation() || {match.group(4).lstrip()}'
             )
@@ -369,19 +377,19 @@ def read_app_status(run_fn: Callable[[list[str]], str], app_bin: str) -> dict | 
 
 
 def inspect_layout(home: Path, layout_name: str) -> tuple[dict, dict, str, str, str, str]:
-    layout_path = home / "layouts" / f"{layout_name}.json"
+    layout_path = home / "layouts" / f"{check_name(layout_name)}.json"
     if not layout_path.is_file():
         raise TabCopyUnsupported(f"Layout file not found: {layout_path}")
     tree = json.loads(layout_path.read_text(encoding="utf-8"))
     tabs_block = find_tabs_block(tree)
     if tabs_block is None:
         raise TabCopyUnsupported(f"Layout '{layout_name}' has no tabs block")
-    tab_mod = tabs_block["content"]["mod"]
+    tab_mod = check_name(tabs_block["content"]["mod"])
     tab_path = home / "mods" / tab_mod / "main.js"
     if not tab_path.is_file():
         raise TabCopyUnsupported(f"Tab mod file not found: {tab_path}")
     tab_js = tab_path.read_text(encoding="utf-8")
-    menu_mod = find_tab_menu_mod(tab_js)
+    menu_mod = check_name(find_tab_menu_mod(tab_js))
     menu_path = home / "mods" / menu_mod / "main.js"
     if not menu_path.is_file():
         raise TabCopyUnsupported(f"Menu mod file not found: {menu_path}")
@@ -406,6 +414,8 @@ def tab_copy_status(state: Path, run_fn: Callable[[list[str]], str], app_bin: st
     if status is None:
         raise RuntimeError("Herdr desktop status did not report an active layout")
     active_layout = status["layout"]
+    if record.get("active_layout") != active_layout:
+        record = {"disabled": record.get("disabled", False)}
     shipped_layouts, shipped_mods = shipped_inventory(home)
     try:
         tree, _, tab_mod, tab_js, menu_mod, menu_js = inspect_layout(home, active_layout)
@@ -424,7 +434,7 @@ def tab_copy_status(state: Path, run_fn: Callable[[list[str]], str], app_bin: st
         and is_tab_mod_patched(tab_js, menu_mod)
         and is_menu_mod_patched(menu_js)
     )
-    original = recorded_original_layout(record, tree)
+    original = recorded_original_layout(record, tree) if enabled else None
     result = {
         "enabled": enabled,
         "disabled": bool(record.get("disabled")),
@@ -455,7 +465,7 @@ def enable_tab_copy(state: Path, run_fn: Callable[[list[str]], str],
         raise RuntimeError("Herdr desktop status did not report an active layout")
 
     active_layout = status["layout"]
-    before_errors = set(status.get("errors") or ())
+    before_errors = status.get("errors") or ()
     shipped_layouts, shipped_mods = shipped_inventory(home)
     tree, _, source_tab_mod, tab_js, source_menu_mod, menu_js = inspect_layout(home, active_layout)
 
@@ -467,7 +477,7 @@ def enable_tab_copy(state: Path, run_fn: Callable[[list[str]], str],
         if record.get("disabled") and not auto:
             record["disabled"] = False
             field.write_json(state / "tab-copy.json", record)
-        original = recorded_original_layout(record, tree)
+        original = recorded_original_layout(record if record.get("active_layout") == active_layout else {}, tree)
         result = {
             "status": "already_enabled",
             "active_layout": active_layout,
@@ -479,122 +489,96 @@ def enable_tab_copy(state: Path, run_fn: Callable[[list[str]], str],
             result["revert_command"] = f"herdr-app do layout.switch --name {original}"
         return result
 
-    planned_menu = (free_mod_name(home, source_menu_mod, "menu", shipped_mods)
-                    if source_menu_mod in shipped_mods else source_menu_mod)
-    planned_tab = (free_mod_name(home, source_tab_mod, "tabs", shipped_mods)
-                   if source_tab_mod in shipped_mods else source_tab_mod)
-
-    # Validate transformations in memory before cloning or editing any files.
-    patched_menu_preview = patch_menu_js(menu_js)
+    # Personal mods can be shared by several layouts. Patch only new clones.
+    planned_menu = free_mod_name(home, source_menu_mod, "menu", shipped_mods)
+    planned_tab = free_mod_name(home, source_tab_mod, "tabs", shipped_mods)
+    target_layout = free_layout_name(home, active_layout, shipped_layouts)
+    layout_path = home / "layouts" / f"{target_layout}.json"
+    patch_menu_js(menu_js)
     patch_tab_js(tab_js, planned_menu)
 
     created_dirs: list[Path] = []
-    backups: list[tuple[Path, str]] = []
-    try:
-        if source_menu_mod in shipped_mods:
-            reply = app_fn("mod.clone", **{"name": source_menu_mod, "as": planned_menu})
-            target_menu = reply.get("name") or reply.get("mod") or planned_menu
-            created_dirs.append(home / "mods" / target_menu)
-            target_menu_path = home / "mods" / target_menu / "main.js"
-            patched_menu = patch_menu_js(target_menu_path.read_text(encoding="utf-8"))
-        else:
-            target_menu = source_menu_mod
-            target_menu_path = home / "mods" / target_menu / "main.js"
-            backups.append((target_menu_path, menu_js))
-            patched_menu = patched_menu_preview
-        write_text_atomic(target_menu_path, patched_menu)
-        run_fn([app_bin, "check", str(home / "mods" / target_menu)])
+    layout_created = False
+    clone_started = False
 
-        if source_tab_mod in shipped_mods:
-            reply = app_fn("mod.clone", **{"name": source_tab_mod, "as": planned_tab})
-            target_tab = reply.get("name") or reply.get("mod") or planned_tab
-            created_dirs.append(home / "mods" / target_tab)
-            target_tab_path = home / "mods" / target_tab / "main.js"
-            patched_tab = patch_tab_js(target_tab_path.read_text(encoding="utf-8"), target_menu)
-        else:
-            target_tab = source_tab_mod
-            target_tab_path = home / "mods" / target_tab / "main.js"
-            backups.append((target_tab_path, tab_js))
-            patched_tab = patch_tab_js(tab_js, target_menu)
-        write_text_atomic(target_tab_path, patched_tab)
-        run_fn([app_bin, "check", str(home / "mods" / target_tab)])
+    def clone(kind: str, source: str, name: str, path: Path) -> None:
+        if os.path.lexists(path):
+            raise RuntimeError(f"Desktop {kind} already exists: {name}")
+        reply = app_fn(f"{kind}.clone", **{"name": source, "as": name})
+        # Only the requested, previously unused destination can belong to this attempt.
+        if (not isinstance(reply, dict) or reply.get("ok") is False
+                or any(reply.get(key, name) != name for key in ("name", kind))
+                or path.is_symlink() or not path.exists()):
+            raise RuntimeError(f"Herdr did not confirm the requested {kind} copy: {name}")
+
+    def install_mod(source: str, name: str, patch: Callable[[str], str]) -> None:
+        folder = home / "mods" / name
+        clone("mod", source, name, folder)
+        created_dirs.append(folder)
+        script = folder / "main.js"
+        write_text_atomic(script, patch(script.read_text(encoding="utf-8")))
+        run_fn([app_bin, "check", str(folder)])
+
+    def current() -> dict:
+        view = read_app_status(run_fn, app_bin)
+        if view is None:
+            raise RuntimeError("Herdr did not report an active layout")
+        return view
+
+    try:
+        install_mod(source_menu_mod, planned_menu, patch_menu_js)
+        install_mod(source_tab_mod, planned_tab, lambda raw: patch_tab_js(raw, planned_menu))
+        if current()["layout"] != active_layout:
+            raise RuntimeError("The active layout changed during tab copy setup")
+
+        # Herdr switches layouts as part of cloning, before we can edit the new file.
+        clone_started = True
+        clone("layout", active_layout, target_layout, layout_path)
+        layout_created = True
+        target_tree = json.loads(layout_path.read_text(encoding="utf-8"))
+        block = find_tabs_block(target_tree)
+        if block is None or block["content"]["mod"] != source_tab_mod:
+            raise RuntimeError("The copied layout does not have the expected tab bar")
+        block["content"]["mod"] = planned_tab
+        write_text_atomic(layout_path, json.dumps(target_tree, indent=2) + "\n")
+        after = current()
+        if after["layout"] == active_layout:
+            app_fn("layout.switch", name=target_layout)
+            after = current()
+        if after["layout"] != target_layout:
+            raise RuntimeError("Herdr did not switch to the copied layout")
+        errors = [str(err) for err in (after.get("errors") or ()) if err not in before_errors]
+        if errors:
+            raise RuntimeError("Herdr reported layout/mod errors: " + "; ".join(errors))
+        saved = {
+            "disabled": False,
+            "original_layout": active_layout,
+            "active_layout": target_layout,
+            "tab_mod": planned_tab,
+            "menu_mod": planned_menu,
+        }
+        field.write_json(state / "tab-copy.json", saved)
     except BaseException:
-        for path, original_text in reversed(backups):
+        if clone_started:
+            # Keep all files if the copy may still be active, even after a timeout.
             try:
-                write_text_atomic(path, original_text)
-            except OSError:
-                pass
+                live = current()["layout"]
+                if live == target_layout and layout_created:
+                    app_fn("layout.switch", name=active_layout)
+                    live = current()["layout"]
+                if live != active_layout:
+                    raise RuntimeError("The original layout is not active")
+                if layout_created:
+                    layout_path.unlink(missing_ok=True)
+            except (RuntimeError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
+                raise RuntimeError(f"Could not confirm rollback. Kept the desktop copies: {exc}") from exc
         for folder in reversed(created_dirs):
             shutil.rmtree(folder, ignore_errors=True)
         raise
-
-    if active_layout in shipped_layouts:
-        original_layout = active_layout
-    else:
-        saved_original = record.get("original_layout")
-        original_layout = saved_original if isinstance(saved_original, str) and saved_original else active_layout
-
-    layout_backup: tuple[Path, str] | None = None
-    cloned_layout_path: Path | None = None
-    if active_layout in shipped_layouts:
-        planned_layout = free_layout_name(home, active_layout, shipped_layouts)
-        reply = app_fn("layout.clone", **{"name": active_layout, "as": planned_layout})
-        target_layout = reply.get("name") or reply.get("layout") or planned_layout
-        target_layout_path = home / "layouts" / f"{target_layout}.json"
-        cloned_layout_path = target_layout_path
-        target_tree = json.loads(target_layout_path.read_text(encoding="utf-8"))
-    else:
-        target_layout = active_layout
-        target_layout_path = home / "layouts" / f"{target_layout}.json"
-        layout_backup = (target_layout_path, target_layout_path.read_text(encoding="utf-8"))
-        target_tree = tree
-
-    try:
-        target_tabs_block = find_tabs_block(target_tree)
-        if target_tabs_block is None:
-            raise RuntimeError(f"Cloned layout '{target_layout}' has no tabs block")
-        target_tabs_block["content"]["mod"] = target_tab
-        write_text_atomic(target_layout_path, json.dumps(target_tree, indent=2) + "\n")
-
-        after = read_app_status(run_fn, app_bin) or {}
-        if after.get("layout") != target_layout:
-            app_fn("layout.switch", name=target_layout)
-            after = read_app_status(run_fn, app_bin) or {}
-        new_errors = [err for err in (after.get("errors") or ()) if err not in before_errors]
-        if new_errors:
-            raise RuntimeError("Herdr reported layout/mod errors: " + "; ".join(str(e) for e in new_errors))
-    except BaseException:
-        if layout_backup is not None:
-            try:
-                write_text_atomic(layout_backup[0], layout_backup[1])
-            except OSError:
-                pass
-        if target_layout != original_layout:
-            try:
-                app_fn("layout.switch", name=original_layout)
-            except BaseException:
-                pass
-        if cloned_layout_path is not None:
-            cloned_layout_path.unlink(missing_ok=True)
-        raise
-
-    saved = {
-        "disabled": False,
-        "original_layout": original_layout,
-        "active_layout": target_layout,
-        "source_tab_mod": source_tab_mod,
-        "tab_mod": target_tab,
-        "source_menu_mod": source_menu_mod,
-        "menu_mod": target_menu,
-    }
-    field.write_json(state / "tab-copy.json", saved)
     return {
         "status": "enabled",
-        "active_layout": target_layout,
-        "original_layout": original_layout,
-        "tab_mod": target_tab,
-        "menu_mod": target_menu,
-        "revert_command": f"herdr-app do layout.switch --name {original_layout}",
+        **saved,
+        "revert_command": f"herdr-app do layout.switch --name {active_layout}",
     }
 
 
@@ -603,32 +587,29 @@ def revert_tab_copy(state: Path, app_fn: Callable[..., dict],
                     run_fn: Callable[[list[str]], str] | None = None,
                     app_bin: str = "herdr-app",
                     home: Path | None = None) -> dict:
-    home = home or app_home()
     record = field.read_json(state / "tab-copy.json", {})
-    active = None
+    target = layout_name
+    if target is None:
+        if run_fn is None:
+            target = recorded_original_layout(record)
+        else:
+            current = tab_copy_status(state, run_fn, app_bin, home)
+            if (current["enabled"] and
+                    (current["active_layout"] != record.get("active_layout")
+                     or (current["tab_mod"] == record.get("tab_mod")
+                         and current["menu_mod"] == record.get("menu_mod")))):
+                target = current["original_layout"]
+            elif current["disabled"] and current["active_layout"] == record.get("original_layout"):
+                return {"status": "reverted", "active_layout": current["active_layout"], "disabled": True}
+    if not target:
+        raise RuntimeError("No matching active copy. Pass --layout <name> to select a layout")
+    app_fn("layout.switch", name=check_name(target))
     if run_fn is not None:
-        status = read_app_status(run_fn, app_bin)
-        active = status.get("layout") if isinstance(status, dict) else None
-    target = layout_name or recorded_original_layout(record)
-    if not target and isinstance(active, str) and (home / "layouts" / f"{active}.json").is_file():
-        tree = field.read_json(home / "layouts" / f"{active}.json", {})
-        target = recorded_original_layout(record, tree if isinstance(tree, dict) else None)
-    if not isinstance(target, str) or not target:
-        raise RuntimeError("No original layout recorded; pass --layout <name> to revert")
-    source_tab = record.get("source_tab_mod")
-    if (layout_name is None and target == record.get("active_layout")
-            and isinstance(source_tab, str) and source_tab
-            and (home / "layouts" / f"{target}.json").is_file()):
-        layout_path = home / "layouts" / f"{target}.json"
-        tree = json.loads(layout_path.read_text(encoding="utf-8"))
-        tabs_block = find_tabs_block(tree)
-        if tabs_block is not None:
-            tabs_block["content"]["mod"] = source_tab
-            write_text_atomic(layout_path, json.dumps(tree, indent=2) + "\n")
-    else:
-        app_fn("layout.switch", name=target)
+        after = read_app_status(run_fn, app_bin)
+        if not after or after["layout"] != target:
+            raise RuntimeError("Herdr did not confirm the requested layout")
     record["disabled"] = True
-    record.setdefault("original_layout", target)
+    record["original_layout"] = target
     field.write_json(state / "tab-copy.json", record)
     return {"status": "reverted", "active_layout": target, "disabled": True}
 
@@ -644,5 +625,5 @@ def auto_enable_tab_copy(state: Path, run_fn: Callable[[list[str]], str],
         if "has no tabs block" in str(exc):
             return []
         return [f"Tab terminal ID copy was skipped: {exc}"]
-    except (RuntimeError, OSError, ValueError, KeyError) as exc:
+    except (RuntimeError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         return [f"Tab terminal ID copy was not applied: {field.clean(exc, 240)}"]

@@ -1030,25 +1030,36 @@ export default class TerminalsBar extends View {
 """)
 
     def test_tab_copy_clones_shipped_layouts_and_preserves_existing_names_and_revert_choice(self):
-        for start_layout, tab_mod in (("main", "sheet-tabs"), ("classic", "tabs"), ("terminals", "terminals-bar")):
+        for start_layout, tab_mod in (("main", "sheet-tabs"), ("classic", "tabs"), ("terminals", "terminals-bar"),
+                                      ("personal", "custom-tabs")):
             with self.subTest(layout=start_layout), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 home, state = root / "herdr-app", root / "state"
                 state.mkdir()
                 self.seed_herdr_app_home(home)
-                if start_layout == "classic":
-                    (home / "layouts/classic.json").write_text(json.dumps({
+                if start_layout == "personal":
+                    shutil.copytree(home / "mods/sheet-tabs", home / "mods/custom-tabs")
+                    shutil.copytree(home / "mods/menu", home / "mods/custom-menu")
+                    script = home / "mods/custom-tabs/main.js"
+                    script.write_text(script.read_text(encoding="utf-8").replace('mod: "menu"', 'mod: "custom-menu"'))
+                    desktop.field.write_json(state / "tab-copy.json",
+                                             {"active_layout": "old-clone", "original_layout": "main"})
+                if start_layout in ("classic", "personal"):
+                    (home / "layouts" / f"{start_layout}.json").write_text(json.dumps({
                         "id": "root", "type": "column", "children": [
-                            {"id": "tabs", "type": "block", "content": {"mod": "tabs"}},
+                            {"id": "tabs", "type": "block", "content": {"mod": tab_mod}},
                         ],
                     }))
                 # Reserve my-main in settings.json so main must pick the next free layout name.
                 (home / "settings.json").write_text(json.dumps({"layouts": {"my-main": {"pane_gaps": "4"}}}))
                 shipped_snapshots = {
-                    rel: (home / rel).read_text()
+                    rel: (home / rel).read_text(encoding="utf-8")
                     for rel in ("layouts/main.json", "layouts/terminals.json", "mods/menu/main.js",
                                 "mods/sheet-tabs/main.js", "mods/tabs/main.js", "mods/terminals-bar/main.js")
                 }
+                if start_layout == "personal":
+                    for rel in ("layouts/personal.json", "mods/custom-tabs/main.js", "mods/custom-menu/main.js"):
+                        shipped_snapshots[rel] = (home / rel).read_text(encoding="utf-8")
                 active = {"layout": start_layout, "errors": ["layout mac-studio: unreachable"]}
                 calls = []
 
@@ -1066,7 +1077,7 @@ export default class TerminalsBar extends View {
                         shutil.copytree(home / "mods" / params["name"], home / "mods" / params["as"])
                         return {"ok": True}
                     if command == "layout.clone":
-                        tree = json.loads((home / "layouts" / f"{params['name']}.json").read_text())
+                        tree = json.loads((home / "layouts" / f"{params['name']}.json").read_text(encoding="utf-8"))
                         tree["cloned_from"] = {"name": params["name"], "version": "0.1.21"}
                         (home / "layouts" / f"{params['as']}.json").write_text(json.dumps(tree))
                         active["layout"] = params["as"]
@@ -1081,13 +1092,13 @@ export default class TerminalsBar extends View {
                 if start_layout == "main":
                     self.assertEqual(result["active_layout"], "main-lantern")
                 for rel, before in shipped_snapshots.items():
-                    self.assertEqual((home / rel).read_text(), before, rel)
+                    self.assertEqual((home / rel).read_text(encoding="utf-8"), before, rel)
 
                 status = desktop.tab_copy.tab_copy_status(state, fake_run, desktop.APP, home=home)
                 self.assertTrue(status["enabled"])
                 self.assertEqual(status["original_layout"], start_layout)
-                patched_tab = (home / "mods" / result["tab_mod"] / "main.js").read_text()
-                patched_menu = (home / "mods" / result["menu_mod"] / "main.js").read_text()
+                patched_tab = (home / "mods" / result["tab_mod"] / "main.js").read_text(encoding="utf-8")
+                patched_menu = (home / "mods" / result["menu_mod"] / "main.js").read_text(encoding="utf-8")
                 self.assertIn("function tabAddress(tabId)", patched_tab)
                 self.assertIn("cx.write_to_clipboard(address)", patched_tab)
                 self.assertIn('"Copy terminal ID"', patched_menu)
@@ -1095,12 +1106,17 @@ export default class TerminalsBar extends View {
                 if tab_mod != "terminals-bar":
                     self.assertIn('mod: "new-menu"', patched_tab)
 
+                if tab_mod == "terminals-bar":
+                    self.assertIn(".on_click(", patched_tab)
                 before_calls = len(calls)
                 again = desktop.tab_copy.enable_tab_copy(state, fake_run, fake_app, desktop.APP, home=home)
                 self.assertEqual(again["status"], "already_enabled")
                 self.assertEqual(len(calls), before_calls)
 
-                reverted = desktop.tab_copy.revert_tab_copy(state, fake_app, home=home)
+                reverted = desktop.tab_copy.revert_tab_copy(
+                    state, fake_app, home=home, run_fn=fake_run, app_bin=desktop.APP)
+                for rel, before in shipped_snapshots.items():
+                    self.assertEqual((home / rel).read_text(encoding="utf-8"), before, rel)
                 self.assertEqual((reverted["active_layout"], active["layout"]), (start_layout, start_layout))
                 self.assertEqual(desktop.tab_copy.auto_enable_tab_copy(state, fake_run, fake_app, desktop.APP, home=home), [])
                 self.assertEqual(active["layout"], start_layout)
@@ -1140,6 +1156,46 @@ export default class TerminalsBar extends View {
             self.assertFalse((home / "mods/my-tabs").exists())
             self.assertFalse(any(cmd.startswith("layout.") for cmd, _ in calls))
 
+    def test_tab_copy_setup_does_not_take_ownership_of_an_existing_mod_or_a_failed_switch(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home, state = Path(tmp) / "app", Path(tmp) / "state"
+            self.seed_herdr_app_home(home)
+            active = {"layout": "main"}
+            shipped = (home / "mods/menu/main.js").read_bytes()
+
+            def run(argv):
+                return json.dumps(active) if argv[1] == "status" else "ok"
+
+            def clone(command, **args):
+                if command == "mod.clone":
+                    shutil.copytree(home / "mods" / args["name"], home / "mods" / args["as"])
+                elif command == "layout.clone":
+                    shutil.copyfile(home / "layouts/main.json", home / "layouts" / (args["as"] + ".json"))
+                else:
+                    self.assertEqual(command, "layout.switch")
+                return {"ok": True}
+
+            with self.assertRaises(RuntimeError):
+                desktop.tab_copy.enable_tab_copy(state, run, lambda *a, **kw: {"name": "menu"},
+                                                 desktop.APP, home=home)
+            self.assertEqual((home / "mods/menu/main.js").read_bytes(), shipped)
+            with self.assertRaises(RuntimeError):
+                desktop.tab_copy.enable_tab_copy(state, run, clone, desktop.APP, home=home)
+            self.assertFalse((state / "tab-copy.json").exists())
+            self.assertFalse((home / "mods/my-menu").exists())
+            self.assertFalse((home / "mods/my-tabs").exists())
+            self.assertFalse((home / "layouts/my-main.json").exists())
+
+    def test_tab_copy_open_reports_a_desktop_timeout_as_a_notice(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home = Path(tmp)
+            self.seed_herdr_app_home(home)
+            def timeout(argv):
+                raise subprocess.TimeoutExpired(argv, 15)
+            notices = desktop.tab_copy.auto_enable_tab_copy(home / "state", timeout, self.fail,
+                                                            desktop.APP, home=home)
+            self.assertEqual(len(notices), 1)
+
     @unittest.skipUnless(shutil.which("herdr-app") and (Path.home() / ".config/herdr-app/mods/menu/main.js").is_file(),
                          "Installed Herdr desktop mods required")
     def test_tab_copy_patched_mods_pass_real_herdr_app_check(self):
@@ -1158,7 +1214,8 @@ export default class TerminalsBar extends View {
 
             shutil.copytree(real / "mods/menu", home / "mods/my-menu")
             (home / "mods/my-menu/main.js").write_text(
-                desktop.tab_copy.patch_menu_js((home / "mods/my-menu/main.js").read_text()))
+                desktop.tab_copy.patch_menu_js((home / "mods/my-menu/main.js").read_text(encoding="utf-8")),
+                encoding="utf-8")
             checked = subprocess.run([binary, "check", str(home / "mods/my-menu")],
                                      env=env, capture_output=True, text=True, timeout=15)
             self.assertEqual(checked.returncode, 0, checked.stderr or checked.stdout)
@@ -1167,8 +1224,8 @@ export default class TerminalsBar extends View {
                 if not (real / "mods" / src).is_dir():
                     continue
                 shutil.copytree(real / "mods" / src, home / "mods" / dst)
-                raw = (home / "mods" / dst / "main.js").read_text().replace(f"mods/{src}/", f"mods/{dst}/")
-                (home / "mods" / dst / "main.js").write_text(desktop.tab_copy.patch_tab_js(raw, "my-menu"))
+                raw = (home / "mods" / dst / "main.js").read_text(encoding="utf-8").replace(f"mods/{src}/", f"mods/{dst}/")
+                (home / "mods" / dst / "main.js").write_text(desktop.tab_copy.patch_tab_js(raw, "my-menu"), encoding="utf-8")
                 checked = subprocess.run([binary, "check", str(home / "mods" / dst)],
                                          env=env, capture_output=True, text=True, timeout=15)
                 self.assertEqual(checked.returncode, 0, checked.stderr or checked.stdout)

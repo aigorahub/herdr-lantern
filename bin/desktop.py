@@ -1010,20 +1010,23 @@ def tab_copy_command(args: list[str]) -> dict:
             index += 2
         else:
             raise RuntimeError(usage)
+    if action not in ("enable", "status", "revert") or (layout_name is not None and action != "revert"):
+        raise RuntimeError(usage)
     state = state_dir()
-    if action == "enable":
-        if layout_name is not None:
-            raise RuntimeError(usage)
+    if action == "status":
+        return tab_copy.tab_copy_status(state, run, APP)
+    # Automatic setup already holds open.lock while cloning the active layout.
+    lock = runtime.FileLock(state / "open.lock")
+    try:
+        if not lock.acquire():
+            raise RuntimeError("Lantern is already opening or changing the tab bar")
+        if action == "revert":
+            return tab_copy.revert_tab_copy(state, app, layout_name=layout_name, run_fn=run, app_bin=APP)
         result = tab_copy.enable_tab_copy(state, run, app, APP)
         assert result is not None
         return result
-    if action == "status":
-        if layout_name is not None:
-            raise RuntimeError(usage)
-        return tab_copy.tab_copy_status(state, run, APP)
-    if action == "revert":
-        return tab_copy.revert_tab_copy(state, app, layout_name=layout_name, run_fn=run, app_bin=APP)
-    raise RuntimeError(usage)
+    finally:
+        lock.close()
 
 
 def watch_readout(argv: list[str]) -> None:
