@@ -986,7 +986,9 @@ class MonitorTests(unittest.TestCase):
             if args == ["capabilities"]:
                 data = self.cap
             elif args == ["job", "list"]:
-                data = dict(jobs=self.jobs, project_pause=self.cap.get("project_pause"))
+                data = dict(jobs=self.jobs, project_pause=self.cap.get("project_pause"), passovers=self.cap.get("passovers"))
+            elif args[:2] == ["job", "show"]:
+                data = dict(job=next(job for job in self.jobs if job["uid"] == args[2]))
             elif args[:2] == ["run", "show"]:
                 data = dict(run=self.runs[args[2]])
             elif args[:2] == ["run", "list"]:
@@ -1034,6 +1036,129 @@ class MonitorTests(unittest.TestCase):
     def report(self, message="Checked outstanding work"):
         import kata_runtime
         kata_runtime.report(self.state, [next(iter(self.runs)), "succeeded", message])
+
+    def schedule(self, trigger, confirm=True):
+        import kata_runtime
+        uid = f"{len(self.jobs)+1:026}"
+        job = dict(uid=uid, name="Check PRs", definition_event_uid="event", created_at="2026-12-14T13:00:00Z",
+                   definition=dict(self.definition, enabled=False, trigger=trigger))
+        self.jobs.append(job)
+        if confirm:
+            source = self.state / "job.json"
+            local = self.state / "request"
+            status.write_json(source, {"definition": job["definition"]})
+            local.write_text("Check open PRs")
+            with redirect_stdout(io.StringIO()) as output:
+                kata_runtime.trust(self.state, [uid, source, local])
+            self.assertNotIn("IGNORE", output.getvalue())
+        job["definition"]["enabled"] = True
+        return job
+
+    def test_clock_times_cross_new_york_gap_repeat_and_weekend(self):
+        import kata_runtime
+        try:
+            status.ZoneInfo("America/New_York")
+        except status.ZoneInfoNotFoundError:
+            self.skipTest("no zone data")
+        for cron, after, expected in (
+                ("0 9 * * 1-5", "03-06T14:00", "03-09T13:00"),
+                ("30 2 * * *", "03-08T06:00", "03-08T07:30"),
+                ("30 1 * * *", "11-01T05:00", "11-01T05:30"),
+                ("30 1 * * *", "11-01T05:30", "11-01T06:30")):
+            trigger = dict(kind="cron", cron=cron, timezone="America/New_York")
+            spec = kata_runtime.supported(dict(definition=dict(self.definition, trigger=trigger)), self.target)
+            instant = kata_runtime.next_after(spec, datetime.fromisoformat("2026-" + after + "+00:00").timestamp())
+            self.assertEqual(datetime.fromtimestamp(instant, timezone.utc).strftime("%m-%dT%H:%M"), expected)
+
+    def test_same_minute_waits_for_report_and_retries_only_unserved_jobs(self):
+        import kata_runtime
+        self.now = 1797256801
+        feed = status.ScheduleFeed(None)
+        feed.started -= 65
+        first = self.schedule(dict(kind="cron", cron="0 14 * * 1-5", timezone="UTC"))
+        second = self.schedule(dict(kind="once", at="2026-12-14T13:59:30Z"))
+        self.assertIn("next Tue 14:00 UTC", self.read(feed)[1])
+        self.assertTrue(feed.pending)
+        self.assertIn(first["uid"], self.sent[0])
+        self.assertNotIn("IGNORE", self.sent[0])
+        approvals = status.read_json(self.state / "kata-schedules.json", {})
+        self.assertEqual(approvals[first["uid"]]["request"], "Check open PRs")
+        self.assertEqual(next(iter(self.runs.values()))["occurrence_key"], "at:1797256800")
+        self.read(feed)
+        self.assertEqual(len(self.sent), 1)
+        self.report("Schedule completed")
+        first.update(name="Renamed", definition_event_uid="new")
+        self.read(feed)
+        self.assertIn(second["uid"], self.sent[1])
+        kata_runtime.report(self.state, [next(reversed(self.runs)), "succeeded", "Schedule completed"])
+        self.read(feed)
+        self.assertIn("monitor wake", self.sent[2])
+        kata_runtime.report(self.state, [next(reversed(self.runs)), "succeeded", "All work verified"])
+        self.read(feed)
+        self.assertEqual(len(self.sent), 3)
+        self.now += 86400
+        self.read(feed)
+        self.assertIn(first["uid"], self.sent[3])
+
+    def test_unsupported_and_changed_jobs_do_not_displace_monitor(self):
+        self.now = 1797256801
+        feed = status.ScheduleFeed(None)
+        feed.started -= 65
+        trigger = dict(kind="cron", cron="0 14 * * *", timezone="UTC")
+        job = self.schedule(trigger)
+        job["definition"]["action"] = dict(kind="execute", prompt="edited")
+        self.schedule(trigger, False)
+        self.schedule(dict(trigger, timezone="Local"), False)
+        self.schedule(dict(trigger, cron="@every 5m"), False)
+        self.schedule(dict(kind="interval", interval_seconds=30), False)
+        bad = self.schedule(trigger, False)
+        bad["definition"]["action"] = dict(kind="execute", workflow_uid="w")
+        changed = self.schedule(trigger)
+        changed["definition"]["trigger"] = dict(trigger, cron="* * * * *")
+        self.schedule(trigger, False)["definition"]["catchup"] = "latest"
+        self.schedule(trigger, False)["definition"]["options"] = dict(self.definition["options"], inputs={})
+        self.schedule(trigger, False)["definition"]["checkout_key"] = "sample"
+        rows = self.read(feed)
+        for index, cause in enumerate(("changed outside", "not confirmed", "explicit time zone", "fixed minute",
+                                       "minimum interval", "only prompt", "fixed minute", "catchup",
+                                       "only adapter", "checkouts"), 1):
+            self.assertIn("unsupported", rows[index])
+            self.assertIn(cause, rows[index])
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn("monitor wake", self.sent[0])
+
+    def test_authored_definition_and_discard_cutoff_are_checked_before_send(self):
+        import kata_runtime
+        self.now = 1797256801
+        self.jobs.clear()
+        feed = status.ScheduleFeed(None)
+        feed.started -= 65
+        job = self.schedule(dict(kind="once", at="2026-12-14T14:00:00Z"))
+        uid = job["uid"]
+        with patch.dict(job["definition"], enabled=False, trigger=dict(kind="interval", interval_seconds=60)):
+            with self.assertRaises(RuntimeError):
+                kata_runtime.trust(self.state, [uid, self.state / "job.json", self.state / "request"])
+        cutoff = {uid: {"through": "2026-12-14T14:00:00Z"}}
+        with patch.dict(self.cap, passovers=cutoff):
+            self.read(feed)
+            self.assertFalse(self.runs)
+        self.after_insert = lambda _: self.cap.update(passovers=cutoff)
+        self.read(feed)
+        self.assertEqual(next(iter(self.runs.values()))["status"], "failed")
+        self.assertFalse(self.sent)
+
+    def test_missing_zone_data_still_allows_elapsed_intervals_and_no_startup_backfill(self):
+        self.now = 1797256801
+        self.jobs.clear()
+        feed = status.ScheduleFeed(None)
+        self.schedule(dict(kind="cron", cron="0 9 * * *", timezone="America/New_York"), False)
+        job = self.schedule(dict(kind="interval", interval_seconds=3600))
+        with patch.object(status, "ZoneInfo", side_effect=status.ZoneInfoNotFoundError):
+            self.assertIn("install Python tzdata", self.read(feed)[0])
+            self.assertFalse(self.sent)
+            self.now += 3600
+            self.read(feed)
+            self.assertIn(job["uid"], self.sent[0])
 
     def test_competing_readouts_send_once_and_only_an_approved_report_allows_the_next_wake(self):
         from concurrent.futures import ThreadPoolExecutor

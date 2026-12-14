@@ -8,15 +8,16 @@ import re
 import secrets
 import subprocess
 import time
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import desktop
 import field_status as field
 
+ULID = r"[0-7][0-9A-HJKMNP-TV-Z]{25}"
 WAIT = 15 * 60
-NOTES = {"succeeded": ("Checked outstanding work", "Waiting for the user", "All work verified"),
-         "failed": ("Pass could not finish", "Unable to verify progress")}
+NOTES = {"succeeded": ("Checked outstanding work", "Waiting for the user", "All work verified", "Schedule completed"),
+         "failed": ("Pass could not finish", "Unable to verify progress", "Schedule failed")}
 IDENTITY = ("job_uid", "definition_event_uid", "occurrence_key", "actor", "executor_label", "teammate")
 
 
@@ -157,25 +158,24 @@ def stamp():
     return datetime.fromtimestamp(time.time(), timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
-def run_uid(project_uid, target, key):
+def run_uid(project_uid, target, key, job_uid):
     # Recreating the one monitor during a minute must not buy another wake.
-    minute = int(key.removeprefix("minute:"))
-    digest = hashlib.sha256("\0".join(("lantern-monitor", project_uid, target, key)).encode()).digest()
-    value = (minute * 60000 << 80) | int.from_bytes(digest[:10], "big")
+    monitor = key.startswith("minute:")
+    seconds = int(key.split(":")[1]) * (60 if monitor else 1)
+    scope = "lantern-monitor" if monitor else job_uid
+    digest = hashlib.sha256("\0".join((scope, project_uid, target, key)).encode()).digest()
+    value = (seconds * 1000 << 80) | int.from_bytes(digest[:10], "big")
     return "".join("0123456789ABCDEFGHJKMNPQRSTVWXYZ"[(value >> i) & 31] for i in range(125, -1, -5))
 
 
 def ours(run, target, project_uid):
     return (run.get("actor") == "lantern" and run.get("executor_label") == target
             and run["status"] == "running" and run.get("teammate") is None
-            and run["uid"] == run_uid(project_uid, target, run["occurrence_key"]))
+            and re.fullmatch(r"(minute|at):[0-9]+", run["occurrence_key"])
+            and run["uid"] == run_uid(project_uid, target, run["occurrence_key"], run["job_uid"]))
 
 
-def report(state, args):
-    if (len(args) != 3 or not re.fullmatch("[0-7][0-9A-HJKMNP-TV-Z]{25}", args[0])
-            or args[2] not in NOTES.get(args[1], ())):
-        raise RuntimeError("Expected kata-report RUN succeeded|failed and an approved monitor note")
-    uid, status, message = args
+def chat(state):
     start = field.read_json(state / "chat-start.json", {})
     config = desktop.read_config(desktop.config_dir() / "helper.conf")
     if (config.get("HELPER_KATA_RUNTIME") != "lantern" or start.get("project") != config.get("HELPER_KATA_PROJECT")
@@ -183,33 +183,204 @@ def report(state, args):
         raise RuntimeError("This chat has no active Lantern monitor")
     kata = Kata(start["project"], 15)
     project_uid, _ = kata.authority()
+    return start, kata, project_uid
+
+
+def report(state, args):
+    if (len(args) != 3 or not re.fullmatch(ULID, args[0])
+            or args[2] not in NOTES.get(args[1], ())):
+        raise RuntimeError("Expected kata-report RUN succeeded|failed and an approved monitor note")
+    uid, status, message = args
+    start, kata, project_uid = chat(state)
     run = kata("run", "show", uid)["run"]
     if run["uid"] != uid or run["revision"] != 1 or not ours(run, start["target"], project_uid):
         raise RuntimeError("Not an outstanding wake for this Lantern")
     kata.finish(run, status, message)
 
 
-def monitor_job(data, target, legacy):
-    if data["project_pause"] is not None:
-        return None, "project paused"
-    matches = []
+class Unsupported(ValueError):
+    pass
+
+
+def check_action(job, target):
+    definition = job["definition"]
+    if definition.get("options") != {"adapter": "lantern", "executor": target}:
+        raise Unsupported("use only adapter and executor options for this Lantern")
+    if definition.get("version") != 1 or definition.get("kind") != "job":
+        raise Unsupported("expected a job for this Lantern")
+    if definition.get("checkout_key") or definition.get("secret_refs"):
+        raise Unsupported("cannot resolve checkouts or secrets")
+    action = definition["action"]
+    if (set(action) != {"kind", "prompt"} or action["kind"] != "execute"
+            or not isinstance(action["prompt"], str) or not action["prompt"].strip()):
+        raise Unsupported("only prompt actions")
+    if definition.get("catchup") != "skip" or definition.get("overlap") != "forbid":
+        raise Unsupported("requires catchup skip and overlap forbid")
+
+
+def supported(job, target):
+    check_action(job, target)
+    trigger = job["definition"]["trigger"]
+    kind = trigger["kind"]
+    if kind == "cron":
+        match = re.fullmatch(r"([0-9]{1,2}) ([0-9]{1,2}) \* \* (\*|[0-7](?:-[0-7])?(?:,[0-7](?:-[0-7])?)*)",
+                             " ".join(trigger["cron"].split()))
+        if not match or int(match[1]) > 59 or int(match[2]) > 23:
+            raise Unsupported("use fixed minute and hour or an interval")
+        days = set()
+        for part in ("0-6" if match[3] == "*" else match[3]).split(","):
+            if part[0] > part[-1]:
+                raise Unsupported("invalid weekday range")
+            days.update(day % 7 for day in range(int(part[0]), int(part[-1]) + 1))
+        name = trigger.get("timezone")
+        if not name or name == "Local":
+            raise Unsupported("requires an explicit time zone")
+        try:
+            zone = timezone.utc if name == "UTC" else field.ZoneInfo(name)
+        except (ValueError, field.ZoneInfoNotFoundError):
+            raise Unsupported(f"time zone {name} unavailable; install Python tzdata") from None
+        return zone, int(match[2]), int(match[1]), days
+    if kind not in ("interval", "once"):
+        raise Unsupported("use cron, interval or once")
+    try:
+        anchor = field.parse_schedule_time(trigger["at"] if kind == "once" else job["created_at"]).timestamp()
+    except (KeyError, ValueError, OverflowError):
+        raise Unsupported("requires an instant with an offset") from None
+    if kind == "once":
+        return anchor, 0
+    seconds = trigger.get("interval_seconds")
+    if type(seconds) is not int or seconds < 60:
+        raise Unsupported("minimum interval is 60 seconds")
+    return anchor, seconds
+
+
+def next_after(spec, after):
+    if len(spec) == 2:
+        anchor, seconds = spec
+        if not seconds:
+            return anchor if anchor > after else None
+        return anchor + max(1, int((after - anchor) // seconds) + 1) * seconds
+    zone, hour, minute, days = spec
+    today = datetime.fromtimestamp(after, zone).date()
+    for offset in range(-1, 9):
+        date = today + timedelta(days=offset)
+        if date.isoweekday() % 7 not in days:
+            continue
+        wall = datetime(date.year, date.month, date.day, hour, minute, tzinfo=zone)
+        for fold in (0, 1):
+            instant = wall.replace(fold=fold).timestamp()
+            # Kata shifts a spring gap forward. Only a real repeat gets a second pass.
+            if instant > after and (not fold or datetime.fromtimestamp(instant, zone) == wall):
+                return instant
+
+
+def fingerprint(job, project_uid):
+    definition = dict(job["definition"])
+    definition.pop("enabled")
+    if "issue" in definition:
+        definition["issue"] = {k: v for k, v in definition["issue"].items() if k != "title"}
+    encoded = json.dumps([project_uid, job["uid"], job.get("created_at"), definition], sort_keys=True)
+    return hashlib.sha256(encoded.encode()).hexdigest()
+
+
+def trust(state, args):
+    if len(args) != 3 or not re.fullmatch(ULID, args[0]):
+        raise RuntimeError("Expected kata-schedule JOB JOB_FILE REQUEST_FILE")
+    uid, source, local = args
+    request = Path(local).read_text(encoding="utf-8").rstrip("\r\n")
+    if not request.strip() or not request.isprintable():
+        raise RuntimeError("Expected a single printable request")
+    start, kata, project_uid = chat(state)
+    job = kata("job", "show", uid)["job"]
+    expected = field.read_json(Path(source), {})["definition"]
+    if (job["uid"] != uid or job.get("deleted_at") or job["definition"]["enabled"] is not False
+            or json.dumps(job["definition"], sort_keys=True) != json.dumps(expected, sort_keys=True)):
+        raise RuntimeError("Expected the disabled job exactly as authored")
+    spec = supported(job, start["target"])
+    path = state / "kata-schedules.json"
+    with field.state_lock(state):
+        approvals = field.read_json(path, {})
+        approvals[uid] = dict(request=request, fingerprint=fingerprint(job, project_uid))
+        field.write_json(path, approvals)
+    print(field.next_time(spec, job["definition"]["trigger"]))
+
+
+def schedules(state, data, target, project_uid, legacy):
+    approvals = field.read_json(state / "kata-schedules.json", {})
+    monitors, specs, reasons = [], {}, {}
     for job in data["jobs"]:
         definition = job["definition"]
         options = definition.get("options", {})
         if options.get("adapter") == "herdr-kata" and options.get("persistent_agent") in (target, legacy):
-            return None, "herdr-kata is delivering"
-        if options.get("adapter") == "lantern" and options.get("executor") == target:
-            matches.append(job)
+            return None, {}, {}, "herdr-kata is delivering"
+        if options.get("adapter") != "lantern" or options.get("executor") != target:
+            continue
+        uid = job["uid"]
+        trigger = definition["trigger"]
+        cutoff = (data.get("passovers") or {}).get(uid)
+        if cutoff is not None and (cutoff.get("invalid") or not cutoff.get("through")):
+            reasons[uid] = "blocked: invalid discard cutoff"
+            continue
+        if uid not in approvals and trigger["kind"] == "cron" and trigger["cron"] == "* * * * *":
+            monitors.append(job)
+            continue
+        try:
+            spec = supported(job, target)
+            if uid not in approvals or not re.fullmatch(ULID, uid):
+                raise Unsupported("not confirmed in this Lantern")
+            if approvals[uid]["fingerprint"] != fingerprint(job, project_uid):
+                raise Unsupported("changed outside this Lantern")
+            specs[uid] = spec
+        except Unsupported as exc:
+            reasons[uid] = "unsupported: " + str(exc)
+    monitor, block = monitor_job(monitors, target)
+    for job in monitors:
+        if block:
+            reasons[job["uid"]] = block
+    return monitor, specs, reasons, "project paused" if data["project_pause"] is not None else ""
+
+
+def discarded(data, uid, instant):
+    cutoff = (data.get("passovers") or {}).get(uid)
+    return cutoff and instant <= field.parse_schedule_time(cutoff["through"]).timestamp()
+
+
+def candidate(kata, data, monitor, specs, project_uid, target, feed):
+    boundary = feed.due * 60
+    choices = []
+    for job in data["jobs"]:
+        uid = job["uid"]
+        if job is monitor:
+            instant = boundary
+            key = f"minute:{feed.due}"
+        elif uid in specs:
+            instant = next_after(specs[uid], max(boundary - 60, feed.started))
+            if instant is None or instant > boundary:
+                continue
+            key = f"at:{int(instant)}"
+        else:
+            continue
+        if discarded(data, uid, instant):
+            continue
+        # Give the least recently served job the next idle slot, even across restarts.
+        last = kata("run", "list", "--job-uid=" + uid, "--limit=1")["runs"]
+        if last and last[0]["uid"] == run_uid(project_uid, target, key, uid):
+            continue
+        when = field.parse_schedule_time(last[0]["created_at"]).timestamp() if last else 0
+        choices.append((when, job is monitor, uid, key, job))
+    feed.pending = len(choices) > 1
+    return min(choices)[-2:] if choices else (None, None)
+
+
+def monitor_job(matches, target):
     if len(matches) != 1:
         return None, "more than one Lantern job" if matches else ""
     job = matches[0]
-    definition = job["definition"]
-    trigger, action = definition["trigger"], definition["action"]
-    if (definition["kind"] != "job" or trigger["kind"] != "cron" or trigger["cron"] != "* * * * *"
-            or definition["overlap"] != "forbid" or definition["catchup"] != "skip"
-            or action.get("kind") != "execute" or set(action) != {"kind", "prompt"}
-            or not isinstance(action["prompt"], str) or not action["prompt"].strip()
-            or not job["definition_event_uid"]):
+    try:
+        check_action(job, target)
+    except Unsupported as exc:
+        return None, "unsupported monitor: " + str(exc)
+    if not job["definition_event_uid"]:
         return None, "unsupported monitor"
     return job, ""
 
@@ -287,9 +458,8 @@ def idle(state, start, kata):
     return "" if reported == "idle" else "home not idle"
 
 
-def admit(kata, project_uid, job, target, minute):
-    key = f"minute:{minute}"
-    uid = run_uid(project_uid, target, key)
+def admit(kata, project_uid, job, target, key):
+    uid = run_uid(project_uid, target, key, job["uid"])
     body = dict(job_uid=job["uid"], definition_event_uid=job["definition_event_uid"], occurrence_key=key,
                 actor="lantern", executor_label=target, teammate=None, status="running",
                 summary={"version": 1}, started_at=stamp(), expected_revision=0)
@@ -310,24 +480,41 @@ def admit(kata, project_uid, job, target, minute):
     return result["run"]
 
 
-def tick(kata, state, data, target, due):
+def tick(kata, state, data, target, feed):
+    # Readers can see different sets of due jobs. Serialize selection and admission locally.
+    from usage_runtime import FileLock
+    lock = FileLock(state / "kata-schedule.lock")
+    try:
+        if (state / "kata-schedules.json").exists() and not lock.acquire():
+            feed.pending = True
+            return "another Field Status is checking"
+        return deliver(kata, state, data, target, feed)
+    finally:
+        lock.close()
+
+
+def deliver(kata, state, data, target, feed):
     project_uid, paused = kata.authority()
-    waiting = sweep(kata, target, project_uid)
-    if paused:
-        return "project paused"
     legacy = "lantern-" + field.read_json(state / "home.json", {})["instance"][:16]
-    job, block = monitor_job(data, target, legacy)
-    if not job or waiting:
-        return block or ("waiting for report" if waiting else "")
+    monitor, specs, reasons, block = schedules(state, data, target, project_uid, legacy)
+    feed.specs, feed.reasons = specs, reasons
+    due = feed.due
+    key, job = None, None
+    if due and not paused and not block:
+        key, job = candidate(kata, data, monitor, specs, project_uid, target, feed)
+    if sweep(kata, target, project_uid):
+        feed.pending = bool(job)
+        return "waiting for report"
+    if paused or block or not job:
+        return "project paused" if paused else block
     start = field.read_json(state / "chat-start.json", {})
     if start.get("target") != target or start.get("project") != kata.project:
         return "restart the Lantern chat"
-    if not due:
-        return ""
     block = idle(state, start, kata)
     if block or int(time.time() // 60) != due:
+        feed.pending = False
         return block
-    run = admit(kata, project_uid, job, target, due)
+    run = admit(kata, project_uid, job, target, key)
     if not run:
         return ""
 
@@ -339,12 +526,19 @@ def tick(kata, state, data, target, due):
     try:
         config = desktop.read_config(Path(field.read_json(state / "home.json", {})["config"]) / "helper.conf")
         data.update(kata.catalog())
-        fresh, block = monitor_job(data, target, legacy)
+        fresh, current, reasons, block = schedules(state, data, target, project_uid, legacy)
+        feed.specs, feed.reasons = current, reasons
+        instant = due * 60
+        if job is not monitor:
+            instant = next_after(specs[job["uid"]], max(due * 60 - 60, feed.started))
+            fresh = next((j for j in data["jobs"] if j["uid"] == job["uid"] and j["uid"] in current), None)
         if (kata.authority() != (project_uid, False) or fresh != job
+                or instant is None or instant > due * 60 or discarded(data, job["uid"], instant)
                 or config.get("HELPER_KATA_PROJECT") != kata.project or config.get("HELPER_KATA_RUNTIME") != "lantern"):
             block = block or "schedule changed"
         block = block or idle(state, start, kata)
-        line = f"Lantern monitor wake {run['uid']}. Read $LANTERN_MONITOR_PROMPT (kata-runtime.md) for this pass."
+        signal = f"monitor wake {run['uid']}" if job is monitor else f"schedule wake {run['uid']} for job {job['uid']}"
+        line = f"Lantern {signal}. Read $LANTERN_MONITOR_PROMPT (kata-runtime.md) for this pass."
         argv = desktop.native_command([desktop.HC, "send", "--json", "--if", "idle", start["terminal"], line])
         timeout = kata.remaining()
     except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError):

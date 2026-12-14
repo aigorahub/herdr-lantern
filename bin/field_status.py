@@ -637,6 +637,10 @@ def schedule_text(trigger: dict) -> str:
         expression = trigger["cron"].strip()
         if expression.startswith(("TZ=", "CRON_TZ=")):
             return expression
+        clock = re.fullmatch(r"([0-9]{1,2}) ([0-9]{1,2}) \* \* (1-5|\*)", expression)
+        if clock:
+            days = "daily" if clock[3] == "*" else "weekdays"
+            expression = f"{days} {int(clock[2]):02}:{int(clock[1]):02}"
         return expression + " " + (trigger.get("timezone") or "UTC")
     if kind == "interval":
         return "every " + duration_text(trigger["interval_seconds"])
@@ -656,6 +660,19 @@ def tracked_chat(state_dir: Path, binary: str) -> bool:
         return desktop.reads(binary) and bool(read_json(state_dir / "chat-start.json", {}).get("project"))
     except (OSError, ValueError):
         return False
+
+
+def next_time(spec, trigger):
+    import kata_runtime
+    now = time.time()
+    instant = kata_runtime.next_after(spec, now)
+    if instant is None:
+        return "no later time"
+    if trigger["kind"] == "cron":
+        local = datetime.fromtimestamp(instant, spec[0])
+        pattern = "%a %b %d %H:%M" if instant - now >= 6 * 86400 else "%a %H:%M"
+        return "next " + local.strftime(pattern) + " " + clean(trigger["timezone"])
+    return "next " + schedule_time(datetime.fromtimestamp(instant, timezone.utc).isoformat()) + " ET"
 
 
 def kata_display(state_dir: Path, binary: str) -> tuple[str | None, bool]:
@@ -681,6 +698,7 @@ def kata_schedules(state_dir: Path, binary: str, timeout: float, feed=None) -> l
         return ["unknown: Kata did not answer"] if runtime else None
     if feed:
         feed.runtime = runtime
+        feed.pending = False
     if not project:
         if feed:
             feed.alerts = []
@@ -693,7 +711,7 @@ def kata_schedules(state_dir: Path, binary: str, timeout: float, feed=None) -> l
             target = read_json(state_dir / "kata-target.json", {}).get("target")
         data = kata.catalog()
         if target:
-            block = kata_runtime.tick(kata, state_dir, data, target, feed.due)
+            block = kata_runtime.tick(kata, state_dir, data, target, feed)
         elif feed and feed.runtime:
             block = "restart the Lantern chat"
         rows = ["Project paused"] if data.get("project_pause") is not None else []
@@ -729,9 +747,14 @@ def kata_schedules(state_dir: Path, binary: str, timeout: float, feed=None) -> l
                     detail = "unassigned"
                 elif options["executor"] != target:
                     detail = "runs on another Lantern"
+                elif job["uid"] in feed.reasons:
+                    detail = clean(feed.reasons[job["uid"]])
+                elif block:
+                    detail = "blocked: " + block
+                elif job["uid"] in feed.specs:
+                    detail = next_time(feed.specs[job["uid"]], definition["trigger"])
                 else:
-                    detail = "blocked: " + block if block else "next " + eastern(
-                        datetime.now(timezone.utc) + timedelta(minutes=1)).strftime("%H:%M ET")
+                    detail = "next " + eastern(datetime.now(timezone.utc) + timedelta(minutes=1)).strftime("%H:%M ET")
             suffix = f" · {detail}" if detail else ""
             rows.append(f"{clean(job['name'])} · {clean(schedule)}{suffix} · {last}")
         if feed:
@@ -748,7 +771,9 @@ class ScheduleFeed:
         self.worker = None
         self.rows = None
         self.next_read = 0
-        self.runtime = False
+        self.runtime = self.pending = False
+        self.specs = {}
+        self.reasons = {}
         self.alerts = []
         self.due = None
         self.last_poll = time.time()
@@ -761,7 +786,7 @@ class ScheduleFeed:
             self.rows = ["unknown: Kata did not answer"]
         finally:
             delay = (1 - time.time()) % 60 if self.runtime else 60
-            self.next_read = self.now() + delay
+            self.next_read = self.now() + (min(delay, 5) if self.pending else delay)
 
     def poll(self) -> list[str] | None:
         wall = time.time()

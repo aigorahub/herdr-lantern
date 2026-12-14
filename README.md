@@ -178,7 +178,16 @@ pauses wakes until `lantern-app open`. Disable the job in Kata to stop
 future wakes. A pass still awaiting its report after 15 minutes is marked
 failed on the next check and appears under IMPORTANT. An uncertain send
 is never retried. SCHEDULES shows the next check in ET or a reason it
-cannot run. Other jobs are displayed only.
+cannot run.
+
+You can also ask the chat to check open PRs every weekday at 9 in a
+specified time zone, daily, on selected weekdays, once, or at intervals of
+at least a minute. Lantern keeps your request locally and confirms the job
+before enabling it. Changes to the time or prompt need fresh confirmation.
+SCHEDULES shows the next clock time in the job’s zone. On Windows, install
+Python’s `tzdata` package for named time zones. Jobs due together take turns
+as the chat reports back. Anything still waiting at minute end is skipped.
+Use a dedicated project without another adapter such as herdr-kata.
 
 With both settings enabled, the chat finds or creates a Kata issue per
 assignment. Desktop Field Status shows its short ID beside stopped

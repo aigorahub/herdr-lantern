@@ -54,4 +54,6 @@ HELPER_KATA_PROJECT=""
 
 # Set to "lantern" for a local every-minute monitor while Field Status is open.
 # Start a new desktop chat. Never use herdr-kata for the same chat.
+# Ask for locally confirmed one-time, daily, weekday or interval jobs (60s minimum).
+# Use a dedicated project. Named zones on Windows need Python tzdata.
 HELPER_KATA_RUNTIME=""

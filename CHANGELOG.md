@@ -6,6 +6,9 @@ All notable changes to Lantern, by Elves are documented here.
 
 ### Added
 
+- Ask desktop Lantern for locally confirmed one-time, daily, weekday or
+  interval schedules. Named time zones on Windows require Python’s tzdata.
+
 - Lantern’s local Kata runtime tracks assignments as issues, shows their IDs
   in Field Status and requires a done close newer than registration and any
   previously accepted close before recording Complete. The chat uses the same
