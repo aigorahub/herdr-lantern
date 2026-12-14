@@ -1034,6 +1034,13 @@ class MonitorTests(unittest.TestCase):
             self.runs.clear()
             self.after_insert = mutate
             self.read()
+        self.runs.clear()
+        self.after_insert = lambda reply: None
+        with patch("time.monotonic", side_effect=lambda: 100 if self.runs else 0):
+            self.read()
+        run = next(iter(self.runs.values()))
+        self.assertEqual(run["status"], "failed")
+        self.assertEqual(run["summary"]["message"], "reason: not_delivered")
         competitor = dict(self.definition, options=dict(adapter="herdr-kata", persistent_agent=self.target))
         for mutate in (lambda _: self.jobs.append(dict(self.jobs[0], definition=competitor)),
                        lambda _: self.jobs.append(dict(self.jobs[0], uid="other")),

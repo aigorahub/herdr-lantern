@@ -275,6 +275,11 @@ def tick(kata, state, data, target, due):
     run = admit(kata, project_uid, job, target, due)
     if not run:
         return ""
+
+    def not_delivered():
+        # The recheck may have spent the entire poll budget.
+        Kata(kata.project, 3).finish(run, "failed", "reason: not_delivered")
+
     # Kata accepts observations even after a pause or a definition change.
     try:
         config = desktop.read_config(Path(field.read_json(state / "home.json", {})["config"]) / "helper.conf")
@@ -284,18 +289,19 @@ def tick(kata, state, data, target, due):
                 or config.get("HELPER_KATA_PROJECT") != kata.project or config.get("HELPER_KATA_RUNTIME") != "lantern"):
             block = block or "schedule changed"
         block = block or idle(state, start, kata)
+        line = f"Lantern monitor wake {run['uid']}. Read $LANTERN_MONITOR_PROMPT (kata-runtime.md) for this pass."
+        argv = desktop.native_command([desktop.HC, "send", "--json", "--if", "idle", start["terminal"], line])
+        timeout = kata.remaining()
     except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
-        kata.finish(run, "failed", "reason: not_delivered")
+        not_delivered()
         raise
     if block or int(time.time() // 60) != due:
-        kata.finish(run, "failed", "reason: not_delivered")
+        not_delivered()
         return block
-    line = f"Lantern monitor wake {run['uid']}. Read $LANTERN_MONITOR_PROMPT (kata-runtime.md) for this pass."
-    argv = [desktop.HC, "send", "--json", "--if", "idle", start["terminal"], line]
-    result = subprocess.run(desktop.native_command(argv), capture_output=True, timeout=kata.remaining())
+    result = subprocess.run(argv, capture_output=True, timeout=timeout)
     if result.returncode:
         if json.loads(result.stderr)["error"]["kind"] not in ("status_mismatch", "blocked", "not_found", "finished"):
             raise ValueError("Uncertain wake")
-        kata.finish(run, "failed", "reason: not_delivered")
+        not_delivered()
         return "not delivered"
     return ""
