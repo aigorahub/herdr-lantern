@@ -225,11 +225,15 @@ def idle(state, start, kata):
     if "herdr-kata.agent" in labels:
         return "herdr-kata is delivering"
     if (terminal["address"] != address or terminal["created_ms"] != start["created_ms"]
-            or terminal["state"] != "live" or terminal["reported"] is not True
-            or labels.get("lantern.desktop") != "home" or labels.get("lantern.instance") != home["instance"]
-            or terminal["status"]["state"] != "idle"):
+            or terminal["state"] != "live"
+            or labels.get("lantern.desktop") != "home" or labels.get("lantern.instance") != home["instance"]):
         return "home not idle"
-    return ""
+    if terminal.get("reported") is not True:
+        return "helper must report idle (no status)"
+    reported = terminal["status"]["state"]
+    if reported == "done":
+        return "helper must report idle (reports done)"
+    return "" if reported == "idle" else "home not idle"
 
 
 def admit(kata, project_uid, job, target, minute):

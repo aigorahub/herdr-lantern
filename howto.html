@@ -267,7 +267,7 @@ HELPER_PERMISSION="smart"
 HELPER_EXTRA_ARGS=""
 HELPER_KATA_PROJECT=""
 HELPER_KATA_RUNTIME=""</pre>
-    <p class="note">For desktop monitoring without herdr-kata, set <code>HELPER_KATA_PROJECT</code> to a local project and add <code>HELPER_KATA_RUNTIME="lantern"</code> to helper.conf. Start a new chat. Use one local Kata daemon and never run herdr-kata for the same chat. Windows needs <code>kata.exe</code> on PATH. Field Status wakes the idle chat every minute while it has work to watch. Closing Field Status pauses wakes. Run <code>lantern-app open</code> to resume. Missed minutes are skipped.</p>
+    <p class="note">For desktop monitoring without herdr-kata, set <code>HELPER_KATA_PROJECT</code> to a local project and add <code>HELPER_KATA_RUNTIME="lantern"</code> to helper.conf. Start a new chat. Use one local Kata daemon and never run herdr-kata for the same chat. Windows needs <code>kata.exe</code> on PATH. Field Status checks every minute and wakes the chat only when the helper reports <code>idle</code> to Herdr. Lantern installs a Stop hook for Claude Code. Other helpers need their own integration to report <code>idle</code>. Closing Field Status pauses wakes. Run <code>lantern-app open</code> to resume. Missed minutes are skipped.</p>
     <p class="note">Empty <code>HELPER_AGENT</code> picks the first of <code>agent</code> / Devin / Claude / Codex / Grok / Pi on <code>PATH</code>. Cursor with an empty model defaults to Grok 4.7 High Fast. Leave Devin’s model blank.</p>
 
     <h2>Open it</h2>

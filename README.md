@@ -167,6 +167,10 @@ desktop chat. Never run herdr-kata for the same chat. Use one local Kata
 daemon, with a separate desktop state directory on each machine. Replicas
 and other execution policies cannot deliver wakes.
 
+The helper must report `idle` to Herdr between turns. Lantern installs a
+Stop hook for Claude Code in monitor mode. Other helpers need their own
+integration to report `idle`. A `done` status cannot trigger a wake.
+
 For unfinished work the chat creates one every-minute job. Field Status
 records the run in Kata before typing a fixed wake into its own idle,
 reporting chat. It skips busy and missed minutes. Closing Field Status

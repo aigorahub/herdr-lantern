@@ -996,7 +996,11 @@ class MonitorTests(unittest.TestCase):
         status.write_json(self.state / "chat-start.json", {"terminal": "t1"})
         self.read()
         status.write_json(self.state / "chat-start.json", self.start)
-        for changes in (dict(status=dict(state="working")), dict(reported=False), dict(created_ms=2),
+        for changes, reason in ((dict(status=dict(state="done")), "reports done"),
+                                (dict(reported=False), "no status")):
+            with patch.dict(self.home, changes):
+                self.assertIn(f"blocked: helper must report idle ({reason})", self.read()[0])
+        for changes in (dict(status=dict(state="working")), dict(created_ms=2),
                         dict(labels={**self.home["labels"], "herdr-kata.agent": self.target})):
             with patch.dict(self.home, changes):
                 self.read()
