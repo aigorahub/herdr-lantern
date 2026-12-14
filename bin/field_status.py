@@ -23,7 +23,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple, Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from terminal_readout import Readout
+from terminal_readout import Readout, fit as fit_cells
 
 if TYPE_CHECKING:
     from desktop import World
@@ -530,6 +530,7 @@ def append_note_section(lines: list[str], title: str, actions: dict, shade: str,
 def render(rows: list[dict], note_data: dict, now: datetime, colors: bool = True,
            width: int = 88, home_pane_id: str = "", *, warning: Optional[str] = None,
            schedules: Optional[list[str]] = None) -> str:
+    schedule_width = max(2, width - 2)
     width = max(38, width)
     local_time = eastern(now)
     stamp = local_time.strftime("%a %b %d, %Y · %I:%M %p ET")
@@ -550,7 +551,14 @@ def render(rows: list[dict], note_data: dict, now: datetime, colors: bool = True
         if not schedules:
             lines.append("• None")
         for schedule in schedules:
-            lines.extend(textwrap.wrap("• " + schedule, width=width, subsequent_indent="  "))
+            prefix = "• "
+            while schedule:
+                part = fit_cells(schedule, schedule_width)
+                if len(part) < len(schedule) and schedule[len(part)] != " ":
+                    part = part.rpartition(" ")[0] or part
+                lines.append(prefix + part.rstrip())
+                schedule = schedule[len(part):].lstrip()
+                prefix = "  "
         lines.append("")
     ordered = sorted(rows, key=lambda item: (ORDER.get(item["raw_status"], 4), item["sort_index"]))
     for title, shade, selected in (
@@ -680,8 +688,10 @@ def kata_schedules(state_dir: Path, binary: str, timeout: float) -> list[str] | 
                 label = run["status"]
                 if not isinstance(label, str) or not clean(label):
                     raise ValueError("Invalid Kata run status")
-                message = (run.get("summary") or {}).get("message", "")
-                if label == "failed" and message.partition("\n")[0].strip() == "reason: not_delivered":
+                summary = run.get("summary") or {}
+                version = summary.get("version")
+                if (label == "failed" and type(version) is int and version == 1
+                        and summary.get("message", "").partition("\n")[0].strip() == "reason: not_delivered"):
                     label = "not delivered"
                 last = f"last run {schedule_time(run['created_at'])} {clean(label)}"
             rows.append(f"{clean(job['name'])} · {clean(schedule)} · {last}")

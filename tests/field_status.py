@@ -214,6 +214,17 @@ class FieldStatusTests(unittest.TestCase):
         self.assertIn("failed", section)
         self.assertLessEqual(max(map(len, section.splitlines())), 38)
 
+    def test_wide_job_title_keeps_failure_visible_in_terminal(self):
+        from terminal_readout import page
+
+        row = "監視定期処理の実行 · every 5m · last run Jan 10 05:00 failed"
+        for width in (51, 30):
+            with self.subTest(width=width):
+                output = status.render([], {}, NOW, False, width=width, schedules=[row])
+                visible, _ = page(output, 0, width, 40)
+                section = visible.split("SCHEDULES\n")[1].split("\n\n")[0]
+                self.assertEqual(section.split(), ["•", *row.split()])
+
     def test_project_schedules_read_each_enabled_jobs_latest_run(self):
         import desktop
         jobs = [
@@ -229,10 +240,13 @@ class FieldStatusTests(unittest.TestCase):
             dict(uid="off", name="Off", definition=dict(version=1, enabled=False)),
         ]
         runs = {"busy": [dict(job_uid="busy", status="failed", created_at="2020-07-10T14:42:00.123456789Z",
-                              summary=dict(message="reason: not_delivered\nprivate details"))],
+                              summary=dict(version=1, message="reason: not_delivered\nprivate details"))],
                 "quiet": [dict(job_uid="quiet", status="succeeded", created_at="2020-01-10T14:00:00Z")],
-                "new": [], "due": [], "start": [dict(job_uid="start", status="failed", created_at="2020-01-10T14:00:00Z",
-                                                       summary=dict(message="reason: other"))]}
+                "new": [],
+                "due": [dict(job_uid="due", status="failed", created_at="2020-01-10T14:00:00Z",
+                             summary=dict(version=2, message="reason: not_delivered"))],
+                "start": [dict(job_uid="start", status="failed", created_at="2020-01-10T14:00:00Z",
+                               summary=dict(version=1, message="reason: other"))]}
         calls = []
         real_run = subprocess.run
 
@@ -256,7 +270,7 @@ class FieldStatusTests(unittest.TestCase):
             rows = status.kata_schedules(state, str(desktop.READER), 5)
         self.assertEqual(rows, ["Project paused", "Lantern monitor · * * * * * UTC · last run Jul 10 10:42 not delivered",
                                 "Review · every 5m · last run Jan 10 09:00 succeeded", "Report · manual · no runs yet",
-                                "Reminder · 60m before issue-deadline issueA · no runs yet",
+                                "Reminder · 60m before issue-deadline issueA · last run Jan 10 09:00 failed",
                                 "Start · issue-scheduled issueB · last run Jan 10 09:00 failed"])
         prefix = ["kata", "--project=-sample", "cron"]
         self.assertEqual(calls, [prefix + ["job", "list", "--json"]] + [
