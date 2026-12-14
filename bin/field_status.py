@@ -373,8 +373,12 @@ def record_outcome(row: dict, data: dict, task_id: str, token: str,
         raise ValueError("stale outcome token; read pending again")
     if not evidence.strip() or not summary.strip():
         raise ValueError("outcome requires evidence and summary")
-    data["outcomes"][row["pane_id"]] = {"token": token, "task": task_id, "status": status,
-                                        "evidence": evidence.strip(), "summary": clean(summary, 180)}
+    previous = data["outcomes"].get(row["pane_id"], {})
+    outcome = {"token": token, "task": task_id, "status": status,
+               "evidence": evidence.strip(), "summary": clean(summary, 180)}
+    if "closed_at" in previous:
+        outcome["closed_at"] = previous["closed_at"]
+    data["outcomes"][row["pane_id"]] = outcome
 
 
 def notes(state_dir: Path) -> dict:
@@ -645,7 +649,13 @@ def schedule_text(trigger: dict) -> str:
     return kind
 
 
-def kata_display(state_dir: Path, binary: str) -> tuple[str, bool]:
+def tracked_chat(state_dir: Path, binary: str) -> bool:
+    import desktop
+
+    return desktop.reads(binary) and bool(read_json(state_dir / "chat-start.json", {}).get("project"))
+
+
+def kata_display(state_dir: Path, binary: str) -> tuple[str | None, bool]:
     import desktop
     import kata_runtime
 
@@ -656,7 +666,7 @@ def kata_display(state_dir: Path, binary: str) -> tuple[str, bool]:
             if project.strip():
                 return project, settings.get("HELPER_KATA_RUNTIME") == "lantern"
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
-            pass
+            return None, tracked_chat(state_dir, binary)
     return "", False
 
 
@@ -664,6 +674,8 @@ def kata_schedules(state_dir: Path, binary: str, timeout: float, feed=None) -> l
     import kata_runtime
 
     project, runtime = kata_display(state_dir, binary)
+    if project is None:
+        return ["unknown: Kata did not answer"]
     if feed:
         feed.runtime = runtime
     if not project:
@@ -1125,13 +1137,14 @@ def main() -> int:
                     return 0
 
             # Release the state lock during Kata I/O, then check the live turn again.
-            kata_runtime.closed_done(project, task)
+            closed = kata_runtime.closed_done(project, task, (previous or {}).get("closed_at"))
             with state_lock(state_dir):
                 rows, data = current()
                 if (project != kata_runtime.task_project(state_dir, task)
                         or previous != data["outcomes"].get(args.pane)):
                     raise ValueError("Project or review changed; verify the task again")
                 review(rows, data)
+                data["outcomes"][args.pane]["closed_at"] = closed.isoformat()
                 write_json(path, data)
                 return 0
         if args.command == "watch":
@@ -1140,6 +1153,7 @@ def main() -> int:
             from lantern_views import record_watcher
             record_watcher(state_dir, "field")
             feed = ScheduleFeed(lambda: kata_schedules(state_dir, binary, args.timeout, feed))
+            feed.runtime = tracked_chat(state_dir, binary)
             old_body = None
             with Readout() as screen:
                 while not screen.stop.is_set():

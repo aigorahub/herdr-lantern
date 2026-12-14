@@ -30,10 +30,13 @@ IDs local. Leave close transcripts disabled.
    to "PR open, awaiting merge" and record incomplete. Keep the turn token
    for later review. Only Complete closes an issue. After verification run
    `kata close <ref> --done -m "<change and verification, 40+ characters>"
-   --idempotency-key <ref>-done` with `--commit <sha>`, `--pr <merged URL>`
-   or `--test "<command only>"`. Use the same evidence for the local outcome.
-   After an uncertain close retry the identical command or defer. Show alone
-   cannot confirm evidence. Record Complete only after Kata accepts the close.
+   --idempotency-key <ref>-done --evidence "<proof>"`. Choose one safe
+   string from `commit:<sha>`, `pr:<merged URL>` or `test:<command only>`.
+   After an uncertain close retry only the identical keyed request or defer.
+   Only after Kata accepts, use that exact proof for local `outcome --evidence`.
+   Lantern checks for a done close newer than registration and any previously
+   accepted close. It cannot check evidence equality. For follow-up work
+   after closure, find or create a new open issue and register its ref.
 5. If close or the local Kata check fails, leave the outcome unchanged,
    report the block and use only this fixed note, never command output.
    `note important set kata-<ref> "Kata close unconfirmed for <ref>. Complete not recorded."`

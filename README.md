@@ -186,8 +186,10 @@ work, or a temporary work key if registration failed. Kata receives the
 title, work key, repo name, goal, PR link, remaining work and close evidence.
 Notes, pins, local IDs and tokens stay local. The chat disables close
 transcripts. Before recording Complete the chat closes the issue with a
-commit, merged PR or test command. Lantern checks the labeled issue with
-`kata show` for a done close in the same project after task registration.
+commit, merged PR or test command and uses the same evidence locally.
+Lantern checks the labeled issue with `kata show` for a done close in the
+same project newer than registration and any previously accepted close.
+It cannot compare the evidence. Register a new issue for follow-up work.
 If either step fails, the chat posts an IMPORTANT note and the row stays
 in VERIFICATION PENDING or keeps its prior NOT COMPLETE result. Other
 outcomes leave the issue open.

@@ -861,24 +861,25 @@ class MonitorTests(unittest.TestCase):
                      closed_at=datetime.fromtimestamp(self.now + 1, timezone.utc).isoformat())
         calls = []
         live = field("done")
+        world = self.desktop.World({}, dict(zip(("tabs", "agents", "workspaces"), live)), {})
 
         def run(*args, code=0):
-            argv = ["field", "--state-dir", str(self.state), "--herdr", sys.executable, *args]
-            with patch.object(sys, "argv", argv), patch.object(status, "snapshot", return_value=live), \
+            argv = ["field", "--state-dir", str(self.state), "--herdr", str(self.desktop.READER), *args]
+            with patch.object(sys, "argv", argv), patch.object(self.desktop, "read_world", return_value=world), \
                     redirect_stderr(io.StringIO()) as err:
                 self.assertEqual(status.main(), code, err.getvalue())
                 self.assertNotIn("SECRET", err.getvalue())
 
-        def outcome(ref, result="complete", code=1):
+        def outcome(ref, result="complete", code=1, evidence="test:make check"):
             row = status.read_json(self.state / "field-status-rows.json", {})["rows"][-1]
             token = status.outcome_token(row, status.acceptance_state(self.state)["tasks"][pane])
             run("outcome", pane, "--task", ref, "--token", token, "--status", result,
-                "--summary", "Reviewed", "--evidence", "test command", code=code)
+                "--summary", "Reviewed", "--evidence", evidence, code=code)
 
         def show(argv, **kwargs):
             if argv[0] == "sh":
                 return self.real_run(argv, **kwargs)
-            self.assertEqual(argv, ["kata", "--project=sample", "show", "k3x9", "--json"])
+            self.assertEqual(argv, ["kata", "--project=sample", "show", issue["short_id"], "--json"])
             with status.state_lock(self.state):
                 calls.append(argv)
             if reply == "timeout":
@@ -924,15 +925,31 @@ class MonitorTests(unittest.TestCase):
             reply = issue
             outcome("k3x9", code=0)
             self.assertEqual(status.acceptance_state(self.state)["outcomes"][pane]["status"], "complete")
+            live[1][-1]["completion_seq"] += 1
+            with redirect_stdout(io.StringIO()):
+                run("pending", code=3)
+            outcome("k3x9", "incomplete", code=0)
+            outcome("k3x9", evidence="commit:0123456789abcdef")
+            self.assertEqual(status.acceptance_state(self.state)["outcomes"][pane]["status"], "incomplete")
             self.now += 2
             run("task", pane, "k3x9")
             outcome("k3x9")
             self.assertFalse(status.acceptance_state(self.state)["outcomes"])
             issue["closed_at"] = datetime.fromtimestamp(self.now + 1, timezone.utc).isoformat()
+            issue["short_id"] = "f4up"
+            run("task", pane, "f4up")
+            outcome("f4up", code=0)
+            issue["short_id"] = "k3x9"
+            run("task", pane, "k3x9")
             reply = "disable"
             outcome("k3x9")
             calls.clear()
             outcome("k3x9", code=0)
+            self.assertFalse(calls)
+            status.write_json(self.state / "chat-start.json", {"terminal": "t1"})
+            self.config.write_text("UNKNOWN_KEY=typo\n")
+            run("task", pane, "local")
+            outcome("local", code=0)
             self.assertFalse(calls)
 
     def command(self, argv, **kwargs):
@@ -1055,6 +1072,11 @@ class MonitorTests(unittest.TestCase):
             output = status.render([], {}, NOW, False, schedules=rows, alerts=feed.alerts)
             self.assertIn("got no report", output.split("NEEDS YOU")[0])
             self.assertIn("running", output)
+            settings = self.config.read_text()
+            self.config.write_text("UNKNOWN_KEY=typo\n")
+            self.assertEqual(self.read(feed), ["unknown: Kata did not answer"])
+            self.assertTrue(feed.alerts)
+            self.config.write_text(settings)
             import kata_runtime
             kata_runtime.report(self.state, [next(reversed(self.runs)), "succeeded", "All work verified"])
             def during_refresh(argv, **kwargs):

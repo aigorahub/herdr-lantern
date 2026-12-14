@@ -47,9 +47,11 @@ def home_settings(state: Path) -> dict:
 
 def task_project(state: Path, task: dict) -> str:
     try:
-        settings = home_settings(state)
         bound = field.read_json(state / "chat-start.json", {}).get("project")
-        if not settings and (bound or task.get("project")):
+        if not bound and not task.get("project"):
+            return ""
+        settings = home_settings(state)
+        if not settings:
             raise ValueError("Missing Kata configuration")
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
         raise ValueError("Cannot read Kata settings for this task") from None
@@ -62,28 +64,26 @@ def task_project(state: Path, task: dict) -> str:
     return project
 
 
-def closed_done(project: str, task: dict) -> None:
+def closed_done(project: str, task: dict, last_close: str | None = None) -> datetime:
     ref = task["id"]
     if (task.get("project") != project or not task.get("registered_at")
             or not re.fullmatch("[a-z0-9]{4,}", ref)):
         raise ValueError("Register the Kata ref as the task ID; Complete not recorded")
-    argv = ["kata", "--project=" + project, "show", ref, "--json"]
     try:
-        result = subprocess.run(desktop.native_command(argv), stdin=subprocess.DEVNULL,
-                                capture_output=True, timeout=10)
-        if result.returncode:
-            raise ValueError()
-        issue = json.loads(result.stdout)["issue"]
+        issue = Kata(project, 10).request("show", ref)["issue"]
         if not isinstance(issue, dict):
             raise ValueError()
-        closed = issue.get("closed_at")
-        fresh = closed and field.parse_schedule_time(closed) > field.parse_schedule_time(task["registered_at"])
+        closed = field.parse_schedule_time(issue["closed_at"])
+        fresh = closed > field.parse_schedule_time(task["registered_at"])
+        if last_close is not None:
+            fresh = fresh and closed > field.parse_schedule_time(last_close)
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         raise ValueError("Kata did not answer; Complete not recorded") from None
     if (not fresh or issue.get("short_id") != ref or issue.get("status") != "closed"
             or issue.get("closed_reason") != "done" or not isinstance(issue.get("labels"), list)
             or "lantern-task" not in issue["labels"]):
-        raise ValueError(f"Kata has not closed {ref} as done; Complete not recorded")
+        raise ValueError(f"Kata has no new done close for {ref}; Complete not recorded")
+    return closed
 
 
 class Conflict(ValueError):
@@ -103,7 +103,10 @@ class Kata:
         return seconds
 
     def __call__(self, *args, body=None):
-        argv = ["kata", "--project=" + self.project, "cron", *args, "--json"]
+        return self.request("cron", *args, body=body)
+
+    def request(self, *args, body=None):
+        argv = ["kata", "--project=" + self.project, *args, "--json"]
         options = {"stdin": subprocess.DEVNULL} if body is None else {"input": json.dumps(body).encode()}
         result = subprocess.run(desktop.native_command(argv), capture_output=True, timeout=self.remaining(), **options)
         if result.returncode:
