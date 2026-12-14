@@ -839,9 +839,26 @@ class MonitorTests(unittest.TestCase):
         self.real_run = subprocess.run
         stack.enter_context(patch.object(subprocess, "run", self.command))
 
-    def test_complete_needs_matching_kata_close_and_unchanged_registration(self):
+    def test_desktop_refresh_shows_registered_tasks_without_reading_schedules(self):
+        tabs, agents, workspaces = field("done")
+        world = self.desktop.World({}, dict(tabs=tabs, agents=agents, workspaces=workspaces), {})
+        status.write_json(self.state / "field-status-outcomes.json",
+                          dict(tasks={"w2:p1": {"id": "abcd"}, "w3:p1": {"id": "k3x9"}}, outcomes={}))
+        argv = ["field", "--state-dir", str(self.state), "--herdr", str(self.desktop.READER), "--plain", "refresh"]
+        for enabled in (True, False):
+            if not enabled:
+                self.config.write_text('HELPER_KATA_PROJECT="sample"\n')
+            with patch.object(sys, "argv", argv), patch.object(self.desktop, "read_world", return_value=world), \
+                    patch.object(status, "kata_schedules", side_effect=AssertionError("unexpected schedule read")), \
+                    redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(status.main(), 3)
+                for ref in ("abcd", "k3x9"):
+                    self.assertEqual(" · " + ref in output.getvalue(), enabled)
+
+    def test_complete_needs_fresh_kata_close_and_unchanged_review(self):
         pane = "w3:p1"
-        issue = dict(short_id="k3x9", status="closed", closed_reason="done", labels=["lantern-task"])
+        issue = dict(short_id="k3x9", status="closed", closed_reason="done", labels=["lantern-task"],
+                     closed_at=datetime.fromtimestamp(self.now + 1, timezone.utc).isoformat())
         calls = []
         live = field("done")
 
@@ -868,6 +885,10 @@ class MonitorTests(unittest.TestCase):
                 raise subprocess.TimeoutExpired(argv, 10)
             if reply == "replace":
                 run("task", pane, "k3x9")
+            if reply == "review":
+                outcome("k3x9", "blocked", code=0)
+            if reply == "disable":
+                self.config.write_text('HELPER_KATA_PROJECT="sample"\n')
             data = json.dumps({"issue": reply if isinstance(reply, dict) else issue})
             return subprocess.CompletedProcess(argv, int(reply == "error"), data, "SECRET")
 
@@ -882,12 +903,20 @@ class MonitorTests(unittest.TestCase):
                 status.write_json(self.state / "chat-start.json", dict(self.start, project=project))
                 outcome("k3x9")
             status.write_json(self.state / "chat-start.json", self.start)
-            self.assertFalse(calls)
             before = status.acceptance_state(self.state)
+            home = self.state / "home.json"
+            home.unlink()
+            outcome("k3x9")
+            self.assertEqual(status.acceptance_state(self.state), before)
+            status.write_json(home, dict(config=str(self.state)))
+            self.assertFalse(calls)
             for reply in (dict(issue, status="open"), dict(issue, closed_reason="wontfix"),
                           dict(issue, labels=[]), dict(issue, short_id="abcd"), "error", "timeout"):
                 outcome("k3x9")
                 self.assertEqual(status.acceptance_state(self.state), before)
+            reply = "review"
+            outcome("k3x9")
+            self.assertEqual(status.acceptance_state(self.state)["outcomes"][pane]["status"], "blocked")
             run("task", pane, "k3x9")
             reply = "replace"
             outcome("k3x9")
@@ -895,7 +924,13 @@ class MonitorTests(unittest.TestCase):
             reply = issue
             outcome("k3x9", code=0)
             self.assertEqual(status.acceptance_state(self.state)["outcomes"][pane]["status"], "complete")
-            self.config.write_text('HELPER_KATA_PROJECT="sample"\n')
+            self.now += 2
+            run("task", pane, "k3x9")
+            outcome("k3x9")
+            self.assertFalse(status.acceptance_state(self.state)["outcomes"])
+            issue["closed_at"] = datetime.fromtimestamp(self.now + 1, timezone.utc).isoformat()
+            reply = "disable"
+            outcome("k3x9")
             calls.clear()
             outcome("k3x9", code=0)
             self.assertFalse(calls)

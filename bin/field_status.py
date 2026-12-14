@@ -645,34 +645,36 @@ def schedule_text(trigger: dict) -> str:
     return kind
 
 
-def kata_schedules(state_dir: Path, binary: str, timeout: float, feed=None) -> list[str] | None:
+def kata_display(state_dir: Path, binary: str) -> tuple[str, bool]:
     import desktop
-
-    if feed:
-        feed.runtime = False
-    if not desktop.reads(binary):
-        return None
-    try:
-        config = read_json(state_dir / "home.json", {}).get("config")
-        if not isinstance(config, str) or not config:
-            return None
-        settings = desktop.read_config(Path(config) / "helper.conf")
-        project = settings.get("HELPER_KATA_PROJECT", "")
-        if not project.strip():
-            if feed:
-                feed.alerts = []
-            return None
-    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
-        return None
-
     import kata_runtime
 
+    if desktop.reads(binary):
+        try:
+            settings = kata_runtime.home_settings(state_dir)
+            project = settings.get("HELPER_KATA_PROJECT", "")
+            if project.strip():
+                return project, settings.get("HELPER_KATA_RUNTIME") == "lantern"
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+            pass
+    return "", False
+
+
+def kata_schedules(state_dir: Path, binary: str, timeout: float, feed=None) -> list[str] | None:
+    import kata_runtime
+
+    project, runtime = kata_display(state_dir, binary)
+    if feed:
+        feed.runtime = runtime
+    if not project:
+        if feed:
+            feed.alerts = []
+        return None
     kata = kata_runtime.Kata(project, 3 * timeout)
 
     try:
         target = block = ""
-        if feed and settings.get("HELPER_KATA_RUNTIME") == "lantern":
-            feed.runtime = True
+        if feed and runtime:
             target = read_json(state_dir / "kata-target.json", {}).get("target")
         data = kata.catalog()
         if target:
@@ -1083,6 +1085,8 @@ def main() -> int:
         if args.command == "reap":
             return reap(state_dir, binary, args.timeout, args.pane, args.yes)
         if args.command in ("task", "outcome", "pending"):
+            import kata_runtime
+
             def current():
                 live = live_field(state_dir, binary, args.timeout, datetime.now(timezone.utc))
                 return live.rows, acceptance_state(state_dir)
@@ -1104,23 +1108,28 @@ def main() -> int:
                     find_agent(rows, args.pane)
                     if not args.task_id.strip():
                         raise ValueError("task ID must not be empty")
-                    data["tasks"][args.pane] = {"id": args.task_id, "generation": uuid.uuid4().hex}
+                    task = {"id": args.task_id, "generation": uuid.uuid4().hex}
+                    bound = kata_runtime.task_project(state_dir, task)
+                    if bound:
+                        task.update(project=bound, registered_at=kata_runtime.stamp())
+                    data["tasks"][args.pane] = task
                     data["outcomes"].pop(args.pane, None)
                 else:
                     previous = data["outcomes"].get(args.pane)
                     review(rows, data)
                     if args.status == "complete":
-                        import kata_runtime
-                        project = kata_runtime.task_project(state_dir)
+                        task = data["tasks"][args.pane]
+                        project = kata_runtime.task_project(state_dir, task)
                 if not project:
                     write_json(path, data)
                     return 0
 
             # Release the state lock during Kata I/O, then check the live turn again.
-            kata_runtime.closed_done(project, args.task)
+            kata_runtime.closed_done(project, task)
             with state_lock(state_dir):
                 rows, data = current()
-                if project != kata_runtime.task_project(state_dir) or previous != data["outcomes"].get(args.pane):
+                if (project != kata_runtime.task_project(state_dir, task)
+                        or previous != data["outcomes"].get(args.pane)):
                     raise ValueError("Project or review changed; verify the task again")
                 review(rows, data)
                 write_json(path, data)
@@ -1148,7 +1157,8 @@ def main() -> int:
                         old_body = signature
                     screen.wait(args.interval)
         else:
-            print(refresh(state_dir, binary, args.timeout, datetime.now(timezone.utc), not args.plain), end="")
+            _, tasks = kata_display(state_dir, binary)
+            print(refresh(state_dir, binary, args.timeout, datetime.now(timezone.utc), not args.plain, tasks=tasks), end="")
             rows = read_json(state_dir / "field-status-rows.json", {"rows": []})["rows"]
             home = clean(read_json(state_dir / "views.json", {}).get("home_pane_id"))
             if pending_rows(rows, home):

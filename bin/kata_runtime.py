@@ -38,29 +38,34 @@ def bind(state: Path, project: str) -> str:
     return target
 
 
-def task_project(state: Path) -> str:
+def home_settings(state: Path) -> dict:
     config = field.read_json(state / "home.json", {}).get("config")
-    if not config:
-        return ""
+    if not isinstance(config, str) or not config.strip():
+        return {}
+    return desktop.read_config(Path(config) / "helper.conf")
+
+
+def task_project(state: Path, task: dict) -> str:
     try:
-        path = Path(config) / "helper.conf"
-        settings = desktop.read_config(path)
-        if not settings and field.read_json(state / "chat-start.json", {}).get("project"):
+        settings = home_settings(state)
+        bound = field.read_json(state / "chat-start.json", {}).get("project")
+        if not settings and (bound or task.get("project")):
             raise ValueError("Missing Kata configuration")
-    except (OSError, RuntimeError, TypeError, ValueError, subprocess.SubprocessError):
-        raise ValueError("Cannot read Kata settings; Complete not recorded") from None
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        raise ValueError("Cannot read Kata settings for this task") from None
     mode = settings.get("HELPER_KATA_RUNTIME")
     if not mode:
         return ""
     project = settings.get("HELPER_KATA_PROJECT", "")
-    if (mode != "lantern" or not project.strip()
-            or field.read_json(state / "chat-start.json", {}).get("project") != project):
-        raise ValueError("Check the Kata project and restart the Lantern chat; Complete not recorded")
+    if mode != "lantern" or not project.strip() or bound != project:
+        raise ValueError("Check the Kata project and restart the Lantern chat")
     return project
 
 
-def closed_done(project: str, ref: str) -> None:
-    if not re.fullmatch("[a-z0-9]{4,}", ref):
+def closed_done(project: str, task: dict) -> None:
+    ref = task["id"]
+    if (task.get("project") != project or not task.get("registered_at")
+            or not re.fullmatch("[a-z0-9]{4,}", ref)):
         raise ValueError("Register the Kata ref as the task ID; Complete not recorded")
     argv = ["kata", "--project=" + project, "show", ref, "--json"]
     try:
@@ -71,9 +76,11 @@ def closed_done(project: str, ref: str) -> None:
         issue = json.loads(result.stdout)["issue"]
         if not isinstance(issue, dict):
             raise ValueError()
+        closed = issue.get("closed_at")
+        fresh = closed and field.parse_schedule_time(closed) > field.parse_schedule_time(task["registered_at"])
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         raise ValueError("Kata did not answer; Complete not recorded") from None
-    if (issue.get("short_id") != ref or issue.get("status") != "closed"
+    if (not fresh or issue.get("short_id") != ref or issue.get("status") != "closed"
             or issue.get("closed_reason") != "done" or not isinstance(issue.get("labels"), list)
             or "lantern-task" not in issue["labels"]):
         raise ValueError(f"Kata has not closed {ref} as done; Complete not recorded")
