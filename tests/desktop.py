@@ -321,6 +321,7 @@ class DesktopTests(unittest.TestCase):
                     self.assertEqual(os.environ["LANTERN_CONFIG_DIR"], str(config.resolve()))
                     settings = prompt.split("\nSaved settings: ", 1)[1].split("\n", 1)[0]
                     self.assertNotIn("HELPER_KATA_PROJECT", json.loads(settings))
+                    self.assertNotIn("HELPER_KATA_RUNTIME", json.loads(settings))
                     monitor = (desktop.ROOT / "kata-monitor.md").read_text()
                     if project:
                         self.assertIn(monitor, prompt)
@@ -339,6 +340,35 @@ class DesktopTests(unittest.TestCase):
                 label = next(arg for call in invoke.call_args_list for arg in call.args[0]
                              if arg.startswith("lantern.instance="))
                 self.assertEqual(target, "lantern-" + label.split("=", 1)[1][:16])
+                conf = config / "helper.conf"
+                conf.write_text('HELPER_KATA_PROJECT="example-project"\nHELPER_KATA_RUNTIME=""\n')
+                desktop.chat()
+                self.assertEqual(prompt, execute.call_args.args[1][1])
+                for invalid in ('HELPER_KATA_RUNTIME="lantern"', 'HELPER_KATA_RUNTIME="worker"'):
+                    conf.write_text(invalid)
+                    with self.assertRaises(RuntimeError):
+                        desktop.chat()
+                conf.write_text('HELPER_KATA_PROJECT="example-project"\nHELPER_KATA_RUNTIME="lantern"\n')
+                os.environ["HC_TERMINAL_ID"] = "t1"
+                real_run = desktop.run
+
+                def get_home(argv, **kwargs):
+                    if argv[0] == desktop.HC:
+                        return json.dumps(dict(address="t1", state="live", created_ms=42))
+                    return real_run(argv, **kwargs)
+
+                with patch.object(desktop, "run", side_effect=get_home):
+                    desktop.chat()
+                    enabled = execute.call_args.args[1][1]
+                    self.assertNotIn(monitor, enabled)
+                    self.assertIn((desktop.ROOT / "kata-runtime.md").read_text(encoding="utf-8"), enabled)
+                    wake = json.loads(enabled.split("Kata project and Lantern target: ", 1)[1].splitlines()[0])
+                    self.assertNotEqual(target, wake["target"])
+                    desktop.chat()
+                    self.assertIn(wake["target"], execute.call_args.args[1][1])
+                conf.write_text("")
+                desktop.chat()
+                self.assertNotIn("target", json.loads((state / "chat-start.json").read_text()))
 
     def test_replaced_live_home_releases_kata_claim(self):
         with tempfile.TemporaryDirectory() as tmp:

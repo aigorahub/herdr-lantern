@@ -529,7 +529,7 @@ def append_note_section(lines: list[str], title: str, actions: dict, shade: str,
 
 def render(rows: list[dict], note_data: dict, now: datetime, colors: bool = True,
            width: int = 88, home_pane_id: str = "", *, warning: Optional[str] = None,
-           schedules: Optional[list[str]] = None) -> str:
+           schedules: Optional[list[str]] = None, alerts=()) -> str:
     schedule_width = max(2, width - 2)
     width = max(38, width)
     local_time = eastern(now)
@@ -544,7 +544,9 @@ def render(rows: list[dict], note_data: dict, now: datetime, colors: bool = True
     if warning_text:
         lines.append(color(fit(warning_text, width), "red", colors))
     lines.append("")
-    append_note_section(lines, "IMPORTANT", note_data.get("important", {}), "red", width, colors)
+    important = dict(note_data.get("important", {}))
+    important.update(enumerate(alerts))
+    append_note_section(lines, "IMPORTANT", important, "red", width, colors)
     append_note_section(lines, "NEEDS YOU", note_data.get("needs_you", {}), "purple", width, colors)
     if schedules is not None:
         lines.append(color("SCHEDULES", "blue", colors))
@@ -634,44 +636,54 @@ def schedule_text(trigger: dict) -> str:
     return kind
 
 
-def kata_schedules(state_dir: Path, binary: str, timeout: float) -> list[str] | None:
+def kata_schedules(state_dir: Path, binary: str, timeout: float, feed=None) -> list[str] | None:
     import desktop
 
+    if feed:
+        feed.runtime = False
+        feed.alerts = []
     if not desktop.reads(binary):
         return None
     try:
         config = read_json(state_dir / "home.json", {}).get("config")
         if not isinstance(config, str) or not config:
             return None
-        project = desktop.read_config(Path(config) / "helper.conf").get("HELPER_KATA_PROJECT", "")
+        settings = desktop.read_config(Path(config) / "helper.conf")
+        project = settings.get("HELPER_KATA_PROJECT", "")
         if not project.strip():
             return None
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
         return None
 
-    deadline = time.monotonic() + 3 * timeout
+    import kata_runtime
+
+    kata = kata_runtime.Kata(project, 3 * timeout)
 
     def read(kind: str, *options: str) -> dict:
-        argv = ["kata", "--project=" + project, "cron", kind, "list", *options, "--json"]
-        remaining = deadline - time.monotonic()
-        if remaining <= 0:
-            raise ValueError("Kata deadline expired")
-        result = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=remaining)
-        if result.returncode:
-            raise ValueError("Kata read failed")
-        data = json.loads(result.stdout)
+        data = kata(kind, "list", *options)
         if not isinstance(data[kind + "s"], list):
             raise ValueError("Invalid Kata list")
         return data
 
     try:
+        target = block = ""
+        if feed and settings.get("HELPER_KATA_RUNTIME") == "lantern":
+            feed.runtime = True
+            target = read_json(state_dir / "kata-target.json", {}).get("target")
         data = read("job")
+        if target:
+            block = kata_runtime.tick(kata, state_dir, data, target, feed.due)
+            data = read("job")
+        elif feed and feed.runtime:
+            block = "restart the Lantern chat"
         rows = ["Project paused"] if data.get("project_pause") is not None else []
+        if block and not target:
+            rows.append("blocked: " + block)
         for job in data["jobs"]:
             definition = job["definition"]
             if type(definition["version"]) is not int or definition["version"] != 1:
                 raise ValueError("Unsupported Kata job definition")
-            if definition["enabled"] is False:
+            if definition["enabled"] is False or job.get("deleted_at"):
                 continue
             if definition["enabled"] is not True or not job["uid"]:
                 raise ValueError("Invalid Kata job")
@@ -694,9 +706,30 @@ def kata_schedules(state_dir: Path, binary: str, timeout: float) -> list[str] | 
                         and summary.get("message", "").partition("\n")[0].strip() == "reason: not_delivered"):
                     label = "not delivered"
                 last = f"last run {schedule_time(run['created_at'])} {clean(label)}"
-            rows.append(f"{clean(job['name'])} · {clean(schedule)} · {last}")
+            detail = ""
+            options = definition.get("options", {})
+            if feed and feed.runtime and options.get("adapter") == "lantern":
+                if not options.get("executor"):
+                    detail = "unassigned"
+                elif options["executor"] != target:
+                    detail = "runs on another Lantern"
+                else:
+                    detail = "blocked: " + block if block else "next " + eastern(
+                        datetime.now(timezone.utc) + timedelta(minutes=1)).strftime("%H:%M ET")
+                    failures = read("run", "--job-uid=" + job["uid"], "--status=failed", "--limit=10")
+                    for failed in failures["runs"]:
+                        summary = failed.get("summary") or {}
+                        version = summary.get("version")
+                        if (failed.get("executor_label") == target and failed.get("actor") == "lantern"
+                                and type(version) is int and version == 1 and summary.get("message") == "reason: no_result"):
+                            created = failed["created_at"]
+                            if time.time() - datetime.fromisoformat(created.replace("Z", "+00:00")).timestamp() < 3600:
+                                feed.alerts.append(f"Lantern monitor: wake at {schedule_time(created)} got no report")
+                            break
+            suffix = f" · {detail}" if detail else ""
+            rows.append(f"{clean(job['name'])} · {clean(schedule)}{suffix} · {last}")
         return rows
-    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
+    except (OSError, RuntimeError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
         return ["unknown: Kata did not answer"]
 
 
@@ -707,6 +740,11 @@ class ScheduleFeed:
         self.worker = None
         self.rows = None
         self.next_read = 0
+        self.runtime = False
+        self.alerts = []
+        self.due = None
+        self.last_poll = time.time()
+        self.started = self.last_poll
 
     def update(self):
         try:
@@ -714,19 +752,28 @@ class ScheduleFeed:
         except Exception:
             self.rows = ["unknown: Kata did not answer"]
         finally:
-            self.next_read = self.now() + 60
+            delay = (1 - time.time()) % 60 if self.runtime else 60
+            self.next_read = self.now() + delay
 
     def poll(self) -> list[str] | None:
+        wall = time.time()
+        if wall - self.last_poll > 15 or wall < self.last_poll:
+            self.started = wall
+            if self.runtime:
+                self.next_read = 0
+        self.last_poll = wall
         if (self.worker is None or not self.worker.is_alive()) and self.now() >= self.next_read:
+            minute = int(wall // 60)
+            self.due = minute if minute * 60 > self.started else None
             self.worker = threading.Thread(target=self.update, daemon=True)
             self.worker.start()
         return self.rows
 
 
 def refresh(state_dir: Path, binary: str, timeout: float, now: datetime, colors: bool,
-            schedules: list[str] | None = None) -> str:
+            schedules: list[str] | None = None, alerts=()) -> str:
     with state_lock(state_dir):
-        return refresh_locked(state_dir, binary, timeout, now, colors, schedules)
+        return refresh_locked(state_dir, binary, timeout, now, colors, schedules, alerts)
 
 
 def live_field(state_dir: Path, binary: str, timeout: float, now: datetime) -> Field:
@@ -782,13 +829,13 @@ def live_field(state_dir: Path, binary: str, timeout: float, now: datetime) -> F
 
 
 def refresh_locked(state_dir: Path, binary: str, timeout: float, now: datetime, colors: bool,
-                   schedules: list[str] | None = None) -> str:
+                   schedules: list[str] | None = None, alerts=()) -> str:
     note_data = notes(state_dir)
     field = live_field(state_dir, binary, timeout, now)
     # The viewport clips at the measured width even below render's layout floor.
     columns = shutil.get_terminal_size((88, 24)).columns
     return render(field.rows, note_data, now, colors, columns, field.home_pane_id,
-                  warning=machine_warning(field.rows, width=columns), schedules=schedules)
+                  warning=machine_warning(field.rows, width=columns), schedules=schedules, alerts=alerts)
 
 
 def running_children(terminals: dict[str, dict]) -> dict[str, str]:
@@ -1069,14 +1116,14 @@ def main() -> int:
                 parser.error("--interval must be positive")
             from lantern_views import record_watcher
             record_watcher(state_dir, "field")
-            feed = ScheduleFeed(lambda: kata_schedules(state_dir, binary, args.timeout))
+            feed = ScheduleFeed(lambda: kata_schedules(state_dir, binary, args.timeout, feed))
             old_body = None
             with Readout() as screen:
                 while not screen.stop.is_set():
                     now = datetime.now(timezone.utc)
                     try:
                         output = refresh(state_dir, binary, args.timeout, now,
-                                         not args.plain and "NO_COLOR" not in os.environ, feed.poll())
+                                         not args.plain and "NO_COLOR" not in os.environ, feed.poll(), feed.alerts)
                     except (RuntimeError, ValueError, OSError) as exc:
                         output = f"FIELD STATUS unavailable: {exc}\n"
                     body = output.split("\n", 1)[1] if "\n" in output else output

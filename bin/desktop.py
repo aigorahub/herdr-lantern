@@ -386,9 +386,9 @@ def read_config(path: Path) -> dict[str, str]:
         return {}
     keys = ["HELPER_AGENT", "HELPER_MODEL", "HELPER_PROVIDER", "HELPER_EFFORT", "HELPER_CWD",
             "HELPER_SPAWN_KIND", "HELPER_SPAWN_MODEL", "HELPER_SPAWN_EFFORT", "HELPER_PERMISSION", "HELPER_EXTRA_ARGS",
-            "HELPER_KATA_PROJECT"]
+            "HELPER_KATA_PROJECT", "HELPER_KATA_RUNTIME"]
     # The legacy parser is the configuration contract for both backends.
-    script = '. "$1"; helper_parse_conf "$2" || exit 1; printf "%s\\0" ' + " ".join('"$' + key + '"' for key in keys)
+    script = 'unset HELPER_KATA_RUNTIME; . "$1"; helper_parse_conf "$2" || exit 1; printf "%s\\0" ' + " ".join('"$' + key + '"' for key in keys)
     values = run(["sh", "-c", script, "lantern-config", str(ROOT / "lib.sh"), str(path)]).split("\0")
     return dict(zip(keys, values))
 
@@ -471,13 +471,23 @@ def chat() -> int | None:
     state = state_dir()
     work = runtime.private_dir(state / "workdir")
     prompt = (ROOT / "desktop-prompt.md").read_text(encoding="utf-8")
-    prompt += "\nSaved settings: " + json.dumps({k: v for k, v in config.items() if k not in {"HELPER_EXTRA_ARGS", "HELPER_KATA_PROJECT"}})
+    prompt += "\nSaved settings: " + json.dumps({k: v for k, v in config.items() if k not in {"HELPER_EXTRA_ARGS", "HELPER_KATA_PROJECT", "HELPER_KATA_RUNTIME"}})
     prompt += f"\nModel routing: {ROOT / 'bin/model-route'}\nPreflight: {ROOT / 'bin/model-preflight'}\n"
     prompt += f"\nLantern config directory (LANTERN_CONFIG_DIR): {preferences}\n"
     prompt += f"\nSaved Codex reset helper: {ROOT / 'bin/codex_resets.py'}\n"
     prompt += "\n" + (ROOT / "guidance.md").read_text(encoding="utf-8") + "\n"
     prompt += "\n" + (ROOT / "manager-duty.md").read_text(encoding="utf-8") + "\n"
-    if config.get("HELPER_KATA_PROJECT"):
+    mode = config.get("HELPER_KATA_RUNTIME", "")
+    if mode:
+        if mode != "lantern" or not config.get("HELPER_KATA_PROJECT", "").strip():
+            raise RuntimeError('HELPER_KATA_RUNTIME must be empty or "lantern" with a Kata project')
+        import kata_runtime
+        target = kata_runtime.bind(state, config["HELPER_KATA_PROJECT"])
+        os.environ["LANTERN_MONITOR_PROMPT"] = str(ROOT / "kata-runtime.md")
+        prompt += "\n" + (ROOT / "kata-runtime.md").read_text(encoding="utf-8")
+        prompt += "\nKata project and Lantern target: " + json.dumps(
+            {"project": config["HELPER_KATA_PROJECT"], "target": target}) + "\n"
+    elif config.get("HELPER_KATA_PROJECT"):
         prompt += "\n" + (ROOT / "kata-monitor.md").read_text(encoding="utf-8")
         prompt += "\nKata project and wake target: " + json.dumps({"project": config["HELPER_KATA_PROJECT"],
                                                                    "target": "lantern-" + instance_id(state)[:16]}) + "\n"
@@ -1056,6 +1066,9 @@ def main() -> int:
             print(json.dumps(read_world().view))
         elif command == "open":
             print(json.dumps(open_home()))
+        elif command == "kata-report":
+            import kata_runtime
+            kata_runtime.report(state_dir(), args)
         elif command == "chat":
             if args:
                 os.environ["LANTERN_DESKTOP_STATE_DIR"] = args[0]
@@ -1071,7 +1084,7 @@ def main() -> int:
                 os.environ["HERDR_PANE_ID"] = record["pane"]
             watch_readout(watcher_args(command, state_dir(), sys.executable))
         else:
-            raise RuntimeError("Usage: lantern-app [open|install|tab-copy|snapshot|chat|field|system|usage|read-model]")
+            raise RuntimeError("Usage: lantern-app [open|install|tab-copy|snapshot|chat|kata-report|field|system|usage|read-model]")
         return 0
     except (RuntimeError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         print("lantern-app: " + field.clean(exc, 400), file=sys.stderr)

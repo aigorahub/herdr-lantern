@@ -141,7 +141,7 @@ plugin supplies its own config and state paths. Both read spawn defaults
 from the shared `helper.conf` by default. Legacy Field Status notes, Keep
 pins and team mailbox state stay with the legacy plugin.
 
-For an optional same-chat recurring monitor, set `HELPER_KATA_PROJECT` in
+For a recurring monitor with herdr-kata, leave `HELPER_KATA_RUNTIME` empty and set `HELPER_KATA_PROJECT` in
 `helper.conf` to a Kata project enrolled in herdr-kata with a
 `default_checkout`. This requires a herdr-kata release supporting
 `persistent_agent`. The setting takes effect the next time the desktop chat starts,
@@ -149,8 +149,7 @@ and the helper must report its status to herdr-core.
 Lantern uses one Kata job for its packs and removes it when monitoring stops.
 Kata owns the schedule. The herdr-kata worker delivers the wake. The job
 forbids overlap and selects only the latest missed run. A run record alone
-does not confirm delivery. Field Status observes work and never starts a
-scheduled run. With the project set, desktop Field Status uses the Kata CLI
+does not confirm delivery. In this mode Field Status only observes work. With the project set, desktop Field Status uses the Kata CLI
 once a minute to list enabled schedules, any project pause, and the creation
 time (ET) and status of each job’s latest run. Windows needs `kata.exe` on
 `PATH`. If the read fails, SCHEDULES shows `unknown: Kata did not answer`.
@@ -161,6 +160,21 @@ deletes or pauses it with `kata cron job delete` or Kata’s own tools.
 Leave the setting empty to keep the existing behavior.
 Turning the setting off does not remove an existing job; ask the chat to stop
 monitoring first, or delete the job in Kata.
+
+To monitor with Lantern alone, set `HELPER_KATA_PROJECT` to a local Kata
+project and `HELPER_KATA_RUNTIME="lantern"` in `helper.conf`. Start a new
+desktop chat. Never run herdr-kata for the same chat. Use one local Kata
+daemon, with a separate desktop state directory on each machine. Replicas
+and other execution policies cannot deliver wakes.
+
+For unfinished work the chat creates one every-minute job. Field Status
+records the run in Kata before typing a fixed wake into its own idle,
+reporting chat. It skips busy and missed minutes. Closing Field Status
+pauses wakes until `lantern-app open`. Disable the job in Kata to stop
+future wakes. A pass still awaiting its report after 15 minutes is marked
+failed on the next check and appears under IMPORTANT. An uncertain send
+is never retried. SCHEDULES shows the next check in ET or a reason it
+cannot run. Other jobs are displayed only.
 
 ## Install the plugin
 

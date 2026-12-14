@@ -48,6 +48,10 @@ HELPER_PERMISSION="smart"
 HELPER_EXTRA_ARGS=""
 
 # Desktop app only: enable the Kata monitor for this project.
-# Enroll the project in herdr-kata with a default_checkout first.
+# With the runtime empty, enroll the project in herdr-kata with a default_checkout first.
 # Empty keeps the existing monitoring behavior.
 HELPER_KATA_PROJECT=""
+
+# Set to "lantern" for a local every-minute monitor while Field Status is open.
+# Start a new desktop chat. Never use herdr-kata for the same chat.
+HELPER_KATA_RUNTIME=""
