@@ -50,8 +50,10 @@ helper_parse_conf() {
     # Reads KEY=value lines into the current shell. Unknown keys / unsafe
     # values fail. Does not source the file.
     _helper_conf=$1
+    _helper_cr=$(printf '\r')
     _helper_line=
     while IFS= read -r _helper_line || [ -n "$_helper_line" ]; do
+        _helper_line=${_helper_line%"$_helper_cr"}
         case $_helper_line in
         '' | \#*) continue ;;
         esac

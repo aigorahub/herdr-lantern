@@ -266,7 +266,7 @@ class FieldStatusTests(unittest.TestCase):
             config = state / "custom"
             config.mkdir()
             status.write_json(state / "home.json", {"config": str(config)})
-            (config / "helper.conf").write_text('HELPER_KATA_PROJECT="-sample"\n')
+            (config / "helper.conf").write_bytes(b'\r\nHELPER_KATA_PROJECT="-sample"\r\n')
             rows = status.kata_schedules(state, str(desktop.READER), 5)
         self.assertEqual(rows, ["Project paused", "Lantern monitor · * * * * * UTC · last run Jul 10 10:42 not delivered",
                                 "Review · every 5m · last run Jan 10 09:00 succeeded", "Report · manual · no runs yet",
