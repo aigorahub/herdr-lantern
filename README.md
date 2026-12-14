@@ -182,8 +182,9 @@ cannot run.
 
 You can also ask the chat to check open PRs every weekday at 9 in a
 specified time zone, daily, on selected weekdays, once, or at intervals of
-at least a minute. Lantern keeps your request locally and confirms the job
-before enabling it. Changes to the time or prompt need fresh confirmation.
+at least a minute. Lantern keeps your request locally and checks the job
+against its local definition before enabling it. Changes to the time or
+prompt need fresh confirmation.
 SCHEDULES shows the next clock time in the job’s zone. On Windows, install
 Python’s `tzdata` package for named time zones. Jobs due together take turns
 as the chat reports back. Anything still waiting at minute end is skipped.

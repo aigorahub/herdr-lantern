@@ -50,8 +50,9 @@ Save the user's request as one printable line in a private local UTF-8 file
 REQUEST, without secrets or local IDs. Never copy a job prompt into REQUEST.
 
 Write JOB.json locally for `kata cron job create --uid UID --file JOB.json`.
-Use the monitor's job shape and options with enabled false, a descriptive
-name and per-run title, and a generic prompt "Check the local schedule".
+Use top-level keys `name` and `definition`. Give the job a descriptive
+name. In `definition`, use the monitor’s job shape and options with enabled
+false, a per-run title and the prompt "Check the local schedule".
 Use cron with a fixed minute and hour, an IANA timezone and numeric weekdays
 (e.g. `0 9 * * 1-5`), or * for every day. Use interval with interval_seconds
 of at least 60 for elapsed time, or once with at in RFC 3339 including offset.
@@ -60,7 +61,8 @@ Do not set inputs, checkout or secrets.
 Run `"$LANTERN_DESKTOP_COMMAND" kata-schedule UID JOB.json REQUEST` with
 the original local files. On success, resume with `kata cron job resume UID
 --expected-event-uid EVENT` using the definition event from creation.
-Verify and tell the user the next time. Remove the temporary files. Pause
+Verify and tell the user the next time. Explain that a closed or busy chat
+can miss even a one-time reminder. Remove the temporary files. Pause
 or delete to stop. To change a schedule, pause, update from the user's new
 request, confirm again and resume. Never approve outside edits automatically.
 

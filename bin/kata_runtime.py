@@ -321,10 +321,16 @@ def schedules(state, data, target, project_uid, legacy):
         if cutoff is not None and (cutoff.get("invalid") or not cutoff.get("through")):
             reasons[uid] = "blocked: invalid discard cutoff"
             continue
-        if uid not in approvals and trigger["kind"] == "cron" and trigger["cron"] == "* * * * *":
-            monitors.append(job)
-            continue
         try:
+            if (uid not in approvals and trigger["kind"] == "cron" and trigger["cron"] == "* * * * *"
+                    and definition["action"].get("prompt") == "Check outstanding work"):
+                check_action(job, target)
+                if trigger.get("timezone") != "UTC":
+                    raise Unsupported("monitor requires UTC")
+                if not job["definition_event_uid"]:
+                    raise Unsupported("missing monitor definition event")
+                monitors.append(job)
+                continue
             spec = supported(job, target)
             if uid not in approvals or not re.fullmatch(ULID, uid):
                 raise Unsupported("not confirmed in this Lantern")
@@ -333,10 +339,10 @@ def schedules(state, data, target, project_uid, legacy):
             specs[uid] = spec
         except Unsupported as exc:
             reasons[uid] = "unsupported: " + str(exc)
-    monitor, block = monitor_job(monitors, target)
-    for job in monitors:
-        if block:
-            reasons[job["uid"]] = block
+    monitor = monitors[0] if len(monitors) == 1 else None
+    if len(monitors) > 1:
+        for job in monitors:
+            reasons[job["uid"]] = "more than one Lantern job"
     return monitor, specs, reasons, "project paused" if data["project_pause"] is not None else ""
 
 
@@ -367,22 +373,9 @@ def candidate(kata, data, monitor, specs, project_uid, target, feed):
         if last and last[0]["uid"] == run_uid(project_uid, target, key, uid):
             continue
         when = field.parse_schedule_time(last[0]["created_at"]).timestamp() if last else 0
-        choices.append((when, job is monitor, uid, key, job))
+        choices.append((when, job is monitor, uid, key, job, instant))
     feed.pending = len(choices) > 1
-    return min(choices)[-2:] if choices else (None, None)
-
-
-def monitor_job(matches, target):
-    if len(matches) != 1:
-        return None, "more than one Lantern job" if matches else ""
-    job = matches[0]
-    try:
-        check_action(job, target)
-    except Unsupported as exc:
-        return None, "unsupported monitor: " + str(exc)
-    if not job["definition_event_uid"]:
-        return None, "unsupported monitor"
-    return job, ""
+    return min(choices)[-3:] if choices else (None, None, None)
 
 
 def runs(kata, statuses):
@@ -402,7 +395,7 @@ def runs(kata, statuses):
 def alerts(kata, target):
     # A paused or deleted job can still have an unanswered wake. A later success clears it.
     if kata.expired:
-        return [f"Lantern monitor: wake at {field.schedule_time(kata.expired)} got no report"]
+        return [f"Lantern wake at {field.schedule_time(kata.expired)} got no report"]
     for run in runs(kata, "failed,succeeded"):
         if run.get("actor") != "lantern" or run.get("executor_label") != target:
             continue
@@ -412,7 +405,7 @@ def alerts(kata, target):
         if (type(summary.get("version")) is int and summary["version"] == 1
                 and summary.get("message") == "reason: no_result"):
             if time.time() - field.parse_schedule_time(run["ended_at"]).timestamp() < 3600:
-                return [f"Lantern monitor: wake at {field.schedule_time(run['created_at'])} got no report"]
+                return [f"Lantern wake at {field.schedule_time(run['created_at'])} got no report"]
             break
     return []
 
@@ -499,9 +492,9 @@ def deliver(kata, state, data, target, feed):
     monitor, specs, reasons, block = schedules(state, data, target, project_uid, legacy)
     feed.specs, feed.reasons = specs, reasons
     due = feed.due
-    key, job = None, None
+    key, job, instant = None, None, None
     if due and not paused and not block:
-        key, job = candidate(kata, data, monitor, specs, project_uid, target, feed)
+        key, job, instant = candidate(kata, data, monitor, specs, project_uid, target, feed)
     if sweep(kata, target, project_uid):
         feed.pending = bool(job)
         return "waiting for report"
@@ -528,12 +521,10 @@ def deliver(kata, state, data, target, feed):
         data.update(kata.catalog())
         fresh, current, reasons, block = schedules(state, data, target, project_uid, legacy)
         feed.specs, feed.reasons = current, reasons
-        instant = due * 60
         if job is not monitor:
-            instant = next_after(specs[job["uid"]], max(due * 60 - 60, feed.started))
             fresh = next((j for j in data["jobs"] if j["uid"] == job["uid"] and j["uid"] in current), None)
         if (kata.authority() != (project_uid, False) or fresh != job
-                or instant is None or instant > due * 60 or discarded(data, job["uid"], instant)
+                or discarded(data, job["uid"], instant)
                 or config.get("HELPER_KATA_PROJECT") != kata.project or config.get("HELPER_KATA_RUNTIME") != "lantern"):
             block = block or "schedule changed"
         block = block or idle(state, start, kata)
