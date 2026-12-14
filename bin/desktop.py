@@ -491,10 +491,12 @@ def chat() -> int | None:
             raise RuntimeError('HELPER_KATA_RUNTIME must be empty or "lantern" with a Kata project')
         import kata_runtime
         target = kata_runtime.bind(state, config["HELPER_KATA_PROJECT"])
+        os.environ["KATA_CLOSE_TRANSCRIPT_ENABLED"] = "false"
         os.environ["LANTERN_MONITOR_PROMPT"] = str(ROOT / "kata-runtime.md")
         prompt += "\n" + (ROOT / "kata-runtime.md").read_text(encoding="utf-8")
         prompt += "\nKata project and Lantern target: " + json.dumps(
             {"project": config["HELPER_KATA_PROJECT"], "target": target}) + "\n"
+        prompt += "\n" + (ROOT / "kata-tasks.md").read_text(encoding="utf-8")
     elif config.get("HELPER_KATA_PROJECT"):
         prompt += "\n" + (ROOT / "kata-monitor.md").read_text(encoding="utf-8")
         prompt += "\nKata project and wake target: " + json.dumps({"project": config["HELPER_KATA_PROJECT"],

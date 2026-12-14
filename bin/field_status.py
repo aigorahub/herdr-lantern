@@ -529,7 +529,7 @@ def append_note_section(lines: list[str], title: str, actions: dict, shade: str,
 
 def render(rows: list[dict], note_data: dict, now: datetime, colors: bool = True,
            width: int = 88, home_pane_id: str = "", *, warning: Optional[str] = None,
-           schedules: Optional[list[str]] = None, alerts=()) -> str:
+           schedules: Optional[list[str]] = None, alerts=(), tasks: bool = False) -> str:
     schedule_width = max(2, width - 2)
     width = max(38, width)
     local_time = eastern(now)
@@ -575,11 +575,16 @@ def render(rows: list[dict], note_data: dict, now: datetime, colors: bool = True
             lines.append("• None")
         for row in selected:
             name = display_name(row)
-            lines.append(f"• {color(fit(name, width - 2), 'yellow', colors)}")
+            stopped = title in ("DONE", "NOT COMPLETE", "VERIFICATION PENDING")
+            suffix = ""
+            if stopped and tasks and row.get("task"):
+                suffix = " · " + fit(clean(row["task"]), width // 2)
+            label = fit(name, width - 2 - len(suffix)) + suffix
+            lines.append(f"• {color(label, 'yellow', colors)}")
             tab = clean(row.get("tab"))
             if useful_tab_detail(tab, name):
                 lines.append("  " + fit(tab, width - 2))
-            if title in ("DONE", "NOT COMPLETE", "VERIFICATION PENDING"):
+            if stopped:
                 lines.extend(textwrap.wrap("  " + done_summary(row, note_data), width=width,
                                            subsequent_indent="  ", break_long_words=False))
         lines.append("")
@@ -757,9 +762,9 @@ class ScheduleFeed:
 
 
 def refresh(state_dir: Path, binary: str, timeout: float, now: datetime, colors: bool,
-            schedules: list[str] | None = None, alerts=()) -> str:
+            schedules: list[str] | None = None, alerts=(), tasks: bool = False) -> str:
     with state_lock(state_dir):
-        return refresh_locked(state_dir, binary, timeout, now, colors, schedules, alerts)
+        return refresh_locked(state_dir, binary, timeout, now, colors, schedules, alerts, tasks)
 
 
 def live_field(state_dir: Path, binary: str, timeout: float, now: datetime) -> Field:
@@ -815,13 +820,13 @@ def live_field(state_dir: Path, binary: str, timeout: float, now: datetime) -> F
 
 
 def refresh_locked(state_dir: Path, binary: str, timeout: float, now: datetime, colors: bool,
-                   schedules: list[str] | None = None, alerts=()) -> str:
+                   schedules: list[str] | None = None, alerts=(), tasks: bool = False) -> str:
     note_data = notes(state_dir)
     field = live_field(state_dir, binary, timeout, now)
     # The viewport clips at the measured width even below render's layout floor.
     columns = shutil.get_terminal_size((88, 24)).columns
     return render(field.rows, note_data, now, colors, columns, field.home_pane_id,
-                  warning=machine_warning(field.rows, width=columns), schedules=schedules, alerts=alerts)
+                  warning=machine_warning(field.rows, width=columns), schedules=schedules, alerts=alerts, tasks=tasks)
 
 
 def running_children(terminals: dict[str, dict]) -> dict[str, str]:
@@ -1078,24 +1083,47 @@ def main() -> int:
         if args.command == "reap":
             return reap(state_dir, binary, args.timeout, args.pane, args.yes)
         if args.command in ("task", "outcome", "pending"):
+            def current():
+                live = live_field(state_dir, binary, args.timeout, datetime.now(timezone.utc))
+                return live.rows, acceptance_state(state_dir)
+
+            def review(rows, data):
+                record_outcome(find_agent(rows, args.pane), data, args.task, args.token,
+                               args.status, args.evidence, args.summary)
+
+            path = state_dir / "field-status-outcomes.json"
+            project = ""
             with state_lock(state_dir):
-                refresh_locked(state_dir, binary, args.timeout, datetime.now(timezone.utc), False)
-                rows = read_json(state_dir / "field-status-rows.json", {"rows": []})["rows"]
-                data = acceptance_state(state_dir)
+                rows, data = current()
                 if args.command == "pending":
                     home = clean(read_json(state_dir / "views.json", {}).get("home_pane_id"))
                     pending = pending_rows(rows, home)
                     print(json.dumps(pending, sort_keys=True))
                     return 3 if pending else 0
-                row = find_agent(rows, args.pane)
                 if args.command == "task":
+                    find_agent(rows, args.pane)
                     if not args.task_id.strip():
                         raise ValueError("task ID must not be empty")
                     data["tasks"][args.pane] = {"id": args.task_id, "generation": uuid.uuid4().hex}
                     data["outcomes"].pop(args.pane, None)
                 else:
-                    record_outcome(row, data, args.task, args.token, args.status, args.evidence, args.summary)
-                write_json(state_dir / "field-status-outcomes.json", data)
+                    previous = data["outcomes"].get(args.pane)
+                    review(rows, data)
+                    if args.status == "complete":
+                        import kata_runtime
+                        project = kata_runtime.task_project(state_dir)
+                if not project:
+                    write_json(path, data)
+                    return 0
+
+            # Release the state lock during Kata I/O, then check the live turn again.
+            kata_runtime.closed_done(project, args.task)
+            with state_lock(state_dir):
+                rows, data = current()
+                if project != kata_runtime.task_project(state_dir) or previous != data["outcomes"].get(args.pane):
+                    raise ValueError("Project or review changed; verify the task again")
+                review(rows, data)
+                write_json(path, data)
                 return 0
         if args.command == "watch":
             if args.interval <= 0:
@@ -1109,7 +1137,8 @@ def main() -> int:
                     now = datetime.now(timezone.utc)
                     try:
                         output = refresh(state_dir, binary, args.timeout, now,
-                                         not args.plain and "NO_COLOR" not in os.environ, feed.poll(), feed.alerts)
+                                         not args.plain and "NO_COLOR" not in os.environ, feed.poll(), feed.alerts,
+                                         tasks=feed.runtime)
                     except (RuntimeError, ValueError, OSError) as exc:
                         output = f"FIELD STATUS unavailable: {exc}\n"
                     body = output.split("\n", 1)[1] if "\n" in output else output

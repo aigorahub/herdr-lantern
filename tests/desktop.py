@@ -303,12 +303,16 @@ class DesktopTests(unittest.TestCase):
                     patch.object(desktop, "helper_argv", side_effect=lambda conf, prompt: ["helper", prompt]), \
                     patch.object(desktop, "helper_command", return_value=("codex", "helper")), \
                     patch.object(desktop.os, "chdir"), patch.object(desktop.os, "execv") as execute:
+                tasks = (desktop.ROOT / "kata-tasks.md").read_text(encoding="utf-8")
+                os.environ.pop("KATA_CLOSE_TRANSCRIPT_ENABLED", None)
                 for project in ("", "example-project"):
                     os.environ.pop("LANTERN_CONFIG_DIR", None)
                     (config / "helper.conf").write_bytes(
                         f'HELPER_KATA_PROJECT="{project}"\n'.encode() if project else b"")
                     desktop.chat()
                     prompt = execute.call_args.args[1][1]
+                    self.assertNotIn(tasks, prompt)
+                    self.assertNotIn("KATA_CLOSE_TRANSCRIPT_ENABLED", os.environ)
                     self.assertIn((desktop.ROOT / "guidance.md").read_text(encoding="utf-8"), prompt)
                     self.assertIn((desktop.ROOT / "manager-duty.md").read_text(encoding="utf-8"), prompt)
                     for team_contract in ('fallbacks', 'switch_below', '"permissions": "yolo"',
@@ -363,6 +367,8 @@ class DesktopTests(unittest.TestCase):
                     desktop.chat()
                     enabled = execute.call_args.args[1][1]
                     self.assertNotIn(monitor, enabled)
+                    self.assertIn(tasks, enabled)
+                    self.assertEqual(os.environ["KATA_CLOSE_TRANSCRIPT_ENABLED"], "false")
                     self.assertIn((desktop.ROOT / "kata-runtime.md").read_text(encoding="utf-8"), enabled)
                     wake = json.loads(enabled.split("Kata project and Lantern target: ", 1)[1].splitlines()[0])
                     self.assertNotEqual(target, wake["target"])

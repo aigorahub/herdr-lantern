@@ -180,6 +180,17 @@ failed on the next check and appears under IMPORTANT. An uncertain send
 is never retried. SCHEDULES shows the next check in ET or a reason it
 cannot run. Other jobs are displayed only.
 
+With both settings enabled, the chat finds or creates a Kata issue per
+assignment. The live Field Status view shows its short ID beside stopped
+work, or a temporary work key if registration failed. Kata receives the
+title, work key, repo name, goal, PR link, remaining work and close evidence.
+Notes, pins, local IDs and tokens stay local. The chat disables close
+transcripts. Before recording Complete the chat closes the issue with a
+commit, merged PR or test command. Lantern checks the labeled issue with
+`kata show` for a done close in the same project. If either step fails,
+the chat posts an IMPORTANT note and the row stays in VERIFICATION PENDING
+or keeps its prior NOT COMPLETE result. Other outcomes leave the issue open.
+
 ## Install the plugin
 
 One command after Herdr is installed (installs the plugin and opens it):

@@ -38,6 +38,47 @@ def bind(state: Path, project: str) -> str:
     return target
 
 
+def task_project(state: Path) -> str:
+    config = field.read_json(state / "home.json", {}).get("config")
+    if not config:
+        return ""
+    try:
+        path = Path(config) / "helper.conf"
+        settings = desktop.read_config(path)
+        if not settings and field.read_json(state / "chat-start.json", {}).get("project"):
+            raise ValueError("Missing Kata configuration")
+    except (OSError, RuntimeError, TypeError, ValueError, subprocess.SubprocessError):
+        raise ValueError("Cannot read Kata settings; Complete not recorded") from None
+    mode = settings.get("HELPER_KATA_RUNTIME")
+    if not mode:
+        return ""
+    project = settings.get("HELPER_KATA_PROJECT", "")
+    if (mode != "lantern" or not project.strip()
+            or field.read_json(state / "chat-start.json", {}).get("project") != project):
+        raise ValueError("Check the Kata project and restart the Lantern chat; Complete not recorded")
+    return project
+
+
+def closed_done(project: str, ref: str) -> None:
+    if not re.fullmatch("[a-z0-9]{4,}", ref):
+        raise ValueError("Register the Kata ref as the task ID; Complete not recorded")
+    argv = ["kata", "--project=" + project, "show", ref, "--json"]
+    try:
+        result = subprocess.run(desktop.native_command(argv), stdin=subprocess.DEVNULL,
+                                capture_output=True, timeout=10)
+        if result.returncode:
+            raise ValueError()
+        issue = json.loads(result.stdout)["issue"]
+        if not isinstance(issue, dict):
+            raise ValueError()
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        raise ValueError("Kata did not answer; Complete not recorded") from None
+    if (issue.get("short_id") != ref or issue.get("status") != "closed"
+            or issue.get("closed_reason") != "done" or not isinstance(issue.get("labels"), list)
+            or "lantern-task" not in issue["labels"]):
+        raise ValueError(f"Kata has not closed {ref} as done; Complete not recorded")
+
+
 class Conflict(ValueError):
     pass
 

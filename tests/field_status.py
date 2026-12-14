@@ -668,6 +668,17 @@ class FieldStatusTests(unittest.TestCase):
         self.assertNotIn("Old success", status.render(rows, notes, NOW, False))
         self.assertEqual(status.section_for(row, notes, ""), "VERIFICATION PENDING")
 
+    def test_only_stopped_tasks_show_issue_ids_with_runtime_enabled(self):
+        row = status.rows_for(*field("done"))[-1]
+        row["task"] = "k3x9"
+        for outcome, section in ((None, "VERIFICATION PENDING"), ("incomplete", "NOT COMPLETE"), ("complete", "DONE")):
+            row["outcome"] = {"status": outcome} if outcome else None
+            self.assertNotIn("k3x9", status.render([row], {}, NOW, False))
+            self.assertIn(section + "\n• Plugin Update · k3x9\n  Review",
+                          status.render([row], {}, NOW, False, width=38, tasks=True))
+        row["raw_status"] = "working"
+        self.assertNotIn("k3x9", status.render([row], {}, NOW, False, tasks=True))
+
     def test_outcome_requires_current_turn_and_task_generation(self):
         rows = status.reconcile(status.rows_for(*field("done")), {}, NOW)
         row = rows[-1]
@@ -827,6 +838,67 @@ class MonitorTests(unittest.TestCase):
         self.insert_lock = threading.Lock()
         self.real_run = subprocess.run
         stack.enter_context(patch.object(subprocess, "run", self.command))
+
+    def test_complete_needs_matching_kata_close_and_unchanged_registration(self):
+        pane = "w3:p1"
+        issue = dict(short_id="k3x9", status="closed", closed_reason="done", labels=["lantern-task"])
+        calls = []
+        live = field("done")
+
+        def run(*args, code=0):
+            argv = ["field", "--state-dir", str(self.state), "--herdr", sys.executable, *args]
+            with patch.object(sys, "argv", argv), patch.object(status, "snapshot", return_value=live), \
+                    redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(status.main(), code, err.getvalue())
+                self.assertNotIn("SECRET", err.getvalue())
+
+        def outcome(ref, result="complete", code=1):
+            row = status.read_json(self.state / "field-status-rows.json", {})["rows"][-1]
+            token = status.outcome_token(row, status.acceptance_state(self.state)["tasks"][pane])
+            run("outcome", pane, "--task", ref, "--token", token, "--status", result,
+                "--summary", "Reviewed", "--evidence", "test command", code=code)
+
+        def show(argv, **kwargs):
+            if argv[0] == "sh":
+                return self.real_run(argv, **kwargs)
+            self.assertEqual(argv, ["kata", "--project=sample", "show", "k3x9", "--json"])
+            with status.state_lock(self.state):
+                calls.append(argv)
+            if reply == "timeout":
+                raise subprocess.TimeoutExpired(argv, 10)
+            if reply == "replace":
+                run("task", pane, "k3x9")
+            data = json.dumps({"issue": reply if isinstance(reply, dict) else issue})
+            return subprocess.CompletedProcess(argv, int(reply == "error"), data, "SECRET")
+
+        with patch.object(subprocess, "run", side_effect=show):
+            reply = issue
+            for ref in ("lantern-repo-work", "other#k3x9"):
+                run("task", pane, ref)
+                outcome(ref)
+            run("task", pane, "k3x9")
+            outcome("k3x9", "incomplete", code=0)
+            for project in ("", "other"):
+                status.write_json(self.state / "chat-start.json", dict(self.start, project=project))
+                outcome("k3x9")
+            status.write_json(self.state / "chat-start.json", self.start)
+            self.assertFalse(calls)
+            before = status.acceptance_state(self.state)
+            for reply in (dict(issue, status="open"), dict(issue, closed_reason="wontfix"),
+                          dict(issue, labels=[]), dict(issue, short_id="abcd"), "error", "timeout"):
+                outcome("k3x9")
+                self.assertEqual(status.acceptance_state(self.state), before)
+            run("task", pane, "k3x9")
+            reply = "replace"
+            outcome("k3x9")
+            self.assertFalse(status.acceptance_state(self.state)["outcomes"])
+            reply = issue
+            outcome("k3x9", code=0)
+            self.assertEqual(status.acceptance_state(self.state)["outcomes"][pane]["status"], "complete")
+            self.config.write_text('HELPER_KATA_PROJECT="sample"\n')
+            calls.clear()
+            outcome("k3x9", code=0)
+            self.assertFalse(calls)
 
     def command(self, argv, **kwargs):
         if argv[0] == "sh":
