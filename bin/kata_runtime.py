@@ -478,7 +478,9 @@ def tick(kata, state, data, target, feed):
     from usage_runtime import FileLock
     lock = FileLock(state / "kata-schedule.lock")
     try:
-        if (state / "kata-schedules.json").exists() and not lock.acquire():
+        if feed.due and (state / "kata-schedules.json").exists() and not lock.acquire():
+            # The other reader may have started after this occurrence.
+            feed.pending = True
             return "another Field Status is checking"
         return deliver(kata, state, data, target, feed)
     finally:

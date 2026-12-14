@@ -1071,6 +1071,37 @@ class MonitorTests(unittest.TestCase):
             instant = kata_runtime.next_after(spec, datetime.fromisoformat("2026-" + after + "+00:00").timestamp())
             self.assertEqual(datetime.fromtimestamp(instant, timezone.utc).strftime("%m-%dT%H:%M"), expected)
 
+    def test_new_reader_cannot_suppress_a_reminder_due_in_another_reader(self):
+        self.now = 1797256802
+        self.jobs.clear()
+        job = self.schedule(dict(kind="once", at="2026-12-14T13:59:30Z"))
+
+        def during_sweep(argv, **kwargs):
+            if "--status=running" in argv:
+                with patch.object(subprocess, "run", self.command):
+                    opened.poll()
+                    opened.worker.join(3)
+            return self.command(argv, **kwargs)
+
+        for startup in (True, False):
+            self.runs.clear()
+            self.sent.clear()
+            opened = status.ScheduleFeed(lambda: self.read(opened), lambda: self.now)
+            opened.started -= 65
+            newer = status.ScheduleFeed(None)
+            with patch.object(subprocess, "run", during_sweep):
+                if startup:
+                    status.kata_schedules(self.state, str(self.desktop.READER), 5, newer)
+                else:
+                    newer.started -= 12
+                    self.read(newer)
+            if not startup:
+                self.now += 5
+                opened.poll()
+                opened.worker.join(3)
+            self.assertEqual(len(self.sent), 1)
+            self.assertIn(job["uid"], self.sent[0])
+
     def test_busy_monitor_does_not_retry_for_a_future_weekly_job(self):
         self.now = 1797256802
         feed = status.ScheduleFeed(lambda: self.read(feed), lambda: self.now)
