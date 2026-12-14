@@ -504,8 +504,12 @@ def deliver(kata, state, data, target, feed):
     if start.get("target") != target or start.get("project") != kata.project:
         return "restart the Lantern chat"
     block = idle(state, start, kata)
-    if block or int(time.time() // 60) != due:
+    if int(time.time() // 60) != due:
         feed.pending = False
+        return block
+    if block:
+        # The previous turn can report before the chat becomes idle.
+        feed.pending = bool(specs) and block == "home not idle"
         return block
     run = admit(kata, project_uid, job, target, key)
     if not run:

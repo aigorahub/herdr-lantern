@@ -749,10 +749,12 @@ def kata_schedules(state_dir: Path, binary: str, timeout: float, feed=None) -> l
                     detail = "runs on another Lantern"
                 elif job["uid"] in feed.reasons:
                     detail = clean(feed.reasons[job["uid"]])
-                elif block:
-                    detail = "blocked: " + block
                 elif job["uid"] in feed.specs:
                     detail = next_time(feed.specs[job["uid"]], definition["trigger"])
+                    if block:
+                        detail += " · blocked: " + block
+                elif block:
+                    detail = "blocked: " + block
                 else:
                     detail = "next " + eastern(datetime.now(timezone.utc) + timedelta(minutes=1)).strftime("%H:%M ET")
             suffix = f" · {detail}" if detail else ""

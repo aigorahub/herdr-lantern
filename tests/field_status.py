@@ -1085,10 +1085,22 @@ class MonitorTests(unittest.TestCase):
         approvals = status.read_json(self.state / "kata-schedules.json", {})
         self.assertEqual(approvals[first["uid"]]["request"], "Check open PRs")
         self.assertEqual(next(iter(self.runs.values()))["occurrence_key"], "at:1797256800")
+
+        def poll():
+            self.now += 5
+            feed.poll()
+            feed.worker.join(3)
+
+        poll()
+        with self.subTest("waiting for report"):
+            self.assertIn("blocked: waiting for report", feed.rows[1])
+            self.assertIn("next Tue 14:00 UTC", feed.rows[1])
         self.report("Schedule completed")
-        self.now += 5
-        feed.poll()
-        feed.worker.join(3)
+        with patch.dict(self.home, status=dict(state="working")):
+            poll()
+            self.assertEqual(len(self.sent), 1)
+        poll()
+        self.assertEqual(len(self.sent), 2)
         self.assertIn(second["uid"], self.sent[1])
         kata_runtime.report(self.state, [next(reversed(self.runs)), "succeeded", "Schedule completed"])
         self.read(feed)
