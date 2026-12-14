@@ -947,6 +947,7 @@ def open_home() -> dict:
             if record.get("terminal") != home["address"]:
                 record = {"terminal": home["address"]}
             record["instance"] = instance
+            record["config"] = str(config_dir().resolve())
             record["helper_binary"] = binary or (home.get("foreground") or {}).get("argv", [""])[0]
             run([HC, "label", home["address"], "lantern.instance=" + instance,
                  "lantern.helper=" + record["helper_binary"]])
@@ -966,7 +967,7 @@ def open_home() -> dict:
             made = app("tab.new", space=space["id"], name="Lantern", folder=str(state), argv=argv)
         else:
             made = app("space.new", name="lantern", tab="Lantern", folder=str(state), argv=argv)
-        record = dict(made, instance=instance, helper_binary=helper_binary)
+        record = dict(made, instance=instance, helper_binary=helper_binary, config=str(config_dir().resolve()))
         field.write_json(state / "home.json", record)
         run([HC, "label", made["terminal"], "lantern.desktop=home", "lantern.instance=" + instance,
              "lantern.helper=" + helper_binary])

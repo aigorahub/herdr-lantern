@@ -206,6 +206,94 @@ class FieldStatusTests(unittest.TestCase):
         self.assertNotIn("REVIEW GATES", output)
         self.assertNotIn("Sol Reviewer", output)
         self.assertIn("Outcome not yet verified", output)
+        self.assertNotIn("SCHEDULES", output)
+        scheduled = status.render(rows, note_data, NOW, False, width=38, schedules=["x" * 55 + " · last run 10:42 failed"])
+        self.assertLess(scheduled.index("NEEDS YOU"), scheduled.index("SCHEDULES"))
+        self.assertLess(scheduled.index("SCHEDULES"), scheduled.index("IN MOTION"))
+        section = scheduled.split("SCHEDULES\n")[1].split("\n\n")[0]
+        self.assertIn("failed", section)
+        self.assertLessEqual(max(map(len, section.splitlines())), 38)
+
+    def test_project_schedules_read_each_enabled_jobs_latest_run(self):
+        import desktop
+        jobs = [
+            dict(uid="busy", name="Lantern\x1b\nmonitor", definition=dict(
+                enabled=True, trigger=dict(kind="cron", cron="* * * * *", timezone="UTC"))),
+            dict(uid="quiet", name="Review", definition=dict(
+                enabled=True, trigger=dict(kind="interval", interval_seconds=300))),
+            dict(uid="new", name="Report", definition=dict(enabled=True, trigger=dict(kind="manual"))),
+            dict(uid="off", name="Off", definition=dict(enabled=False)),
+        ]
+        runs = {"busy": [dict(job_uid="busy", status="failed", created_at="2020-07-10T14:42:00.123456789Z",
+                              summary=dict(message="reason: not_delivered\nprivate details"))],
+                "quiet": [dict(job_uid="quiet", status="succeeded", created_at="2020-01-10T14:00:00Z")],
+                "new": []}
+        calls = []
+        real_run = subprocess.run
+
+        def run(argv, **kwargs):
+            if argv[0] != "kata":
+                return real_run(argv, **kwargs)
+            calls.append(argv)
+            payload = {"jobs": jobs} if argv[3] == "job" else {"runs": runs[argv[5].split("=")[1]]}
+            return subprocess.CompletedProcess(argv, 0, json.dumps(payload))
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"HOME": tmp}), \
+                patch.object(subprocess, "run", side_effect=run):
+            state = Path(tmp)
+            config = state / "custom"
+            config.mkdir()
+            status.write_json(state / "home.json", {"config": str(config)})
+            (config / "helper.conf").write_text('HELPER_KATA_PROJECT="-sample"\n')
+            rows = status.kata_schedules(state, str(desktop.READER), 5)
+        self.assertEqual(rows, ["Lantern monitor · * * * * * · last run Jul 10 10:42 not delivered",
+                                "Review · every 5m · last run Jan 10 09:00 succeeded", "Report · manual · no runs yet"])
+        prefix = ["kata", "--project=-sample", "cron"]
+        self.assertEqual(calls, [prefix + ["job", "list", "--json"]] + [
+            prefix + ["run", "list", "--job-uid=" + uid, "--limit=1", "--json"] for uid in runs])
+
+    def test_schedules_off_or_kata_unavailable(self):
+        import desktop
+        with tempfile.TemporaryDirectory() as tmp, patch.object(subprocess, "run") as run:
+            state = Path(tmp)
+            status.write_json(state / "home.json", {"config": tmp})
+            reader = str(desktop.READER)
+            self.assertIsNone(status.kata_schedules(state, reader, 5))
+            with patch.object(desktop, "read_config", return_value={"HELPER_KATA_PROJECT": ""}):
+                self.assertIsNone(status.kata_schedules(state, reader, 5))
+            with patch.object(desktop, "read_config", return_value={"HELPER_KATA_PROJECT": "sample"}):
+                self.assertIsNone(status.kata_schedules(state, "herdr", 5))
+                run.assert_not_called()
+                for result in (OSError(), subprocess.TimeoutExpired("kata", 5), subprocess.CompletedProcess([], 1, "{}"),
+                               subprocess.CompletedProcess([], 0, "{"), subprocess.CompletedProcess([], 0, '{"jobs":{}}')):
+                    run.side_effect = [result]
+                    self.assertEqual(status.kata_schedules(state, reader, 5), ["unknown: Kata did not answer"])
+
+    def test_slow_schedule_read_does_not_hold_the_draw_loop_or_overlap(self):
+        started, release = threading.Event(), threading.Event()
+        workers = []
+        clock = 0
+
+        def read():
+            workers.append(threading.current_thread())
+            started.set()
+            return ["ready"] if release.wait(2) else ["blocked"]
+
+        feed = status.ScheduleFeed(read, lambda: clock)
+        self.assertIsNone(feed.poll())
+        self.assertTrue(started.wait(2))
+        clock = 75
+        self.assertIsNone(feed.poll())
+        release.set()
+        workers[0].join(2)
+        clock += 59
+        self.assertEqual(feed.poll(), ["ready"])
+        self.assertEqual(len(workers), 1)
+        started.clear()
+        clock += 1
+        feed.poll()
+        self.assertTrue(started.wait(2))
+        workers[-1].join(2)
 
     def test_control_text_cannot_spoof_rows(self):
         tabs, agents, workspaces = field()

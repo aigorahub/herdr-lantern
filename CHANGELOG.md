@@ -6,6 +6,8 @@ All notable changes to Lantern, by Elves are documented here.
 
 ### Added
 
+- With `HELPER_KATA_PROJECT` set, desktop Field Status lists the project’s
+  enabled Kata schedules and each job’s latest run time and status.
 - Right-click a Herdr desktop tab to copy its terminal ID. On macOS,
   Command-click copies it without switching tabs. Lantern uses copies
   of the layout and its mods. The tab-copy command restores the original.

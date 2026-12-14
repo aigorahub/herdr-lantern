@@ -907,8 +907,9 @@ bad process information
                         patch.object(desktop, "core_calls", return_value=[{"terminals": terminals}]), \
                         patch.object(desktop, "app", return_value={"terminal": "t1"}), \
                         patch.object(desktop, "helper_argv", return_value=["codex"]), \
-                        patch.object(desktop, "ensure_views", return_value=notice):
+                        patch.object(desktop, "ensure_views", return_value=notice) as views:
                     result = desktop.open_home()
+                self.assertEqual(views.call_args.args[0]["config"], str(state.resolve()))
                 self.assertEqual(result["terminal"], "t1")
                 self.assertIs(result["reused" if reused else "native"], True)
                 self.assertIn("notices", result)

@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -527,7 +528,8 @@ def append_note_section(lines: list[str], title: str, actions: dict, shade: str,
 
 
 def render(rows: list[dict], note_data: dict, now: datetime, colors: bool = True,
-           width: int = 88, home_pane_id: str = "", *, warning: Optional[str] = None) -> str:
+           width: int = 88, home_pane_id: str = "", *, warning: Optional[str] = None,
+           schedules: Optional[list[str]] = None) -> str:
     width = max(38, width)
     local_time = eastern(now)
     stamp = local_time.strftime("%a %b %d, %Y · %I:%M %p ET")
@@ -543,6 +545,13 @@ def render(rows: list[dict], note_data: dict, now: datetime, colors: bool = True
     lines.append("")
     append_note_section(lines, "IMPORTANT", note_data.get("important", {}), "red", width, colors)
     append_note_section(lines, "NEEDS YOU", note_data.get("needs_you", {}), "purple", width, colors)
+    if schedules is not None:
+        lines.append(color("SCHEDULES", "blue", colors))
+        if not schedules:
+            lines.append("• None")
+        for schedule in schedules:
+            lines.extend(textwrap.wrap("• " + schedule, width=width, subsequent_indent="  "))
+        lines.append("")
     ordered = sorted(rows, key=lambda item: (ORDER.get(item["raw_status"], 4), item["sort_index"]))
     for title, shade, selected in (
         ("IN MOTION", "yellow", [row for row in ordered if section_for(row, note_data, home_pane_id) == "IN MOTION"]),
@@ -582,9 +591,116 @@ def state_lock(state_dir: Path):
         lock.close()
 
 
-def refresh(state_dir: Path, binary: str, timeout: float, now: datetime, colors: bool) -> str:
+def schedule_time(value: str) -> str:
+    # Older Python requires exactly three or six fractional digits and an explicit offset.
+    value = re.sub(r"\.(\d+)", lambda m: "." + m[1][:6].ljust(6, "0"), value)
+    stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if stamp.tzinfo is None:
+        raise ValueError("Missing schedule time zone")
+    local = eastern(stamp)
+    today = eastern(datetime.now(timezone.utc)).date()
+    return local.strftime("%H:%M" if local.date() == today else "%b %d %H:%M")
+
+
+def schedule_text(trigger: dict) -> str:
+    kind = trigger["kind"]
+    if kind == "cron":
+        zone = trigger.get("timezone")
+        return trigger["cron"] + (" " + zone if zone and zone != "UTC" else "")
+    if kind == "interval":
+        seconds = trigger["interval_seconds"]
+        if type(seconds) is not int or seconds <= 0:
+            raise ValueError("Invalid interval")
+        return f"every {seconds}s" if seconds % 60 else f"every {seconds // 60}m"
+    if kind == "once":
+        return "once " + schedule_time(trigger["at"])
+    return kind
+
+
+def kata_schedules(state_dir: Path, binary: str, timeout: float) -> list[str] | None:
+    import desktop
+
+    if not desktop.reads(binary):
+        return None
+    try:
+        config = read_json(state_dir / "home.json", {}).get("config")
+        if not isinstance(config, str) or not config:
+            return None
+        project = desktop.read_config(Path(config) / "helper.conf").get("HELPER_KATA_PROJECT")
+        if not project:
+            return None
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        return None
+
+    deadline = time.monotonic() + 3 * timeout
+
+    def records(kind: str, *options: str) -> list[dict]:
+        argv = ["kata", "--project=" + project, "cron", kind, "list", *options, "--json"]
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            raise ValueError("Kata deadline expired")
+        result = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=remaining)
+        if result.returncode:
+            raise ValueError("Kata read failed")
+        items = json.loads(result.stdout)[kind + "s"]
+        if not isinstance(items, list):
+            raise ValueError("Invalid Kata list")
+        return items
+
+    try:
+        rows = []
+        for job in records("job"):
+            definition = job["definition"]
+            if definition["enabled"] is False:
+                continue
+            if definition["enabled"] is not True or not job["uid"]:
+                raise ValueError("Invalid Kata job")
+            schedule = schedule_text(definition["trigger"])
+            # A busy job can push quieter jobs off the first page of project runs.
+            if not all(isinstance(value, str) and clean(value) for value in (job["name"], schedule)):
+                raise ValueError("Invalid Kata schedule")
+            runs = records("run", "--job-uid=" + job["uid"], "--limit=1")
+            last = "no runs yet"
+            if runs:
+                run = runs[0]
+                if run["job_uid"] != job["uid"]:
+                    raise ValueError("Wrong job")
+                label = run["status"]
+                if not isinstance(label, str) or not clean(label):
+                    raise ValueError("Invalid Kata run status")
+                message = (run.get("summary") or {}).get("message", "")
+                if label == "failed" and message.partition("\n")[0].strip() == "reason: not_delivered":
+                    label = "not delivered"
+                last = f"last run {schedule_time(run['created_at'])} {clean(label)}"
+            rows.append(f"{clean(job['name'])} · {clean(schedule)} · {last}")
+        return rows
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
+        return ["unknown: Kata did not answer"]
+
+
+class ScheduleFeed:
+    def __init__(self, read, now=time.monotonic):
+        self.read = read
+        self.now = now
+        self.worker = None
+        self.rows = None
+        self.next_read = 0
+
+    def update(self):
+        self.rows = self.read()
+        self.next_read = self.now() + 60
+
+    def poll(self) -> list[str] | None:
+        if (self.worker is None or not self.worker.is_alive()) and self.now() >= self.next_read:
+            self.worker = threading.Thread(target=self.update, daemon=True)
+            self.worker.start()
+        return self.rows
+
+
+def refresh(state_dir: Path, binary: str, timeout: float, now: datetime, colors: bool,
+            schedules: list[str] | None = None) -> str:
     with state_lock(state_dir):
-        return refresh_locked(state_dir, binary, timeout, now, colors)
+        return refresh_locked(state_dir, binary, timeout, now, colors, schedules)
 
 
 def live_field(state_dir: Path, binary: str, timeout: float, now: datetime) -> Field:
@@ -639,13 +755,14 @@ def live_field(state_dir: Path, binary: str, timeout: float, now: datetime) -> F
     return Field(rows, agents, home_pane_id, home_terminal, world)
 
 
-def refresh_locked(state_dir: Path, binary: str, timeout: float, now: datetime, colors: bool) -> str:
+def refresh_locked(state_dir: Path, binary: str, timeout: float, now: datetime, colors: bool,
+                   schedules: list[str] | None = None) -> str:
     note_data = notes(state_dir)
     field = live_field(state_dir, binary, timeout, now)
     # The viewport clips at the measured width even below render's layout floor.
     columns = shutil.get_terminal_size((88, 24)).columns
     return render(field.rows, note_data, now, colors, columns, field.home_pane_id,
-                  warning=machine_warning(field.rows, width=columns))
+                  warning=machine_warning(field.rows, width=columns), schedules=schedules)
 
 
 def running_children(terminals: dict[str, dict]) -> dict[str, str]:
@@ -926,12 +1043,14 @@ def main() -> int:
                 parser.error("--interval must be positive")
             from lantern_views import record_watcher
             record_watcher(state_dir, "field")
+            feed = ScheduleFeed(lambda: kata_schedules(state_dir, binary, args.timeout))
             old_body = None
             with Readout() as screen:
                 while not screen.stop.is_set():
                     now = datetime.now(timezone.utc)
                     try:
-                        output = refresh(state_dir, binary, args.timeout, now, not args.plain and "NO_COLOR" not in os.environ)
+                        output = refresh(state_dir, binary, args.timeout, now,
+                                         not args.plain and "NO_COLOR" not in os.environ, feed.poll())
                     except (RuntimeError, ValueError, OSError) as exc:
                         output = f"FIELD STATUS unavailable: {exc}\n"
                     body = output.split("\n", 1)[1] if "\n" in output else output
