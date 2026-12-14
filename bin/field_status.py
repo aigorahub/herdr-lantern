@@ -652,7 +652,10 @@ def schedule_text(trigger: dict) -> str:
 def tracked_chat(state_dir: Path, binary: str) -> bool:
     import desktop
 
-    return desktop.reads(binary) and bool(read_json(state_dir / "chat-start.json", {}).get("project"))
+    try:
+        return desktop.reads(binary) and bool(read_json(state_dir / "chat-start.json", {}).get("project"))
+    except (OSError, ValueError):
+        return False
 
 
 def kata_display(state_dir: Path, binary: str) -> tuple[str | None, bool]:
@@ -675,7 +678,7 @@ def kata_schedules(state_dir: Path, binary: str, timeout: float, feed=None) -> l
 
     project, runtime = kata_display(state_dir, binary)
     if project is None:
-        return ["unknown: Kata did not answer"]
+        return ["unknown: Kata did not answer"] if runtime else None
     if feed:
         feed.runtime = runtime
     if not project:

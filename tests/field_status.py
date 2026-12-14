@@ -285,6 +285,8 @@ class FieldStatusTests(unittest.TestCase):
             status.write_json(state / "home.json", {"config": tmp})
             reader = str(desktop.READER)
             self.assertIsNone(status.kata_schedules(state, reader, 5))
+            with patch.object(desktop, "read_config", side_effect=RuntimeError("invalid helper.conf")):
+                self.assertIsNone(status.kata_schedules(state, reader, 5))
             for project in ("", "   "):
                 with patch.object(desktop, "read_config", return_value={"HELPER_KATA_PROJECT": project}):
                     self.assertIsNone(status.kata_schedules(state, reader, 5))
@@ -838,6 +840,20 @@ class MonitorTests(unittest.TestCase):
         self.insert_lock = threading.Lock()
         self.real_run = subprocess.run
         stack.enter_context(patch.object(subprocess, "run", self.command))
+
+    def test_watch_starts_without_readable_chat_metadata(self):
+        self.config.write_text("")
+        start = self.state / "chat-start.json"
+        argv = ["field", "--state-dir", str(self.state), "--herdr", str(self.desktop.READER), "watch"]
+        for content in ("{", "[]", None):
+            if content is None:
+                start.unlink()
+            else:
+                start.write_text(content)
+            with self.subTest(content=content), patch.object(sys, "argv", argv), patch.object(status, "Readout") as screen:
+                screen.return_value.__enter__.return_value.stop.is_set.return_value = True
+                self.assertEqual(status.main(), 0)
+                screen.return_value.__enter__.assert_called_once()
 
     def test_desktop_refresh_shows_registered_tasks_without_reading_schedules(self):
         tabs, agents, workspaces = field("done")
