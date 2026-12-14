@@ -207,23 +207,25 @@ class FieldStatusTests(unittest.TestCase):
         self.assertNotIn("Sol Reviewer", output)
         self.assertIn("Outcome not yet verified", output)
         self.assertNotIn("SCHEDULES", output)
-        scheduled = status.render(rows, note_data, NOW, False, width=38, schedules=["x" * 55 + " · last run 10:42 failed"])
+        scheduled = status.render(rows, note_data, NOW, False, schedules=["Review · manual · no runs yet"])
         self.assertLess(scheduled.index("NEEDS YOU"), scheduled.index("SCHEDULES"))
         self.assertLess(scheduled.index("SCHEDULES"), scheduled.index("IN MOTION"))
-        section = scheduled.split("SCHEDULES\n")[1].split("\n\n")[0]
-        self.assertIn("failed", section)
-        self.assertLessEqual(max(map(len, section.splitlines())), 38)
 
     def test_wide_job_title_keeps_failure_visible_in_terminal(self):
         from terminal_readout import page
 
-        row = "監視定期処理の実行 · every 5m · last run Jan 10 05:00 failed"
-        for width in (51, 30):
+        wide = "監視定期処理の実行 · every 5m · last run Jan 10 05:00 failed"
+        long = "x" * 55 + " · last run 10:42 failed"
+        for width, row in ((51, wide), (30, wide), (38, long)):
             with self.subTest(width=width):
                 output = status.render([], {}, NOW, False, width=width, schedules=[row])
                 visible, _ = page(output, 0, width, 40)
                 section = visible.split("SCHEDULES\n")[1].split("\n\n")[0]
-                self.assertEqual(section.split(), ["•", *row.split()])
+                self.assertEqual(section, output.split("SCHEDULES\n")[1].split("\n\n")[0])
+                if row == long:
+                    self.assertEqual(section.split(), ["•", "x" * 36, "x" * 19, "·", "last", "run", "10:42", "failed"])
+                else:
+                    self.assertEqual(section.split(), ["•", *row.split()])
 
     def test_project_schedules_read_each_enabled_jobs_latest_run(self):
         import desktop
@@ -266,7 +268,7 @@ class FieldStatusTests(unittest.TestCase):
             config = state / "custom"
             config.mkdir()
             status.write_json(state / "home.json", {"config": str(config)})
-            (config / "helper.conf").write_bytes(b'\r\nHELPER_KATA_PROJECT="-sample"\r\n')
+            (config / "helper.conf").write_bytes(b'HELPER_KATA_PROJECT="-sample"\n')
             rows = status.kata_schedules(state, str(desktop.READER), 5)
         self.assertEqual(rows, ["Project paused", "Lantern monitor · * * * * * UTC · last run Jul 10 10:42 not delivered",
                                 "Review · every 5m · last run Jan 10 09:00 succeeded", "Report · manual · no runs yet",
@@ -290,7 +292,8 @@ class FieldStatusTests(unittest.TestCase):
                 self.assertIsNone(status.kata_schedules(state, "herdr", 5))
                 run.assert_not_called()
                 future = '{"jobs":[{"definition":{"version":2,"enabled":false}}]}'
-                for result in (OSError(), subprocess.TimeoutExpired("kata", 5), subprocess.CompletedProcess([], 1, "{}"),
+                for result in (OSError(), subprocess.TimeoutExpired("kata", 5),
+                               subprocess.CompletedProcess([], 1, '{"jobs":[]}'),
                                subprocess.CompletedProcess([], 0, future),
                                subprocess.CompletedProcess([], 0, "{"), subprocess.CompletedProcess([], 0, '{"jobs":{}}')):
                     run.side_effect = [result]

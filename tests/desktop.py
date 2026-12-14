@@ -286,6 +286,8 @@ class DesktopTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             marker = Path(tmp) / "must-not-exist"
             path = Path(tmp) / "helper.conf"
+            path.write_bytes(b'\r\nHELPER_KATA_PROJECT="sample"\r\n')
+            self.assertEqual(desktop.read_config(path)["HELPER_KATA_PROJECT"], "sample")
             path.write_text(f'HELPER_MODEL="$(touch {marker})"\nHELPER_EFFORT="high"\n')
             with self.assertRaises(RuntimeError):
                 desktop.read_config(path)
