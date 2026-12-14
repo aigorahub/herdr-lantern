@@ -9,7 +9,6 @@ All notable changes to Lantern, by Elves are documented here.
 - With `HELPER_KATA_RUNTIME="lantern"` and a local Kata project, desktop
   Field Status wakes the idle chat once a minute for its monitor job and
   records each run in Kata. Closing Field Status pauses wakes.
-
 - With `HELPER_KATA_PROJECT` set, desktop Field Status lists the project’s
   enabled Kata schedules and each job’s latest run time and status.
 - Right-click a Herdr desktop tab to copy its terminal ID. On macOS,

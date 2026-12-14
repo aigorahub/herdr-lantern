@@ -45,6 +45,7 @@ class Conflict(ValueError):
 class Kata:
     def __init__(self, project, timeout):
         self.project = project
+        self.expired = None
         self.deadline = time.monotonic() + timeout
 
     def remaining(self):
@@ -62,6 +63,23 @@ class Kata:
                 raise Conflict("Run already recorded or settled")
             raise ValueError("Kata request failed")
         return json.loads(result.stdout)
+
+    def catalog(self):
+        data = self("job", "list")
+        if not isinstance(data["jobs"], list):
+            raise ValueError("Invalid Kata catalog")
+        active = []
+        for job in data["jobs"]:
+            definition = job["definition"]
+            if type(definition["version"]) is not int or definition["version"] != 1:
+                raise ValueError("Unknown Kata definition")
+            if definition["enabled"] is False or job.get("deleted_at"):
+                continue
+            if definition["enabled"] is not True or not job["uid"]:
+                raise ValueError("Invalid Kata job")
+            active.append(job)
+        data["jobs"] = active
+        return data
 
     def authority(self):
         data = self("capabilities")
@@ -126,10 +144,6 @@ def monitor_job(data, target, legacy):
     matches = []
     for job in data["jobs"]:
         definition = job["definition"]
-        if job.get("deleted_at") or definition["enabled"] is False:
-            continue
-        if definition["enabled"] is not True or type(definition["version"]) is not int or definition["version"] != 1:
-            raise ValueError("Unknown Kata definition")
         options = definition.get("options", {})
         if options.get("adapter") == "herdr-kata" and options.get("persistent_agent") in (target, legacy):
             return None, "herdr-kata is delivering"
@@ -144,32 +158,54 @@ def monitor_job(data, target, legacy):
             or definition["overlap"] != "forbid" or definition["catchup"] != "skip"
             or action.get("kind") != "execute" or set(action) != {"kind", "prompt"}
             or not isinstance(action["prompt"], str) or not action["prompt"].strip()
-            or not job["uid"] or not job["definition_event_uid"]):
+            or not job["definition_event_uid"]):
         return None, "unsupported monitor"
     return job, ""
 
 
-def sweep(kata, target, project_uid):
-    runs, cursor = [], []
+def runs(kata, statuses):
+    cursor = []
     for _ in range(10):
-        page = kata("run", "list", "--status=running", "--limit=100", *cursor)
+        page = kata("run", "list", "--status=" + statuses, "--limit=100", *cursor)
         if not isinstance(page["runs"], list):
-            raise ValueError("Invalid running list")
-        runs.extend(page["runs"])
+            raise ValueError("Invalid run list")
+        yield from page["runs"]
         if not page.get("next_before_uid"):
-            break
+            return
         cursor = ["--before-uid=" + page["next_before_uid"]]
-    else:
-        raise ValueError("Incomplete running list")
+    if statuses == "running":
+        raise ValueError("Incomplete run list")
+
+
+def alerts(kata, target):
+    # A paused or deleted job can still have an unanswered wake. A later success clears it.
+    if kata.expired:
+        return [f"Lantern monitor: wake at {field.schedule_time(kata.expired)} got no report"]
+    for run in runs(kata, "failed,succeeded"):
+        if run.get("actor") != "lantern" or run.get("executor_label") != target:
+            continue
+        if run["status"] == "succeeded":
+            break
+        summary = run.get("summary") or {}
+        if (type(summary.get("version")) is int and summary["version"] == 1
+                and summary.get("message") == "reason: no_result"):
+            if time.time() - field.parse_schedule_time(run["ended_at"]).timestamp() < 3600:
+                return [f"Lantern monitor: wake at {field.schedule_time(run['created_at'])} got no report"]
+            break
+    return []
+
+
+def sweep(kata, target, project_uid):
     waiting = False
-    for run in runs:
+    for run in list(runs(kata, "running")):
         if ours(run, target, project_uid):
-            began = datetime.fromisoformat(run["started_at"].replace("Z", "+00:00"))
+            began = field.parse_schedule_time(run["started_at"])
             if time.time() - began.timestamp() < WAIT:
                 waiting = True
             else:
                 try:
                     kata.finish(run, "failed", "reason: no_result")
+                    kata.expired = run["created_at"]
                 except Conflict:
                     # The chat may have won the revision race.
                     if kata("run", "show", run["uid"])["run"]["status"] == "running":
@@ -181,7 +217,7 @@ def idle(state, start, kata):
     home = field.read_json(state / "home.json", {})
     address = start.get("terminal")
     if (not address or home.get("terminal") != address or "/" in address or address.startswith("-")
-            or not home.get("instance") or start["project"] != kata.project
+            or not home.get("instance")
             or field.read_json(state / "chat-start.json", {}) != start):
         return "restart the Lantern chat"
     terminal = json.loads(desktop.run([desktop.HC, "get", "--json", address], timeout=kata.remaining()))
@@ -205,12 +241,7 @@ def admit(kata, project_uid, job, target, minute):
     try:
         result = kata("run", "observe", uid, "--json-input", "-", body=body)
     except Conflict:
-        # A competing reader can have a different start time or an already settled run.
-        previous = kata("run", "show", uid)["run"]
-        if (previous["uid"] == uid and previous["actor"] == "lantern"
-                and previous["executor_label"] == target and previous["occurrence_key"] == key):
-            return None
-        raise
+        return None
     if result["replayed"] is not False:
         return None
     event, = result["events"]
@@ -226,9 +257,9 @@ def admit(kata, project_uid, job, target, minute):
 
 def tick(kata, state, data, target, due):
     project_uid, paused = kata.authority()
+    waiting = sweep(kata, target, project_uid)
     if paused:
         return "project paused"
-    waiting = sweep(kata, target, project_uid)
     legacy = "lantern-" + field.read_json(state / "home.json", {})["instance"][:16]
     job, block = monitor_job(data, target, legacy)
     if not job or waiting:
@@ -247,7 +278,8 @@ def tick(kata, state, data, target, due):
     # Kata accepts observations even after a pause or a definition change.
     try:
         config = desktop.read_config(Path(field.read_json(state / "home.json", {})["config"]) / "helper.conf")
-        fresh, block = monitor_job(kata("job", "list"), target, legacy)
+        data.update(kata.catalog())
+        fresh, block = monitor_job(data, target, legacy)
         if (kata.authority() != (project_uid, False) or fresh != job
                 or config.get("HELPER_KATA_PROJECT") != kata.project or config.get("HELPER_KATA_RUNTIME") != "lantern"):
             block = block or "schedule changed"

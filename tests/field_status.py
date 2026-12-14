@@ -824,6 +824,7 @@ class MonitorTests(unittest.TestCase):
         self.send_error = None
         self.cursor = False
         self.barrier = None
+        self.insert_lock = threading.Lock()
         self.real_run = subprocess.run
         stack.enter_context(patch.object(subprocess, "run", self.command))
 
@@ -856,8 +857,8 @@ class MonitorTests(unittest.TestCase):
                     runs = [r for r in runs if r["status"] == "running"]
                     if self.barrier:
                         self.barrier.wait(3)
-                if "--status=failed" in args:
-                    runs = [r for r in runs if r["status"] == "failed"]
+                if "--status=failed,succeeded" in args:
+                    runs = [r for r in runs if r["status"] in ("failed", "succeeded")]
                 data = dict(runs=runs)
                 if self.cursor and "--status=running" in args:
                     if "--before-uid=other" in args:
@@ -868,9 +869,9 @@ class MonitorTests(unittest.TestCase):
                 uid = args[2]
                 body = json.loads(kwargs["input"])
                 revision = body.pop("expected_revision")
-                if not revision and uid in self.runs:
-                    return subprocess.CompletedProcess(argv, 5, "", '{"error":{"code":"cron_conflict"}}')
-                else:
+                with self.insert_lock:
+                    if not revision and uid in self.runs:
+                        return subprocess.CompletedProcess(argv, 5, "", '{"error":{"code":"cron_conflict"}}')
                     old = self.runs.get(uid, {})
                     self.assertEqual(old.get("revision", 0), revision)
                     self.assertIsNone(body["teammate"])
@@ -885,16 +886,16 @@ class MonitorTests(unittest.TestCase):
                         self.after_insert(data)
         return subprocess.CompletedProcess(argv, 0, json.dumps(data), "")
 
-    def read(self, due=True):
-        self.feed = status.ScheduleFeed(None)
-        self.feed.due = self.now // 60 if due else None
-        return status.kata_schedules(self.state, str(self.desktop.READER), 5, self.feed)
+    def read(self, feed=None):
+        feed = feed or status.ScheduleFeed(None)
+        feed.due = self.now // 60
+        return status.kata_schedules(self.state, str(self.desktop.READER), 5, feed)
 
     def report(self, message="Checked outstanding work"):
         import kata_runtime
         kata_runtime.report(self.state, [next(iter(self.runs)), "succeeded", message])
 
-    def test_competing_readouts_only_fresh_insert_sends_then_later_minute_can_send(self):
+    def test_competing_readouts_send_once_and_only_an_approved_report_allows_the_next_wake(self):
         from concurrent.futures import ThreadPoolExecutor
         self.barrier = threading.Barrier(2)
         with ThreadPoolExecutor(2) as pool:
@@ -934,17 +935,45 @@ class MonitorTests(unittest.TestCase):
             self.after_insert = lambda reply: None
             self.send_error = None
             self.read()
-            self.now += 60
+            self.now += 899
             self.read()
+            self.assertEqual(self.runs[uid]["status"], "running")
             self.assertEqual(len(self.sent), int(phase == "send"))
-            self.now += 14 * 60
-            rows = self.read()
+            self.now += 1
+            feed = status.ScheduleFeed(None)
+            rows = self.read(feed)
             self.assertEqual(self.runs[uid]["status"], "failed")
             self.assertEqual(self.runs[uid]["summary"]["message"], "reason: no_result")
             self.assertEqual(len(self.sent), int(phase == "send") + 1)
-            output = status.render([], {}, NOW, False, schedules=rows, alerts=self.feed.alerts)
+            output = status.render([], {}, NOW, False, schedules=rows, alerts=feed.alerts)
             self.assertIn("got no report", output.split("NEEDS YOU")[0])
             self.assertIn("running", output)
+            import kata_runtime
+            kata_runtime.report(self.state, [next(reversed(self.runs)), "succeeded", "All work verified"])
+            def during_refresh(argv, **kwargs):
+                self.assertTrue(feed.alerts)
+                return self.command(argv, **kwargs)
+            with patch.object(subprocess, "run", during_refresh):
+                self.read(feed)
+            self.assertFalse(feed.alerts)
+
+    def test_wake_expires_after_lunch_even_if_monitor_paused_disabled_or_deleted(self):
+        for change in ("paused", "disabled", "deleted"):
+            self.cap["project_pause"] = None
+            self.definition["enabled"] = True
+            self.read()
+            uid = next(reversed(self.runs))
+            self.now += 75 * 60
+            if change == "paused":
+                self.cap["project_pause"] = {}
+            elif change == "disabled":
+                self.definition["enabled"] = False
+            else:
+                self.jobs.clear()
+            feed = status.ScheduleFeed(None)
+            self.read(feed)
+            self.assertEqual(self.runs[uid]["status"], "failed")
+            self.assertTrue(feed.alerts)
 
     def test_readout_skips_startup_and_sleep_then_recovers_on_the_next_boundary(self):
         feed = status.ScheduleFeed(
@@ -954,14 +983,16 @@ class MonitorTests(unittest.TestCase):
             feed.poll()
             feed.worker.join(3)
             self.assertFalse(self.runs)
-        for _ in range(12):
+        previous = feed.worker
+        for _ in range(13):
             self.now += 5
             feed.poll()
+            if feed.worker is not previous:
+                break
         feed.worker.join(3)
         self.assertEqual(len(self.sent), 1)
 
-    def test_startup_missing_binding_busy_chat_and_unsupported_authorities_do_not_insert(self):
-        self.read(due=False)
+    def test_missing_binding_busy_chat_and_unsupported_authorities_do_not_insert(self):
         status.write_json(self.state / "chat-start.json", {"terminal": "t1"})
         self.read()
         status.write_json(self.state / "chat-start.json", self.start)
@@ -976,10 +1007,17 @@ class MonitorTests(unittest.TestCase):
                 self.read()
         with patch.dict(self.definition, action={"kind": "execute", "command": "bad"}):
             self.assertIn("unsupported", self.read()[0])
+        with patch.dict(self.definition["options"], executor="another"):
+            self.assertIn("runs on another Lantern", self.read()[0])
+        with patch.dict(self.definition["options"], executor=""):
+            self.assertIn("unassigned", self.read()[0])
         self.cursor = True
         self.read()
         self.assertFalse(self.runs)
         self.cursor = False
+        with patch.dict(os.environ, {"HELPER_KATA_PROJECT": "sample"}):
+            self.config.write_text('HELPER_KATA_RUNTIME="lantern"\n')
+            self.read()
         self.config.write_text('HELPER_KATA_PROJECT="sample"\n')
         self.read()
         self.assertFalse(self.runs)
@@ -1002,6 +1040,7 @@ class MonitorTests(unittest.TestCase):
                        lambda _: self.definition.update(enabled=False),
                        lambda _: self.jobs[0].update(definition_event_uid="changed"),
                        lambda _: self.cap.update(project_pause={}),
+                       lambda _: self.config.write_text('HELPER_KATA_RUNTIME="lantern"\n'),
                        lambda _: self.home.update(reported=False)):
             self.runs.clear()
             self.after_insert = mutate
@@ -1010,6 +1049,7 @@ class MonitorTests(unittest.TestCase):
             del self.jobs[1:]
             self.definition.update(enabled=True)
             self.cap.update(project_pause=None)
+            self.config.write_text('HELPER_KATA_PROJECT="sample"\nHELPER_KATA_RUNTIME="lantern"\n')
         self.assertFalse(self.sent)
 
 

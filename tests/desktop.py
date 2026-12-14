@@ -344,7 +344,9 @@ class DesktopTests(unittest.TestCase):
                 conf.write_text('HELPER_KATA_PROJECT="example-project"\nHELPER_KATA_RUNTIME=""\n')
                 desktop.chat()
                 self.assertEqual(prompt, execute.call_args.args[1][1])
-                for invalid in ('HELPER_KATA_RUNTIME="lantern"', 'HELPER_KATA_RUNTIME="worker"'):
+                self.assertFalse((state / "kata-target.json").exists())
+                os.environ["HELPER_KATA_PROJECT"] = "inherited"
+                for invalid in ('HELPER_KATA_RUNTIME="lantern"', 'HELPER_KATA_RUNTIME="worker"\nHELPER_KATA_PROJECT="sample"'):
                     conf.write_text(invalid)
                     with self.assertRaises(RuntimeError):
                         desktop.chat()
@@ -445,6 +447,12 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(hooks["Notification"][0]["matcher"], "permission_prompt|elicitation_dialog")
             self.assertEqual(hooks["Stop"][0], original["hooks"]["Stop"][0])
             self.assertTrue(hooks["Stop"][1]["hooks"][0]["command"].endswith(" done"))
+            for monitor in (True, True, False):
+                desktop.install_claude_hooks(work, monitor=monitor)
+                stops = json.loads(path.read_text())["hooks"]["Stop"]
+                self.assertEqual(len(stops), 2)
+                self.assertEqual(stops[0], original["hooks"]["Stop"][0])
+                self.assertTrue(stops[1]["hooks"][0]["command"].endswith(" idle" if monitor else " done"))
 
     def test_windows_install_adds_the_batch_launcher(self):
         with tempfile.TemporaryDirectory() as tmp, desktop_platform("nt"), \

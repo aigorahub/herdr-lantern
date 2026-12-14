@@ -259,6 +259,7 @@ HELPER_SPAWN_EFFORT=""
 HELPER_PERMISSION="smart"
 HELPER_EXTRA_ARGS=""
 HELPER_KATA_PROJECT=""
+HELPER_KATA_RUNTIME=""
 ```
 
 `launch.sh` reads one `KEY=value` per line. Start a comment with `#` in the

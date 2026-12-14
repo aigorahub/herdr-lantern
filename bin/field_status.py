@@ -601,13 +601,17 @@ def state_lock(state_dir: Path):
         lock.close()
 
 
-def schedule_time(value: str) -> str:
+def parse_schedule_time(value: str) -> datetime:
     # Older Python requires exactly three or six fractional digits and an explicit offset.
     value = re.sub(r"\.(\d+)", lambda m: "." + m[1][:6].ljust(6, "0"), value)
     stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
     if stamp.tzinfo is None:
         raise ValueError("Missing schedule time zone")
-    local = eastern(stamp)
+    return stamp
+
+
+def schedule_time(value: str) -> str:
+    local = eastern(parse_schedule_time(value))
     today = eastern(datetime.now(timezone.utc)).date()
     return local.strftime("%H:%M" if local.date() == today else "%b %d %H:%M")
 
@@ -641,7 +645,6 @@ def kata_schedules(state_dir: Path, binary: str, timeout: float, feed=None) -> l
 
     if feed:
         feed.runtime = False
-        feed.alerts = []
     if not desktop.reads(binary):
         return None
     try:
@@ -651,6 +654,8 @@ def kata_schedules(state_dir: Path, binary: str, timeout: float, feed=None) -> l
         settings = desktop.read_config(Path(config) / "helper.conf")
         project = settings.get("HELPER_KATA_PROJECT", "")
         if not project.strip():
+            if feed:
+                feed.alerts = []
             return None
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
         return None
@@ -659,21 +664,14 @@ def kata_schedules(state_dir: Path, binary: str, timeout: float, feed=None) -> l
 
     kata = kata_runtime.Kata(project, 3 * timeout)
 
-    def read(kind: str, *options: str) -> dict:
-        data = kata(kind, "list", *options)
-        if not isinstance(data[kind + "s"], list):
-            raise ValueError("Invalid Kata list")
-        return data
-
     try:
         target = block = ""
         if feed and settings.get("HELPER_KATA_RUNTIME") == "lantern":
             feed.runtime = True
             target = read_json(state_dir / "kata-target.json", {}).get("target")
-        data = read("job")
+        data = kata.catalog()
         if target:
             block = kata_runtime.tick(kata, state_dir, data, target, feed.due)
-            data = read("job")
         elif feed and feed.runtime:
             block = "restart the Lantern chat"
         rows = ["Project paused"] if data.get("project_pause") is not None else []
@@ -681,17 +679,13 @@ def kata_schedules(state_dir: Path, binary: str, timeout: float, feed=None) -> l
             rows.append("blocked: " + block)
         for job in data["jobs"]:
             definition = job["definition"]
-            if type(definition["version"]) is not int or definition["version"] != 1:
-                raise ValueError("Unsupported Kata job definition")
-            if definition["enabled"] is False or job.get("deleted_at"):
-                continue
-            if definition["enabled"] is not True or not job["uid"]:
-                raise ValueError("Invalid Kata job")
             schedule = schedule_text(definition["trigger"])
             if not all(isinstance(value, str) and clean(value) for value in (job["name"], schedule)):
                 raise ValueError("Invalid Kata schedule")
             # A busy job can push quieter jobs off the first page of project runs.
-            runs = read("run", "--job-uid=" + job["uid"], "--limit=1")["runs"]
+            runs = kata("run", "list", "--job-uid=" + job["uid"], "--limit=1")["runs"]
+            if not isinstance(runs, list):
+                raise ValueError("Invalid Kata run list")
             last = "no runs yet"
             if runs:
                 run = runs[0]
@@ -716,18 +710,10 @@ def kata_schedules(state_dir: Path, binary: str, timeout: float, feed=None) -> l
                 else:
                     detail = "blocked: " + block if block else "next " + eastern(
                         datetime.now(timezone.utc) + timedelta(minutes=1)).strftime("%H:%M ET")
-                    failures = read("run", "--job-uid=" + job["uid"], "--status=failed", "--limit=10")
-                    for failed in failures["runs"]:
-                        summary = failed.get("summary") or {}
-                        version = summary.get("version")
-                        if (failed.get("executor_label") == target and failed.get("actor") == "lantern"
-                                and type(version) is int and version == 1 and summary.get("message") == "reason: no_result"):
-                            created = failed["created_at"]
-                            if time.time() - datetime.fromisoformat(created.replace("Z", "+00:00")).timestamp() < 3600:
-                                feed.alerts.append(f"Lantern monitor: wake at {schedule_time(created)} got no report")
-                            break
             suffix = f" · {detail}" if detail else ""
             rows.append(f"{clean(job['name'])} · {clean(schedule)}{suffix} · {last}")
+        if feed:
+            feed.alerts = kata_runtime.alerts(kata, target) if target else []
         return rows
     except (OSError, RuntimeError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
         return ["unknown: Kata did not answer"]

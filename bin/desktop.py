@@ -388,7 +388,11 @@ def read_config(path: Path) -> dict[str, str]:
             "HELPER_SPAWN_KIND", "HELPER_SPAWN_MODEL", "HELPER_SPAWN_EFFORT", "HELPER_PERMISSION", "HELPER_EXTRA_ARGS",
             "HELPER_KATA_PROJECT", "HELPER_KATA_RUNTIME"]
     # The legacy parser is the configuration contract for both backends.
-    script = 'unset HELPER_KATA_RUNTIME; . "$1"; helper_parse_conf "$2" || exit 1; printf "%s\\0" ' + " ".join('"$' + key + '"' for key in keys)
+    # Preserve the old project fallback for observers only. Writes need both keys in this file.
+    script = ('project=$HELPER_KATA_PROJECT; unset HELPER_KATA_RUNTIME HELPER_KATA_PROJECT; '
+              '. "$1"; helper_parse_conf "$2" || exit 1; '
+              '[ -n "$HELPER_KATA_RUNTIME" ] || HELPER_KATA_PROJECT=${HELPER_KATA_PROJECT-$project}; '
+              'printf "%s\\0" ' + " ".join('"$' + key + '"' for key in keys))
     values = run(["sh", "-c", script, "lantern-config", str(ROOT / "lib.sh"), str(path)]).split("\0")
     return dict(zip(keys, values))
 
@@ -446,7 +450,7 @@ def helper_argv(config: dict[str, str], prompt: str) -> list[str]:
     return args
 
 
-def install_claude_hooks(work: Path) -> None:
+def install_claude_hooks(work: Path, monitor: bool = False) -> None:
     folder = runtime.private_dir(work / ".claude")
     path = folder / "settings.local.json"
     settings = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
@@ -454,10 +458,14 @@ def install_claude_hooks(work: Path) -> None:
     argv = [sys.executable, str(ROOT / "bin/agent_status.py")]
     command = cmd_command_line(argv) if os.name == "nt" else shlex.join(argv)
     events = {"SessionStart": "idle", "UserPromptSubmit": "working",
-              "PreToolUse": "working", "Notification": "blocked", "Stop": "done"}
+              "PreToolUse": "working", "Notification": "blocked", "Stop": "idle" if monitor else "done"}
     for event, state in events.items():
         entries = hooks.setdefault(event, [])
         report = {"type": "command", "command": command + " " + state}
+        if event == "Stop":
+            old = command + (" done" if monitor else " idle")
+            entries[:] = [entry for entry in entries if entry != {
+                "matcher": "", "hooks": [{"type": "command", "command": old}]}]
         if not any(report in entry.get("hooks", []) for entry in entries):
             entries.append({"matcher": "permission_prompt|elicitation_dialog" if event == "Notification" else "",
                             "hooks": [report]})
@@ -499,7 +507,7 @@ def chat() -> int | None:
     initial_prompt = "Read the full Lantern instructions in this folder." if batch_command(binary) else prompt
     args = helper_argv(config, initial_prompt)
     if kind == "claude":
-        install_claude_hooks(work)
+        install_claude_hooks(work, monitor=mode == "lantern")
     for name in list(os.environ):
         if name.startswith("HERDR_") and name != "HERDR_APP_HOME":
             os.environ.pop(name, None)

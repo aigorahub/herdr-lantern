@@ -571,7 +571,8 @@ HELPER_SPAWN_MODEL=""
 HELPER_SPAWN_EFFORT=""
 HELPER_PERMISSION="smart"
 HELPER_EXTRA_ARGS=""
-HELPER_KATA_PROJECT=""</pre>
+HELPER_KATA_PROJECT=""
+HELPER_KATA_RUNTIME=""</pre>
     <p class="note">For desktop monitoring without herdr-kata, set <code>HELPER_KATA_PROJECT</code> to a local project and add <code>HELPER_KATA_RUNTIME="lantern"</code> to helper.conf. Start a new chat. Use one local Kata daemon and never run herdr-kata for the same chat. Windows needs <code>kata.exe</code> on PATH. Field Status wakes the idle chat every minute while it has work to watch. Closing Field Status pauses wakes. Run <code>lantern-app open</code> to resume. Missed minutes are skipped.</p>
       <p class="note">Empty <code>HELPER_AGENT</code> picks the first of those CLIs on <code>PATH</code>. Conf is <code>KEY=value</code> only; it is never sourced. After an upgrade, copy repo <code>prompt.md</code> over the seeded file if you want the latest rules.</p>
 
