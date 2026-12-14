@@ -1071,6 +1071,20 @@ class MonitorTests(unittest.TestCase):
             instant = kata_runtime.next_after(spec, datetime.fromisoformat("2026-" + after + "+00:00").timestamp())
             self.assertEqual(datetime.fromtimestamp(instant, timezone.utc).strftime("%m-%dT%H:%M"), expected)
 
+    def test_busy_monitor_does_not_retry_for_a_future_weekly_job(self):
+        self.now = 1797256802
+        feed = status.ScheduleFeed(lambda: self.read(feed), lambda: self.now)
+        feed.started -= 65
+        self.schedule(dict(kind="cron", cron="0 14 * * 2", timezone="UTC"))
+        with patch.dict(self.home, status=dict(state="working")):
+            feed.poll()
+            feed.worker.join(3)
+            self.assertIn("home not idle", feed.rows[0])
+        self.now += 5
+        feed.poll()
+        feed.worker.join(3)
+        self.assertFalse(self.sent)
+
     def test_same_minute_waits_for_report_and_retries_only_unserved_jobs(self):
         import kata_runtime
         self.now = 1797256801

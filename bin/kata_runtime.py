@@ -479,7 +479,6 @@ def tick(kata, state, data, target, feed):
     lock = FileLock(state / "kata-schedule.lock")
     try:
         if (state / "kata-schedules.json").exists() and not lock.acquire():
-            feed.pending = True
             return "another Field Status is checking"
         return deliver(kata, state, data, target, feed)
     finally:
@@ -495,8 +494,10 @@ def deliver(kata, state, data, target, feed):
     key, job, instant = None, None, None
     if due and not paused and not block:
         key, job, instant = candidate(kata, data, monitor, specs, project_uid, target, feed)
+    # Only one choice can be the monitor. Any additional choice is a due user job.
+    queued = feed.pending or (job is not None and job is not monitor)
     if sweep(kata, target, project_uid):
-        feed.pending = bool(job)
+        feed.pending = queued
         return "waiting for report"
     if paused or block or not job:
         return "project paused" if paused else block
@@ -509,7 +510,7 @@ def deliver(kata, state, data, target, feed):
         return block
     if block:
         # The previous turn can report before the chat becomes idle.
-        feed.pending = bool(specs) and block == "home not idle"
+        feed.pending = queued and block == "home not idle"
         return block
     run = admit(kata, project_uid, job, target, key)
     if not run:
