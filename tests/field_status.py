@@ -218,16 +218,21 @@ class FieldStatusTests(unittest.TestCase):
         import desktop
         jobs = [
             dict(uid="busy", name="Lantern\x1b\nmonitor", definition=dict(
-                enabled=True, trigger=dict(kind="cron", cron="* * * * *", timezone="UTC"))),
+                version=1, enabled=True, trigger=dict(kind="cron", cron="* * * * *", timezone="UTC"))),
             dict(uid="quiet", name="Review", definition=dict(
-                enabled=True, trigger=dict(kind="interval", interval_seconds=300))),
-            dict(uid="new", name="Report", definition=dict(enabled=True, trigger=dict(kind="manual"))),
-            dict(uid="off", name="Off", definition=dict(enabled=False)),
+                version=1, enabled=True, trigger=dict(kind="interval", interval_seconds=300))),
+            dict(uid="new", name="Report", definition=dict(version=1, enabled=True, trigger=dict(kind="manual"))),
+            dict(uid="due", name="Reminder", definition=dict(
+                version=1, enabled=True, trigger=dict(kind="issue-deadline", issue_uid="issueA", lead_seconds=3600))),
+            dict(uid="start", name="Start", definition=dict(
+                version=1, enabled=True, trigger=dict(kind="issue-scheduled", issue_uid="issueB"))),
+            dict(uid="off", name="Off", definition=dict(version=1, enabled=False)),
         ]
         runs = {"busy": [dict(job_uid="busy", status="failed", created_at="2020-07-10T14:42:00.123456789Z",
                               summary=dict(message="reason: not_delivered\nprivate details"))],
                 "quiet": [dict(job_uid="quiet", status="succeeded", created_at="2020-01-10T14:00:00Z")],
-                "new": []}
+                "new": [], "due": [], "start": [dict(job_uid="start", status="failed", created_at="2020-01-10T14:00:00Z",
+                                                       summary=dict(message="reason: other"))]}
         calls = []
         real_run = subprocess.run
 
@@ -235,7 +240,10 @@ class FieldStatusTests(unittest.TestCase):
             if argv[0] != "kata":
                 return real_run(argv, **kwargs)
             calls.append(argv)
-            payload = {"jobs": jobs} if argv[3] == "job" else {"runs": runs[argv[5].split("=")[1]]}
+            if argv[3] == "job":
+                payload = {"jobs": jobs, "project_pause": {"reason": "private reason"}}
+            else:
+                payload = {"runs": runs[argv[5].split("=")[1]]}
             return subprocess.CompletedProcess(argv, 0, json.dumps(payload))
 
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"HOME": tmp}), \
@@ -246,8 +254,10 @@ class FieldStatusTests(unittest.TestCase):
             status.write_json(state / "home.json", {"config": str(config)})
             (config / "helper.conf").write_text('HELPER_KATA_PROJECT="-sample"\n')
             rows = status.kata_schedules(state, str(desktop.READER), 5)
-        self.assertEqual(rows, ["Lantern monitor · * * * * * · last run Jul 10 10:42 not delivered",
-                                "Review · every 5m · last run Jan 10 09:00 succeeded", "Report · manual · no runs yet"])
+        self.assertEqual(rows, ["Project paused", "Lantern monitor · * * * * * UTC · last run Jul 10 10:42 not delivered",
+                                "Review · every 5m · last run Jan 10 09:00 succeeded", "Report · manual · no runs yet",
+                                "Reminder · 60m before issue-deadline issueA · no runs yet",
+                                "Start · issue-scheduled issueB · last run Jan 10 09:00 failed"])
         prefix = ["kata", "--project=-sample", "cron"]
         self.assertEqual(calls, [prefix + ["job", "list", "--json"]] + [
             prefix + ["run", "list", "--job-uid=" + uid, "--limit=1", "--json"] for uid in runs])
@@ -259,12 +269,15 @@ class FieldStatusTests(unittest.TestCase):
             status.write_json(state / "home.json", {"config": tmp})
             reader = str(desktop.READER)
             self.assertIsNone(status.kata_schedules(state, reader, 5))
-            with patch.object(desktop, "read_config", return_value={"HELPER_KATA_PROJECT": ""}):
-                self.assertIsNone(status.kata_schedules(state, reader, 5))
+            for project in ("", "   "):
+                with patch.object(desktop, "read_config", return_value={"HELPER_KATA_PROJECT": project}):
+                    self.assertIsNone(status.kata_schedules(state, reader, 5))
             with patch.object(desktop, "read_config", return_value={"HELPER_KATA_PROJECT": "sample"}):
                 self.assertIsNone(status.kata_schedules(state, "herdr", 5))
                 run.assert_not_called()
+                future = '{"jobs":[{"definition":{"version":2,"enabled":false}}]}'
                 for result in (OSError(), subprocess.TimeoutExpired("kata", 5), subprocess.CompletedProcess([], 1, "{}"),
+                               subprocess.CompletedProcess([], 0, future),
                                subprocess.CompletedProcess([], 0, "{"), subprocess.CompletedProcess([], 0, '{"jobs":{}}')):
                     run.side_effect = [result]
                     self.assertEqual(status.kata_schedules(state, reader, 5), ["unknown: Kata did not answer"])

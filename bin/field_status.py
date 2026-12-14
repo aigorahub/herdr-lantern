@@ -602,16 +602,25 @@ def schedule_time(value: str) -> str:
     return local.strftime("%H:%M" if local.date() == today else "%b %d %H:%M")
 
 
+def duration_text(seconds: int) -> str:
+    if type(seconds) is not int or seconds <= 0:
+        raise ValueError("Invalid duration")
+    return f"{seconds}s" if seconds % 60 else f"{seconds // 60}m"
+
+
 def schedule_text(trigger: dict) -> str:
     kind = trigger["kind"]
     if kind == "cron":
-        zone = trigger.get("timezone")
-        return trigger["cron"] + (" " + zone if zone and zone != "UTC" else "")
+        expression = trigger["cron"].strip()
+        if expression.startswith(("TZ=", "CRON_TZ=")):
+            return expression
+        return expression + " " + (trigger.get("timezone") or "UTC")
     if kind == "interval":
-        seconds = trigger["interval_seconds"]
-        if type(seconds) is not int or seconds <= 0:
-            raise ValueError("Invalid interval")
-        return f"every {seconds}s" if seconds % 60 else f"every {seconds // 60}m"
+        return "every " + duration_text(trigger["interval_seconds"])
+    if kind in ("issue-scheduled", "issue-deadline"):
+        lead = trigger.get("lead_seconds")
+        prefix = duration_text(lead) + " before " if lead else ""
+        return prefix + kind + " " + trigger["issue_uid"]
     if kind == "once":
         return "once " + schedule_time(trigger["at"])
     return kind
@@ -626,15 +635,15 @@ def kata_schedules(state_dir: Path, binary: str, timeout: float) -> list[str] | 
         config = read_json(state_dir / "home.json", {}).get("config")
         if not isinstance(config, str) or not config:
             return None
-        project = desktop.read_config(Path(config) / "helper.conf").get("HELPER_KATA_PROJECT")
-        if not project:
+        project = desktop.read_config(Path(config) / "helper.conf").get("HELPER_KATA_PROJECT", "")
+        if not project.strip():
             return None
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
         return None
 
     deadline = time.monotonic() + 3 * timeout
 
-    def records(kind: str, *options: str) -> list[dict]:
+    def read(kind: str, *options: str) -> dict:
         argv = ["kata", "--project=" + project, "cron", kind, "list", *options, "--json"]
         remaining = deadline - time.monotonic()
         if remaining <= 0:
@@ -642,24 +651,27 @@ def kata_schedules(state_dir: Path, binary: str, timeout: float) -> list[str] | 
         result = subprocess.run(argv, stdin=subprocess.DEVNULL, capture_output=True, timeout=remaining)
         if result.returncode:
             raise ValueError("Kata read failed")
-        items = json.loads(result.stdout)[kind + "s"]
-        if not isinstance(items, list):
+        data = json.loads(result.stdout)
+        if not isinstance(data[kind + "s"], list):
             raise ValueError("Invalid Kata list")
-        return items
+        return data
 
     try:
-        rows = []
-        for job in records("job"):
+        data = read("job")
+        rows = ["Project paused"] if data.get("project_pause") is not None else []
+        for job in data["jobs"]:
             definition = job["definition"]
+            if type(definition["version"]) is not int or definition["version"] != 1:
+                raise ValueError("Unsupported Kata job definition")
             if definition["enabled"] is False:
                 continue
             if definition["enabled"] is not True or not job["uid"]:
                 raise ValueError("Invalid Kata job")
             schedule = schedule_text(definition["trigger"])
-            # A busy job can push quieter jobs off the first page of project runs.
             if not all(isinstance(value, str) and clean(value) for value in (job["name"], schedule)):
                 raise ValueError("Invalid Kata schedule")
-            runs = records("run", "--job-uid=" + job["uid"], "--limit=1")
+            # A busy job can push quieter jobs off the first page of project runs.
+            runs = read("run", "--job-uid=" + job["uid"], "--limit=1")["runs"]
             last = "no runs yet"
             if runs:
                 run = runs[0]
@@ -687,8 +699,12 @@ class ScheduleFeed:
         self.next_read = 0
 
     def update(self):
-        self.rows = self.read()
-        self.next_read = self.now() + 60
+        try:
+            self.rows = self.read()
+        except Exception:
+            self.rows = ["unknown: Kata did not answer"]
+        finally:
+            self.next_read = self.now() + 60
 
     def poll(self) -> list[str] | None:
         if (self.worker is None or not self.worker.is_alive()) and self.now() >= self.next_read:

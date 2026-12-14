@@ -151,9 +151,10 @@ Kata owns the schedule. The herdr-kata worker delivers the wake. The job
 forbids overlap and selects only the latest missed run. A run record alone
 does not confirm delivery. Field Status observes work and never starts a
 scheduled run. With the project set, desktop Field Status uses the Kata CLI
-once a minute to list enabled schedules and the time (ET) and outcome of
-each job’s latest run. If the read fails, SCHEDULES shows
-`unknown: Kata did not answer`.
+once a minute to list enabled schedules, any project pause, and the creation
+time (ET) and status of each job’s latest run. Windows needs `kata.exe` on
+`PATH`. If the read fails, SCHEDULES shows `unknown: Kata did not answer`.
+After upgrading, run `lantern-app open` to give an existing home its config path.
 If the chat dies without stopping, the job stays in Kata and its runs end not delivered
 (nothing is typed anywhere) until the chat is reopened and adopts it, or the user
 deletes or pauses it with `kata cron job delete` or Kata’s own tools.
