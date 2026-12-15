@@ -34,6 +34,9 @@ All notable changes to Lantern, by Elves are documented here.
 - Add `--inbox ADDRESS` to `lantern-app kata on --project acme` to see Kata
   requests after local notes under NEEDS YOU. Viewing a request leaves it open.
 
+- Run `lantern-app kata doctor` to check project access and missed wakes
+  without changing anything. Add an issue ID to check ownership and proof.
+
 ### Fixed
 
 - Lantern now reads `helper.conf` files with Windows line endings.

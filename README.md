@@ -182,6 +182,12 @@ a good read, it shows `unknown`. Viewing a request never clears it. Ask
 Lantern to reply or clear it. Run the same command without `--inbox` to
 stop checking.
 
+If a wake is missing, run `lantern-app kata doctor`. It checks project
+reads, schedule permissions, the Field Status watcher, chat readiness and
+runs waiting for a report. Use `lantern-app kata doctor ab12` to check
+ownership, expiry, open children and whether the issue has proof Lantern
+can use. Both commands only read. They never claim work or send a wake.
+
 Field Status shows PROJECT even with no agents seated. Every minute it
 counts open, ready and blocked issues and those that need you. A `+` means
 the count is a lower bound. Up to eight rows show issues that need you
