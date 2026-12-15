@@ -491,12 +491,15 @@ class DesktopTests(unittest.TestCase):
             self.assertIn(key, replies)
             data = replies[key]
             if data == "timeout":
-                raise subprocess.TimeoutExpired(argv, 2, stderr="SECRET")
+                raise subprocess.TimeoutExpired(argv, kwargs["timeout"], stderr="SECRET")
             if isinstance(data, str):
                 error = dict(kind="not_found") if data == "not_found" else dict(code=data)
                 return subprocess.CompletedProcess(argv, 4 if data == "not_found" else 1, "",
                                                    json.dumps(dict(error=dict(error, message="SECRET"))))
             return subprocess.CompletedProcess(argv, 0, json.dumps(dict(data, kata_api_version=1)))
+
+        def clock_after_running_query():
+            return 30 if any("--status=running" in argv for argv in calls) else 0
 
         def check(*parts, ref=False):
             calls.clear()
@@ -555,14 +558,18 @@ class DesktopTests(unittest.TestCase):
                                 summary=dict(version=1, message="reason: no_result")))
             with self.subTest("missed wake after Field Status settles it"):
                 self.assertNotIn("runs: none", check("no report"))
-            with self.subTest("missed wake survives a running query timeout"), patch.dict(replies, {active: "timeout"}):
-                self.assertNotIn("none awaiting", check("runs: timed out", "no report"))
+            with self.subTest("missed wake survives invalid running data"), patch.dict(replies, {active: dict(runs=None)}):
+                self.assertNotIn("none awaiting", check("runs: invalid data", "no report"))
+            with self.subTest("running timeout consumes the deadline"), patch.dict(replies, {active: "timeout"}), \
+                    patch.object(time, "monotonic", side_effect=clock_after_running_query):
+                self.assertNotIn("none awaiting", check("runs: timed out", "run history: skipped", "deadline"))
+                self.assertFalse(any("--status=failed,succeeded" in a for a in calls))
             running.append(dict(actor="lantern", executor_label=target, status="running", started_at=now))
             with self.subTest("pending report survives a history timeout"), patch.dict(replies, {history: "timeout"}):
                 output = check("waiting for a report", "run history: timed out")
                 self.assertLess(output.index("waiting for a report"), output.index("run history:"))
             with self.subTest("deadline expires before history"), patch.object(
-                    time, "monotonic", side_effect=lambda: 30 if any("--status=running" in a for a in calls) else 0):
+                    time, "monotonic", side_effect=clock_after_running_query):
                 check("waiting for a report", "run history: skipped", "deadline")
             with self.subTest("new running wake does not hide a settled missed wake"):
                 check("no report", "waiting for a report")
