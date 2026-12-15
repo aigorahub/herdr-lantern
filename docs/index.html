@@ -4,9 +4,9 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Lantern, by Elves — how to use it</title>
-  <meta name="description" content="An intelligent plugin for Herdr that helps you monitor your herd.">
+  <meta name="description" content="Use your own chat CLI to check on agents, read plan limits and coordinate work in Herdr Desktop.">
   <meta property="og:title" content="Lantern, by Elves">
-  <meta property="og:description" content="An intelligent plugin for Herdr that helps you monitor your herd.">
+  <meta property="og:description" content="Use your own chat CLI to check on agents, read plan limits and coordinate work in Herdr Desktop.">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://aigorahub.github.io/herdr-lantern/">
   <meta property="og:image" content="https://aigorahub.github.io/herdr-lantern/assets/lantern-social-preview.png">
@@ -14,7 +14,7 @@
   <meta property="og:image:height" content="640">
   <meta name="twitter:card" content="summary_large_image">
   <meta name="twitter:title" content="Lantern, by Elves">
-  <meta name="twitter:description" content="An intelligent plugin for Herdr that helps you monitor your herd.">
+  <meta name="twitter:description" content="Use your own chat CLI to check on agents, read plan limits and coordinate work in Herdr Desktop.">
   <meta name="twitter:image" content="https://aigorahub.github.io/herdr-lantern/assets/lantern-social-preview.png">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -129,6 +129,8 @@
       font-size: 0.98rem;
       margin-top: 0.15rem;
     }
+    ol.steps li > div { min-width: 0; }
+    code, th, td { overflow-wrap: anywhere; }
     kbd, code, pre {
       font-family: "Fragment Mono", ui-monospace, monospace;
       font-size: 0.92em;
@@ -167,6 +169,7 @@
       font-weight: 400;
     }
 
+    summary { color: var(--gold); cursor: pointer; margin-bottom: 0.6rem; }
     .shots {
       display: grid;
       gap: 1.25rem;
@@ -228,7 +231,7 @@
       position: relative;
       margin: 0.75rem 0 0;
     }
-    .paste pre { margin: 0; padding-right: 5.5rem; }
+    .paste pre { margin: 0; padding-right: 5.5rem; white-space: pre-wrap; }
     .copy {
       position: absolute;
       top: 0.55rem;
@@ -262,161 +265,97 @@
       <img src="assets/lantern-banner.jpeg" width="1280" height="720" alt="The cobbler on a ridge at night, lantern in hand, looking down on his herd">
       <div class="hero-copy">
         <div class="wrap">
-          <p class="kicker">aigora.lantern · v0.21.0 · herdr 0.7.5+</p>
+          <p class="kicker">Lantern by Elves · Herdr Desktop</p>
           <h1>Lantern, illuminating your herd</h1>
-          <p class="lede">Herdr manages the herd. The herd is in the field. Lantern lights who needs you, what they are working toward, and how to get there. You talk. It runs <code>herdr</code>.</p>
+          <p class="lede">See which agents need you, check their progress and plan your next move. Talk to the CLI you already use, right in Herdr Desktop.</p>
         </div>
       </div>
     </header>
 
     <div class="wrap">
-      <h2>What it is</h2>
-      <p>A Herdr plugin from the team that brought you <a href="https://github.com/aigorahub/elves">Elves</a>. It opens as a chat tab in its own Herdr workspace and starts the CLI you already use — Cursor <code>agent</code>, Devin, Claude Code, Codex, Grok, or Pi. That CLI drives Herdr. It is not a new chat product, and it does not cobble or land PRs.</p>
-      <p class="note">The sidebar already marks working, blocked, done, or idle. Lantern adds goals and progress in words, then seats or focuses a pane when you ask.</p>
+      <h2>Before you open Lantern</h2>
+      <p>Start <a href="https://herdr.dev">Herdr Desktop</a> on macOS or Linux. Put <code>herdr-app</code>, <code>hc</code>, Python 3.9+ and a signed-in <a href="#helper">helper CLI</a> on your <code>PATH</code>. Use Python 3.11+ for OpenAI and Fugu usage. Windows support is experimental and also needs Git Bash on <code>PATH</code>.</p>
+      <p><strong>Check the helper’s permissions first.</strong> The chat runs as you. Codex bypasses approvals and the sandbox. Cursor trusts the workspace and disables its sandbox. Review the <a href="#helper">launch settings</a> before proceeding.</p>
 
       <h2 id="agent-onboarding">New here? Paste this to your agent</h2>
-      <p>Open Claude Code, Codex, Cursor, Grok Build, or another helper you already have, paste the block, and let it install Lantern and open it. First-run setup happens in the new lantern chat.</p>
+      <p>Use an existing agent to check your setup. You’ll choose the helper and open Lantern yourself.</p>
       <div class="paste">
         <button class="copy" type="button" data-copy="agent-onboard">Copy</button>
-        <pre><code id="agent-onboard">Install the Lantern Herdr plugin from aigorahub/herdr-lantern and open it. Do not start a coding agent until I ask.
+        <pre><code id="agent-onboard">Help me prepare Lantern for Herdr Desktop. Leave existing checkouts, plugins, settings, layouts and sessions alone.
 
-1. Confirm `herdr` is on PATH and reports 0.7.5 or newer. If it is missing, stop and tell me to install Herdr from https://herdr.dev first.
+Check for herdr-app, hc, Python 3.9+ and a supported helper CLI. On Windows check for Git Bash too. Report missing tools.
 
-2. If `herdr plugin list` already shows aigora.lantern from a local `herdr plugin link`, leave that checkout. Otherwise install from GitHub:
-   herdr plugin unlink aigora.lantern
-   herdr plugin install aigorahub/herdr-lantern
-   Skip unlink when nothing is installed. Do not link and GitHub-install the same id at once.
+Use a separate checkout of https://github.com/aigorahub/herdr-lantern.git in a new herdr-lantern-desktop directory. If that path is taken or the checkout lacks bin/lantern-app, stop and tell me.
 
-3. Open it:
-   herdr plugin action invoke aigora.lantern.open
-   Or, from a checkout, `sh install.sh`.
-
-4. Stop. Tell me to switch to the new Lantern tab and answer its first-run question there (harness, model, setting). Do not run onboard apply from this shell.
-
-5. After I set the default in that chat, I can say things like: open battle-paddle.</code></pre>
+From the checkout, run sh bin/onboard doctor and sh bin/onboard show. Explain which helper and spawn defaults would be used, including permission flags. Stop before changing configuration or opening Lantern.</code></pre>
       </div>
-      <p class="note">Need Herdr 0.7.5+ and Python 3. Windows also needs Git for Windows. The shell one-liner below is enough if you prefer not to paste.</p>
 
-      <h2>Install</h2>
+      <h2 id="migration">Moving from the terminal plugin</h2>
+      <p>Leave the old installation, its checkout and any running sessions in place. Choose an unused folder for Desktop. Keep this separate checkout available while Lantern is running and when using installed launchers. Desktop uses <code>herdr-app</code> and <code>hc</code> directly. The old plugin action, prefix keybinding and <code>hsh</code> commands belong to the previous installation.</p>
+      <p>Desktop reads <code>~/.config/herdr/plugins/config/aigora.lantern/helper.conf</code> by default. Changes there can affect both installations. For a separate profile, set <code>LANTERN_CONFIG_DIR</code> and <code>LANTERN_DESKTOP_STATE_DIR</code> to two new absolute paths before setup. Keep those values for future commands. The default private Desktop state lives under <code>~/.local/state/herdr/plugins/aigora.lantern/desktop</code>.</p>
+      <p>Desktop starts with <code>desktop-prompt.md</code> and the bundled guidance and manager rules. It does not import custom prompts, notes, Keep pins, mailbox history or pending provider switches. Review any old instructions and add relevant team preferences to <code>guidance.md</code> in your config directory. Recreate needed notes and pins against verified Desktop sessions. See the <a href="https://github.com/aigorahub/herdr-lantern#moving-from-the-terminal-plugin">migration guide</a>.</p>
+
+      <h2 id="install">Open from a checkout</h2>
       <ol class="steps">
-        <li><div>Need Herdr 0.7.5+ and Python 3 on macOS, Linux, or Windows, already running. Windows also needs Git for Windows. Lantern accepts <code>python3</code>, <code>python</code>, or <code>py -3</code>.</div></li>
-        <li>
-          <div>
-            One command installs the plugin and opens it:
-            <pre>herdr plugin install aigorahub/herdr-lantern &amp;&amp; herdr plugin action invoke aigora.lantern.open</pre>
-          </div>
-        </li>
-        <li>
-          <div>
-            If you had a local <code>herdr plugin link</code> for this id, unlink first:
-            <pre>herdr plugin unlink aigora.lantern</pre>
-          </div>
-        </li>
+        <li><div>From a parent directory, get the Desktop version. Skip this step if you already have a separate Desktop checkout.
+          <pre>git clone https://github.com/aigorahub/herdr-lantern.git herdr-lantern-desktop
+cd herdr-lantern-desktop</pre>
+        </div></li>
+        <li><div>Check prerequisites and your saved defaults. Run the shell commands in Git Bash on Windows.
+          <pre>sh bin/onboard doctor
+sh bin/onboard show</pre>
+          Choose your chat CLI in <code>helper.conf</code>. To make Claude Code the default for <em>new agents</em>, for example, run <code>sh bin/onboard apply --kind claude</code>. This writes settings. Desktop does not require a first-run interview.
+        </div></li>
+        <li><div>With the app running, start or focus Lantern.
+          <pre>sh bin/lantern-app open</pre>
+          On Windows, use <code>bin\lantern-app.cmd open</code> from Command Prompt. On supported layouts, opening also sets up <a href="#copy-id">tab copying</a>.
+        </div></li>
       </ol>
-      <p class="note">The first lantern chat asks what to open when you just name a repo. Developers: <code>herdr plugin link /path/to/herdr-lantern</code>. Do not link and GitHub-install the same id at once.</p>
+      <p class="note">For a shortcut on macOS or Linux, run <code>sh bin/lantern-app install</code> and add <code>~/.local/bin</code> to your <code>PATH</code>. Then run <code>lantern-app open</code> from anywhere. On Windows use <code>bin\lantern-app.cmd install</code>, <code>%USERPROFILE%\.local\bin</code> and <code>lantern-app.cmd open</code>.</p>
+      <p class="note">Opening reuses a live helper. After a settings or prompt change, finish the work in the existing chat, quit its CLI and open a fresh chat to pick up the change.</p>
 
-      <h2>Open it</h2>
+      <h2 id="readouts">Your Lantern tab</h2>
+      <p>Look for the <strong>Lantern</strong> tab in the <strong>lantern</strong> space. Chat sits on the left. Three equal panes share the right column.</p>
       <ol class="steps">
-        <li>
-          <div>
-            Once it is installed, in Herdr: <kbd>ctrl+b</kbd>, then capital <kbd>H</kbd>.
-            Lowercase h still moves focus left. If the binding is missing, map
-            <code>prefix+H</code> to <code>aigora.lantern.open</code> and run
-            <code>herdr server reload-config</code>.
-          </div>
-        </li>
-        <li>
-          <div>
-            Or put this repo’s <code>hsh</code> on your <code>PATH</code> and run:
-            <pre>hsh</pre>
-          </div>
-        </li>
+        <li><div><strong>Field Status</strong> puts agents that need your attention first. It shows local agents in tabs, Desktop notes and recorded outcomes. A Done status can mean a turn ended. Check the result before closing a session.</div></li>
+        <li><div><strong>Memory &amp; Disk</strong> shows RAM pressure, swap, the largest memory users, changes in their usage and free disk space. Use Left and Right Arrow for long names.</div></li>
+        <li><div><strong>Plan Usage</strong> shows remaining allowances and reset times by service. It includes idle and done agents, counts parked sub-agents under their parent’s tab and can show a configured Fugu profile even without a live Fugu tab.</div></li>
       </ol>
-      <p class="note">Close by quitting the helper CLI. Escape stays inside the CLI. Cursor <code>agent</code>: <kbd>ctrl+c</kbd> (twice if a turn is running), or <kbd>ctrl+d</kbd> on an empty prompt.</p>
-      <p class="note">Quit the chat before you upgrade or reinstall the plugin. <code>herdr plugin install</code> drops Herdr’s record of a running lantern pane, so the next open seats a fresh chat beside the old tab. Close that one with <code>herdr pane close &lt;pane_id&gt;</code>.</p>
-      <p class="note">The lantern checks for a newer published version at light-up and offers the update — it asks first, never upgrades silently. There is no <code>herdr plugin update</code>; a GitHub install refreshes by running the install command again. A linked checkout is only told it is behind; pull it yourself.</p>
+      <p>Scroll with Up and Down Arrow. Press <kbd>q</kbd> in a readout to quit it. Run <code>sh bin/lantern-app open</code> to restore the panes. If extra panes block layout repair, move those panes to another tab first.</p>
+      <p>Inspect local spaces, tabs, panes and agents with <code>sh bin/lantern-app snapshot</code>. Remote spaces are omitted. For a report on demand, run <code>sh bin/lantern-app floors</code>. Use <code>floors goals</code> for goals alone or <code>floors elves --root PATH</code> for Elves sessions under a project directory.</p>
+      <details>
+        <summary>How Plan Usage reads your limits</summary>
+        <p>Each percentage is the lowest remaining across that service’s applicable limits and profiles. The collector reads usage every minute. Values go stale after two minutes. A past reset time alone cannot confirm a new allowance. Missing values appear as <code>--</code>. The readout does not spend saved resets or start model turns.</p>
+        <p>Codex uses its app server. Claude reads <code>/usage</code>. Antigravity uses the structured response from <code>agy -p /usage --output-format json</code>. Fugu uses the Sakana API key from the selected Codex profile’s environment or private <code>CODEX_HOME/.env</code>.</p>
+        <p>On macOS and Linux, the first Grok reading can install CodexBar CLI 0.74.0 into private Lantern state. To retry the digest-checked install from this checkout, run <code>sh bin/plan-usage install</code>. Grok uses saved OAuth credentials with cookies off.</p>
+        <p>Windows supports reading the environment of a same-user 64-bit agent. Claude needs Python’s <code>tzdata</code> for reset times. A configured Fugu profile works without process inspection. Grok usage is unavailable on Windows.</p>
+      </details>
 
-      <h2>Field Status and Plan Usage</h2>
-      <p>The legacy plugin opens one tab with three panes. Chat is on the left. Field Status uses the top two thirds of the right column. Plan Usage uses the bottom third. Focus stays on the chat. Later opens reuse the readouts and restore missing panes. Verified readouts from old tabs move into this layout. Busy or unrelated panes stay untouched. A readout setup failure does not stop the chat. Readouts stay within the pane. Use Up/Down or Page Up/Page Down to scroll. Press q to close a readout. A later Lantern open restores it.</p>
-      <p>Field Status shows ET time, open tabs, agent states, saved notes, and verified outcomes. Ask <code>Field Status</code> or <code>what's going on</code> to restore its pane.</p>
-      <p>Plan Usage shows one row per service with an open agent tab anywhere on this Herdr server. Idle and Done tabs count. The configured Fugu plan also stays visible after a short review command ends. The columns are Service, Session left, Week left, and Week resets. Allowances use percentages. Weekly resets use local time for the limit that sets the weekly percentage. The Claude row shows limits for all models. Separate lines show weekly limits for each model. Other tied limits with different reset times show Varies. Missing or expired times show --. Panes under 39 columns retain percentages and ask for more width to show resets. When a service has saved usage resets, Resets and Expires columns show how many and when the oldest expires; Codex reports them, and services that don't report them show --. Narrow panes get one line under the table instead. Plan Usage only reads the balance. Only a registered team lead can spend a saved Codex reset under the team policy. A blocked model pool prevents a restart. An unresolved debit blocks further spending. The table hides IDs, model names, plan codes, credits, source details, and tab counts. Each period shows its lowest remaining percentage across that service's limits and login profiles. It never adds percentages. Low allowances use color. Percentage columns align to the right. Missing values show --. Unreadable extra tabs do not add warnings when the service has measured limits. Stale readings, failed updates, and required sign-ins keep their warnings. A configured TeamClaude proxy adds TC pool and TC Codex alongside the native rows.</p>
-      <p>The shared collector scans tabs every five seconds and reads usage every 60 seconds. Values become stale after 120 seconds. A past reset time does not prove a new allowance. An unknown account or lost login hides prior usage values. The collector does not send prompts or start model turns.</p>
-      <p>Codex uses its native app server. Claude reads its own <code>/usage</code>. Grok needs CodexBar CLI 0.74.0 on macOS or Linux. Plan Usage installs the pinned release when a Grok row needs it. If that fails, the row says to ask Lantern to install it. From the plugin checkout, the same install is:</p>
-      <pre>sh bin/plan-usage install</pre>
-      <p>The installer checks the pinned release digest and installs into private Lantern state. It uses the system's CA certificates when Python ships without any. It does not install the desktop app or change the user's CodexBar config. Ask <code>Plan Usage</code> or <code>usage limits</code> to restore its pane.</p>
-      <p>Antigravity reads structured remaining fractions from <code>agy -p /usage --output-format json</code>. The reader requires zero model turns and checks the local login file before and after the read. Grok reads the saved OAuth plan with cookies off. Inherited API keys and base URLs do not block that reading and never enter the quota probe. A custom OAuth token remains unsupported. Fugu reads Sakana's quota API with the key selected by its open Codex profile. It also reads the local fugu profile when no Fugu agent tab is open. It uses Lantern's HOME and CODEX_HOME. The key comes from the reader's environment or the private CODEX_HOME/.env store. It never runs that store as shell code. Modern and legacy profiles work. Changed keys or profile files hide prior values. The reader converts used percentages to percentages left. Keys stay in memory and never enter the shared cache.</p>
-      <p>On Windows, Lantern can read the environment of a 64-bit agent that runs as the same user. Codex uses the Windows profile folder. Claude uses <code>USERPROFILE</code> and needs Python’s <code>tzdata</code> for reset times. A configured Fugu profile works without process inspection. Grok has no Windows reading because CodexBar has no Windows build. Unsupported agent kinds show <code>Limits unavailable</code>.</p>
-
-      <p>For a provider switch, Lantern checks the source session and directory. It reserves the offer before it creates a tab. If the send or the next read fails, inspect the saved offer and the replacement pane. Do not send the task again until you confirm its status.</p>
-
-      <h2>Where it sits</h2>
-      <ol class="steps">
-        <li>
-          <div>
-            The first open creates a workspace labelled <code>🔥 lantern</code> at your home
-            directory and seats the chat there as a tab named <code>home</code> — suffixed with what
-            the chat runs, e.g. <code>home · claude · opus</code>,
-            and the chat's first line names the same. Nothing is dropped
-            into the workspace you are working in, and the empty shell tab of the new workspace is
-            closed. The workspace has the chat, Field Status, and Plan Usage panes.
-          </div>
-        </li>
-        <li>
-          <div>
-            Every later open reuses it. A chat that is still running is focused wherever it sits, so
-            moving or renaming that tab is safe. If it has exited, a new chat is seated in the same
-            workspace. Lantern does not open a second lantern workspace.
-          </div>
-        </li>
-        <li>
-          <div>
-            The new workspace lands last in the sidebar. There is no pin-to-top; drag it where you
-            want it.
-          </div>
-        </li>
-      </ol>
-      <p class="note">The chat runs in the plugin state workdir. Home is only where the workspace sits and the search root the helper is told about (<code>HELPER_CWD</code>). Your repositories keep their own workspaces. When the helper CLI exits, its chat tab closes. The readout panes can remain open. Herdr reuses workspace and pane ids after a restart, so Lantern checks the remembered ids before it trusts them: keep the <code>🔥 lantern</code> label if you want that workspace reused after the chat closes.</p>
-
-      <h2>Herdr desktop app</h2>
-      <p>The Herdr desktop app (<code>hc</code> and <code>herdr-app</code>) has a separate Lantern entry point. The desktop app is supported on macOS and Linux. Windows desktop support is experimental. The legacy plugin stays supported on every platform.</p>
-      <ol class="steps">
-        <li>
-          <div>
-            From this checkout, with the app open:
-            <pre>sh bin/lantern-app open</pre>
-          </div>
-        </li>
-        <li>
-          <div>
-            On macOS or Linux, <code>sh bin/lantern-app install</code> adds <code>lantern-app</code> to <code>~/.local/bin</code>; with that folder on your <code>PATH</code>, run <code>lantern-app open</code> from any folder.
-          </div>
-        </li>
-      </ol>
-      <p class="note">On Windows, keep Python and Git Bash on your <code>PATH</code>. Run <code>bin\lantern-app.cmd install</code> and then <code>lantern-app.cmd open</code> from your <code>PATH</code>. The Windows reader is <code>bin\lantern-app-read.cmd</code>.</p>
-      <p class="note">This opens a native chat with three equal panes on the right: Field Status, Memory &amp; Disk, and Plan Usage. Memory &amp; Disk shows RAM pressure, swap use, memory consumers and their growth, and free disk space. Field Status and Plan Usage show agents in local tabs. Plan Usage also counts sub-agents parked outside a tab under their parent’s tab.</p>
-      <p class="note"><code>hsh</code>, <code>evening.sh</code>, <code>bin/lantern_session.py</code>, <code>bin/team_observer.py</code> and <code>bin/agent_switch.py start</code> stay with the legacy plugin. From desktop chat, use <code>sh bin/onboard show</code>, <code>sh bin/onboard apply</code> or <code>sh bin/onboard doctor</code> from the Lantern checkout. Desktop onboarding uses the desktop config and state paths. Legacy notes, Keep pins and mailbox state stay with the legacy plugin.</p>
+      <h2 id="copy-id">Copy a terminal ID</h2>
+      <p>Right-click a tab and choose <strong>Copy terminal ID</strong>. On macOS, Command-click the tab to copy without switching. This copies the focused terminal in that tab, or its first terminal if none has focus. Right-clicking the terminal body still opens its own menu.</p>
+      <p>On compatible layouts Lantern makes personal copies of the layout, tab bar and Menu mod. Check the result with <code>sh bin/lantern-app tab-copy status</code>. To restore the original layout and turn off automatic setup, run <code>sh bin/lantern-app tab-copy revert</code>. If you changed layouts, append <code>--layout NAME</code> to choose one. Run <code>sh bin/lantern-app tab-copy enable</code> to opt back in.</p>
     </div>
 
     <div class="wrap wide">
       <h2>What it looks like</h2>
-      <p class="note wrap" style="width: min(44rem, 100%)">Simulated. Your helper CLI is the real UI. Lantern primes it with the field, then you talk.</p>
+      <p class="note wrap" style="width: min(44rem, 100%)">Sample conversations in the Lantern tab. Your helper CLI supplies the interface.</p>
       <div class="shots">
         <figure class="shot">
           <div class="frame">
-            <div class="chrome"><span class="dot live"></span> 🔥 lantern · home · cursor agent · grok-4.7-high-fast</div>
+            <div class="chrome"><span class="dot live"></span> lantern · Lantern · local agents</div>
             <pre class="term"><span class="dim">THE HERD IN THE FIELD</span>
 
 <span class="need">NEEDS YOU</span>
-  w1J:p2  love-spark    done     merge #41
-  w3:p1   site-copy     blocked  your go-ahead
+  t12   love-spark    done     merge #41
+  t13   site-copy     blocked  your go-ahead
 
 <span class="ok">IN MOTION</span>
-  w2:p1   image-maker   working  /goal 2h
+  t14   image-maker   working  /goal 2h
 
 <span class="dim">QUIET</span>
-  w4:p1   docs          idle</pre>
+  t15   docs          idle</pre>
           </div>
-          <figcaption>Light-up · the field, not a status lecture</figcaption>
+          <figcaption>Check which terminals need you</figcaption>
         </figure>
         <figure class="shot">
           <div class="frame">
@@ -429,11 +368,10 @@ site-copy is blocked on your go-ahead.
 
 <span class="you">▸ jump me to love-spark</span>
 
-Reuse workspace love-spark. Opening w1J:p2.
-<span class="dim">Asked for, one target: it runs with
-HERDR_HELPER_OK=1 and says what it opened.</span></pre>
+Focused the love-spark tab with t12.
+<span class="dim">PR #41 still needs your decision.</span></pre>
           </div>
-          <figcaption>Talk · ask for it and it happens</figcaption>
+          <figcaption>Follow a task to its tab</figcaption>
         </figure>
         <figure class="shot span">
           <div class="frame">
@@ -447,122 +385,57 @@ HERDR_HELPER_OK=1 and says what it opened.</span></pre>
 <span class="need">WAITING ON YOU</span>  1
 <span class="dim">STALE</span>           0
 
-No Elves install required. If there are no
-.elves-session.json files, one pairing line is enough.</pre>
+Read from local .elves-session.json files.</pre>
           </div>
-          <figcaption>Elves is extra light, not a prerequisite</figcaption>
+          <figcaption>Ask for an Elves report when you need it</figcaption>
         </figure>
       </div>
     </div>
 
     <div class="wrap">
-      <h2>Temporary Codex jobs and cleanup</h2>
-      <p>Full interactive Herdr agents remain the default for work that needs repeated steering, resume, team coordination, or a durable live session. When you explicitly call a bounded Codex task temporary, disposable, low-importance, or one-shot, Lantern can run it with <code>codex exec --ephemeral</code>. Disposable research is read-only; bounded updates use workspace-write automatic review. These jobs create no normal Codex desktop history entry and no Herdr agent workspace or tab.</p>
-      <p>The launcher resolves and preflights the live Codex model, passes the task on stdin, and saves only the final response in private Lantern state outside the product checkout. It inherits the existing Codex login without copying, printing, or serializing authentication/config material. Ephemeral jobs cannot resume; work that needs steering moves to a fresh interactive agent. Update results still require diff inspection and the repository's required tests.</p>
-      <p>Windows example: <code>bin\codex-headless.cmd research --cwd C:\work\notes --job state-2026-09-15 "Read the durable context and report today's state. Do not edit or send external messages."</code>. Git Bash uses <code>bin/codex-headless</code>. <code>--cwd</code> is required and <code>--model</code> is optional. Every instruction uses a unique job name and starts a fresh ephemeral run; it cannot resume and creates no normal Codex desktop/web session.</p>
-      <p>Ask <code>clean completed sessions in &lt;repo or workspace&gt;</code> to clean a named scope. Lantern closes only settled tabs with committed clean edits or durably saved findings, passed task/dependency/integration checks, and no active dependents. It rechecks identity and repo state before close. Ineligible tabs stay open with the failed gate reported. Workspace cleanup requires every child tab to pass. Worktree removal is separate. The Lantern home tab, pane, and workspace are never cleanup targets.</p>
-      <p>Run <code>hsh evening</code> (or <code>hsh nightly</code>) from an outside terminal. Lantern dependency-audits the field, preserves active/unresolved work, closes only completed explicitly temporary workspaces that pass every gate, and atomically writes a compact private handoff. For a Codex Lantern, light-up privately records only <code>CODEX_SESSION_ID</code> and exact pane/workspace identity. Evening verifies the handoff, identity, and foreground PID; closes the exact home pane; proves the pane and Codex process exited; then runs supported <code>codex delete &lt;UUID&gt; --force</code> to remove the old chat and child-agent records from normal desktop history. It never deletes a running session or edits history files directly. Missing identity, uncertain exit, unsupported deletion, or command failure leaves the saved session in place and returns an explicit warning/nonzero result. Handoff failure leaves home open, and the Herdr server is never stopped. Close the Herdr window normally afterward. Run <code>hsh morning</code> to open a fresh Lantern, load and reconcile the handoff, and attach Herdr. Windows can use the included <code>hsh.cmd</code>.</p>
-
-      <h2>Ship work across repos</h2>
-      <p>Name the repos and the result you want. Lantern states the targets and starts. Ship means the full job through clean merge.</p>
+      <h2>Choose the next action</h2>
       <ul class="says">
-        <li><code>Ship high ROI issue fixes in storefront, billing-api, and admin-console.</code><span>Agents read relevant issues and choose a bounded batch of valuable fixes per repo.</span></li>
-        <li><code>Ship performance improvements in storefront and billing-api.</code><span>Agents check relevant issues, measure a baseline, and verify the improvement.</span></li>
-        <li><code>Ship saved carts in storefront and invoice exports in billing-api.</code><span>Name the changes and their repos. Agents check related issues and PRs, then keep the work within your scope.</span></li>
-      </ul>
-      <p>Agents read issue bodies, comments, acceptance details, and relevant docs before planning. They check for related PRs and work already fixed. Lantern runs repos in parallel within available capacity. Drivers open PRs early, implement, get independent reviews, fix findings, update docs and versions, merge when clean, and check deployment. Lantern handles routine scoped permissions and reports each repo's result.</p>
-      <p>Lantern keeps the work moving. It tracks each task and its next step, checks progress on a recurring schedule, handles routine permissions, and resumes stopped sessions. It directs idle drivers to the next gate and verifies results before marking work done. Checks stop when all selected work is done. Ask <code>status</code> to see progress.</p>
-      <p>If no useful work fits the goal, Lantern reports the checked evidence and records that no change is needed. It does not create a PR for that result.</p>
-      <p>Keep Lantern open during the run. It uses a native recurring job when available, or an active check loop. Reopen Lantern after a restart to recover unfinished work. If all remaining work needs your input, Lantern reports the blocks and pauses until you answer.</p>
-      <p>Add <code>stop before merge</code> or <code>PRs only</code> to keep the work unmerged. That stop point overrides earlier broader authority. Use your saved model choices or name a model. No internal workflow name is required. <a href="https://github.com/aigorahub/herdr-lantern/blob/main/herd-workflows.md">Other workflow phrases and full rules</a>.</p>
-      <p>New implementation work gets a draft PR at the first useful push, before bulk execution. The driver checks the configured bot review trigger and reads findings at safe batch boundaries. Lantern tracks the PR and bot state. If bots skip drafts, record the block and continue authorized work. Keep incomplete work in draft. Early bot reviews do not replace final independent review.</p>
-      <p>For the older <code>landable loop</code> and <code>parallel pack</code> phrases, omit <code>merge when clean</code> to stop at a landable PR unless you already gave merge authority for that run. A sweep, harvest, or stage does not grant merge authority. Lantern never merges, edits product repos, or prompts a working chat.</p>
-      <p>Lantern and team leads keep their assigned seats moving. They grant routine permissions within the accepted Elves run, the assigned task and role, or the configured startup in the exact workspace. They verify the prompt, select the narrowest visible option, and confirm the seat resumes. A team set to ask reports startup blockers without sending keys. Requests outside scope, permanent broad access, and raised permission modes need your decision.</p>
-      <p>Herd runs need the installed Elves skill. The driver controls parallel batches within its repo. The herd rules load on every Lantern launch, including with a saved custom prompt. Reopen Lantern after an upgrade.</p>
-
-      <p>Agy reviews always use <code>/boost</code> in plan mode, including reviews of fixes. Prefer the listed <code>gemini-3.8-flash-high</code> model. Keep a separate session from the code writers. If Boost fails or cannot be confirmed active, use an approved independent fallback or report a block. A plain Agy response does not satisfy review. Use a supervised terminal when headless transport is unqualified. Pass the absolute review workspace to every Boost worker. Approve only scoped review actions. Keep the terminal open until the children finish and the final report names the exact commit. A parent success or delegation notice does not prove completion. A clean review also needs verified coverage of changed files, relevant callers, tests, instructions, and task documentation. Missing required context blocks a clean result. Keep <code>/grill-me</code> for optional planning interviews.</p>
-
-      <h2>Put a team on one task</h2>
-      <p><a href="teams.html">Open the interactive team guide</a> for copyable requests, a request builder, and instructions for model discussions, helpers, and parallel repo work.</p>
-      <p>Give one lead a set of helpers, or compare proposals from several models. Use Elves 2.37.0 or later for team assignments and the callback adapter. On Windows, Elves team execution requires WSL2 and callback paths valid inside WSL2.</p>
-      <ul class="says">
-        <li><code>Brainstorm ways to simplify onboarding. Have three models compare approaches.</code><span>Agents write separate first proposals, critique the alternatives, and give the lead evidence for a recommendation.</span></li>
-        <li><code>Investigate slow checkout. Give the driver database and frontend helpers.</code><span>Each helper gets a bounded question. The driver combines findings and tracks decisions.</span></li>
-        <li><code>Ship saved carts in storefront. Use helpers where useful.</code><span>The driver assigns work, checks dependencies, and integrates separate writer worktrees.</span></li>
-        <li><code>Ship high ROI issue fixes in storefront, billing-api, and admin-console. Run two repos at once, with up to two helpers per driver.</code><span>Set the number of active repos and helpers in the request. Extra work waits for capacity.</span></li>
-      </ul>
-      <p>Brainstorming and investigation stop with findings. They do not authorize edits or merge. Ship keeps its existing meaning and stop options. Lantern reuses the model routes saved in Elves. Named models and team limits take priority. A comparison without a count starts with a lead and two proposers. Helpers cannot expand their own scope or team.</p>
-      <p>Agents send persistent reports through Lantern's local mailbox. The Elves adapter receives them at safe checkpoints. Reports survive a busy chat or process exit, but they do not wake chats automatically. Herdr event observation provides hints. Lantern keeps its recurring monitor active and checks the evidence before marking work done.</p>
-      <p>Each actor has a private credential limited to its run, tasks, session, model, and permitted peers. A message cannot grant permission, change a model, or authorize merge. Keep credentials outside repos and logs. Unsupported socket transports use the existing CLI monitor.</p>
-      <p>The final reviewer must be separate from the authors and substantive design contributors. Prefer another model family. A separate qualified agent from the same family is valid when no other family is available under saved choices. The reviewer checks the code and documentation before discussing findings with authors.</p>
-      <p>Read the <a href="https://github.com/aigorahub/herdr-lantern/blob/main/herd-workflows.md#teams-on-one-task">team rules</a> and <a href="https://github.com/aigorahub/herdr-lantern/blob/main/plans/team-protocol-v1.md">callback protocol</a> for setup and recovery.</p>
-
-      <h2>Choose a live model</h2>
-      <ul>
-        <li><code>astra</code>, <code>gpt-6 astra</code>, and <code>astra high</code> select Codex <code>gpt-6-astra</code>. The default effort is medium. Supported efforts are low, medium, high, xhigh, max, and ultra. Bare <code>gpt-6</code> needs a model choice.</li>
-        <li><code>fable</code>, <code>fable 5.1 high</code>, and <code>claude-fable-5-1 high</code> select Claude Code Fable 5.1. Routing reads the live initialization response and pins <code>claude-fable-5-1</code>. Supported efforts are low, medium, high, xhigh, and max. Old CLI help examples do not limit the model list.</li>
-        <li>An explicit Cursor request uses its own live model list. Fable 5.1 IDs are listed. No Cursor Astra ID was listed in the 2026-09-05 check.</li>
-      </ul>
-      <p>Codex Fast is off by default. An explicit Fast request needs a listed Fast tier. Codex seats keep <code>--dangerously-bypass-approvals-and-sandbox</code>, including on resume. A model check does not prove that a review ran. Review launch checks also cover local files, sockets, login, and sandbox access. A named review kind cannot change without your choice.</p>
-
-      <h2>What to say</h2>
-      <ul class="says">
-        <li>“Who is working, blocked, or done?”<span>Inspect-only. It reads <code>herdr agent list</code>.</span></li>
-        <li>“What are they working toward?”<span>Titles, Claude <code>/goal</code> / recap lines, who is waiting on a merge. Status alone is not progress.</span></li>
-        <li>“Jump me to the love-spark agent.”<span>Reuse the workspace. Unnamed agents use a pane id, e.g. <code>w1X:p1</code>.</span></li>
-        <li>“Open battle paddle.”<span>No harness named: uses your spawn default. Set that on first run, or say “make Cursor Grok 4.6 high fast my default spawn”. The new agent gets one opening prompt: load the herdr skill, prompt peers in that workspace, and use a new tab instead of a split.</span></li>
-        <li>“Open the image maker repo with claude.”<span>Reuse if they are already there. An explicit kind or model always wins. Slugs: <code>image-maker</code>, not “Image Maker”.</span></li>
-        <li>“There is a PR on battle-paddle. Get a Codex review.”<span>Resolve the repository and PR first. Check the model before any workspace or tab change. Lantern does not edit the repository.</span></li>
-        <li>“Open battle paddle with Grok.”<span>Bare Grok means Grok Build. The default is grok-4.7-build-fast at medium effort. Say “in Cursor with Grok” to use the Cursor CLI.</span></li>
-        <li>“Open battle paddle with Fugu.”<span>Fugu uses the Codex profile. The default is regular fugu at high effort. Name Ultra, Fugu Max, or effort max when you want those.</span></li>
-        <li>“Create a GitHub repo for X.”<span>Always <code>gh repo create --private</code>. Public only when you ask for public.</span></li>
-        <li>“Make a worktree on herdr for branch helper-tests.”<span><code>herdr worktree create</code>, not a second workspace on the main checkout.</span></li>
-        <li>“How’s the night shift?”<span>If Elves session files are around, it reads that floor. It does not cobble or land.</span></li>
+        <li>“Who needs my attention in storefront?”<span>Ask for the blocker, the terminal ID and the evidence. The helper uses <code>herdr-app ls</code> to locate tabs and <code>hc get</code> and <code>hc read</code> to check terminals.</span></li>
+        <li>“Open billing-api with Claude.”<span>Lantern resolves the repo, checks existing spaces and uses a separate tab for a new agent. Name just the repo to use your saved spawn default.</span></li>
+        <li>“Investigate slow checkout. Compare two proposals and stop with findings.”<span>Give each helper a bounded question. Ask for independent proposals before critique.</span></li>
+        <li>“Ship saved carts in storefront. Stop before merge with a reviewed PR.”<span>Name each repo, the result and the stop point. Keep incomplete work in draft, assign an independent reviewer and check the results. Merge only within your authorization. Deployment needs separate authority.</span></li>
       </ul>
 
-      <h2>Pick your helper CLI</h2>
-      <p>The lantern chat is one CLI. That is yours. It is not a shared team model. The spawn default is separate: <code>HELPER_SPAWN_KIND</code>, <code>HELPER_SPAWN_MODEL</code>, and <code>HELPER_SPAWN_EFFORT</code> are what Lantern opens when you just name a repo.</p>
-      <p class="note">Claude, Grok, and Cursor seats start in the smart-auto permission tier. Codex seats pass <code>--dangerously-bypass-approvals-and-sandbox</code> so they do not stop for command or sandbox confirms. The herdr wrapper puts that flag immediately after <code>--</code>, including when the seat omitted it or placed it after resume or review. bypassPermissions, <code>--yolo</code>, <code>--force</code>, and <code>--always-approve</code> stay off unless a user asks for yolo and confirms the exact flag and lost protections, or a saved team seat sets <code>"permissions": "yolo"</code>. Pi has no permission modes: <code>HELPER_PERMISSION</code> is accepted and ignored for Pi, and Lantern never passes any approval-bypass flag to it. Before seating, Lantern checks the live model catalog and availability. After a seat, it renames the tab to <code>&lt;slug&gt; · &lt;kind&gt;</code> and reports the kind, model, effort, Fast state, and task. Every fresh seat also gets one opening prompt: load the herdr skill, prompt the other agents in that workspace, and add work in a new tab instead of splitting the tab.</p>
+      <h2 id="teams">Use a saved team or workflow</h2>
+      <p>Ask to save a team under <code>teams/&lt;name&gt;.json</code> or a workflow under <code>workflows/&lt;name&gt;.md</code> in the config directory. Say “use my release workflow with the storefront team.” A named team overrides the workflow’s default. Setup waits for a task. A workflow cannot expand permissions.</p>
+      <p>Read the <a href="teams.html">interactive team guide</a> for a request builder and examples. Use Elves 2.37.0+ for Elves team assignments and callbacks. Windows Elves teams require WSL2. The local mailbox holds reports until a safe checkpoint. Check the <a href="https://github.com/aigorahub/herdr-lantern/blob/main/plans/team-protocol-v1.md">callback protocol</a> for integration details.</p>
+      <p>Ask for progress in the chat. There is no background observer or recurring wake by default. For recurring work, set <code>HELPER_KATA_PROJECT</code> to a project enrolled with herdr-kata and a default checkout. This needs <code>persistent_agent</code> support and a helper that reports its status. Start a fresh chat. Stop monitoring before clearing the setting, since an existing Kata job can outlive the chat.</p>
+
+      <h2 id="provider">Continue after a provider limit</h2>
+      <p>A team can list exact <code>fallbacks</code> per agent. A verified limit or usage below <code>switch_below</code> can trigger a handoff at a safe boundary to an eligible different pool. Unknown usage alone is insufficient. Without a qualifying saved fallback, Lantern waits for your choice.</p>
+      <p>For a manual handoff, run <code>sh bin/lantern-app switch --help</code>. Use <code>configure</code> to save a route, then <code>offer</code> for the stopped source pane. After choosing a route, use <code>start</code> with the one-use token and a reviewed private context file. This opens a new tab and keeps the original session. If delivery is uncertain, inspect the new tab before sending anything again. Follow the <a href="https://github.com/aigorahub/herdr-lantern#continue-after-a-provider-limit">complete command examples</a>.</p>
+
+      <h2 id="handoff">Finish the day</h2>
+      <p>Ask “show completed sessions in storefront and tell me what still depends on each.” Review the proposed list before requesting cleanup in that scope. Keep work with pending prompts, unsaved results, failed checks or active dependencies open. Idle status alone cannot establish completion.</p>
+      <p>To leave a private note, prepare a <a href="https://github.com/aigorahub/herdr-lantern#daily-handoff">six-line handoff</a> without secrets. Replace <code>PATH</code> with the reviewed file. Saving replaces the previous note.</p>
+      <pre>sh bin/lantern-app handoff save --file PATH
+sh bin/lantern-app handoff show</pre>
+      <p>Compare the note with live work before resuming. These commands leave sessions and history intact. Desktop has no automatic evening shutdown or morning restart.</p>
+      <p class="note">For one-off Codex jobs, <code>bin/codex-headless</code> supports read-only <code>research</code> and bounded <code>update</code>. Supply <code>--cwd</code>, a unique <code>--job</code> and a task. Outside Lantern, set <code>--state-dir</code> to private storage outside the repo. These ephemeral jobs save a final response and cannot be resumed. Inspect changes and run tests after an update.</p>
+
+      <h2 id="helper">Pick your helper CLI</h2>
+      <p>Choose the chat program with <code>HELPER_AGENT</code>. If empty, Desktop uses the first available command in the order shown. Edit <code>helper.conf</code> as plain <code>KEY=value</code> lines. The separate <code>HELPER_SPAWN_*</code> settings apply to agents opened for a repo.</p>
       <table>
         <thead>
-          <tr><th>Helper</th><th>Install</th><th>Your helper.conf</th></tr>
+          <tr><th>Helper</th><th>HELPER_AGENT</th><th>Desktop chat launch settings</th></tr>
         </thead>
         <tbody>
-          <tr>
-            <td>Cursor</td>
-            <td>Cursor CLI as <code>agent</code></td>
-            <td><code>HELPER_AGENT="agent"</code> · <code>HELPER_MODEL="grok-4.7-high-fast"</code> · <code>smart</code> uses <code>--auto-review</code></td>
-          </tr>
-          <tr>
-            <td>Devin</td>
-            <td>Devin CLI (often <code>~/.local/bin/devin</code>)</td>
-            <td><code>HELPER_AGENT="devin"</code> · leave model empty · <code>HELPER_PERMISSION="smart"</code></td>
-          </tr>
-          <tr>
-            <td>Claude</td>
-            <td>Claude Code as <code>claude</code></td>
-            <td><code>HELPER_AGENT="claude"</code> · optional model and effort</td>
-          </tr>
-          <tr>
-            <td>Codex</td>
-            <td>Codex CLI as <code>codex</code></td>
-            <td><code>HELPER_AGENT="codex"</code> · optional model and effort</td>
-          </tr>
-          <tr>
-            <td>Grok</td>
-            <td>Grok CLI as <code>grok</code></td>
-            <td><code>HELPER_AGENT="grok"</code> · optional model and effort</td>
-          </tr>
-          <tr>
-            <td>Pi</td>
-            <td>Pi CLI as <code>pi</code> (typically <code>~/.local/bin/pi</code>)</td>
-            <td><code>HELPER_AGENT="pi"</code> · optional <code>HELPER_PROVIDER</code> (<code>--provider</code>) · optional <code>HELPER_MODEL</code> (<code>--model</code>; supports <code>provider/id</code>) · optional <code>HELPER_EFFORT</code> (<code>--thinking</code>)</td>
-          </tr>
+          <tr><td>Cursor</td><td><code>agent</code></td><td>Always uses <code>--trust --sandbox disabled</code>. Smart and accept-edits add <code>--auto-review</code>. Dangerous adds <code>--force</code>.</td></tr>
+          <tr><td>Devin</td><td><code>devin</code></td><td>Uses <code>HELPER_PERMISSION</code> as the permission mode, defaulting to smart. Leave the model empty.</td></tr>
+          <tr><td>Claude Code</td><td><code>claude</code></td><td>Uses its own permission settings. Optional model and effort.</td></tr>
+          <tr><td>Codex</td><td><code>codex</code></td><td>Always uses <code>--no-daemon --dangerously-bypass-approvals-and-sandbox</code>, even with smart selected.</td></tr>
+          <tr><td>Grok</td><td><code>grok</code></td><td>Uses its own permission settings. Optional model and effort.</td></tr>
+          <tr><td>Pi</td><td><code>pi</code></td><td>Optional provider, model and thinking level. Desktop passes no permission flag.</td></tr>
         </tbody>
       </table>
-      <pre>$EDITOR "$(herdr plugin config-dir aigora.lantern)/helper.conf"</pre>
-      <pre>HELPER_AGENT="agent"
-HELPER_MODEL="grok-4.7-high-fast"
+      <p>For example, to use Claude Code for both chat and new agents, set these values in your config file.</p>
+      <pre>HELPER_AGENT="claude"
+HELPER_MODEL=""
 HELPER_PROVIDER=""
 HELPER_EFFORT=""
 HELPER_CWD="~"
@@ -572,10 +445,8 @@ HELPER_SPAWN_EFFORT=""
 HELPER_PERMISSION="smart"
 HELPER_EXTRA_ARGS=""
 HELPER_KATA_PROJECT=""</pre>
-      <p class="note">Empty <code>HELPER_AGENT</code> picks the first of those CLIs on <code>PATH</code>. Conf is <code>KEY=value</code> only; it is never sourced. After an upgrade, copy repo <code>prompt.md</code> over the seeded file if you want the latest rules.</p>
-
-      <h2>Trust</h2>
-      <p>Runs as you, with your environment. Read <code>launch.sh</code>, <code>lib.sh</code>, and <code>bin/herdr</code> first. Create / start / focus / close run through the helper with <code>HERDR_HELPER_OK=1</code>. The lantern acts on what you ask and stops to ask only when the ask itself is unclear: no target named, or a name that matches more than one.</p>
+      <p>Check model names against your installed CLI. For example, <code>sh bin/model-route codex "astra high"</code> checks a route. Listing a model does not establish account access or run a review. Desktop cannot start a Gemini CLI agent or use it as the chat. If an old default names Gemini, choose a supported CLI explicitly. Antigravity is a separate route.</p>
+      <p class="note">Inspect <code>bin/desktop.py</code>, <code>bin/desktop_tab_copy.py</code>, <code>lib.sh</code> and <code>desktop-prompt.md</code> before use. Review any saved <code>HELPER_EXTRA_ARGS</code> too. The helper can run commands and contact native terminals with your account.</p>
 
       <footer>
         Source: <a href="https://github.com/aigorahub/herdr-lantern">aigorahub/herdr-lantern</a>

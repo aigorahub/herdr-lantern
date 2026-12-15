@@ -39,7 +39,7 @@ AGENT_PROGRAMS = {
     "codex": {"codex"},
     "claude": {"claude"},
     "grok": {"grok", "grok-build"},
-    "agy": {"agy", "antigravity"},
+    "agy": {"agy", "antigravity", "antigravity-cli"},
     "cursor": {"agent", "cursor-agent"},
     "devin": {"devin"},
     "pi": {"pi"},
@@ -104,29 +104,26 @@ def write_json(path: Path, data: dict) -> None:
 
 
 def resolve_herdr(explicit: str) -> str:
-    for candidate in (explicit, os.environ.get("HERDR_REAL", ""), os.environ.get("HERDR_BIN_PATH", ""), shutil.which("herdr") or ""):
-        if candidate and (Path(candidate).is_file() or shutil.which(candidate)):
-            return candidate
-    raise RuntimeError("Herdr binary unavailable")
+    import desktop
+    if explicit:
+        if Path(explicit).is_file() or shutil.which(explicit):
+            return explicit
+        raise RuntimeError("Herdr binary unavailable")
+    return str(desktop.READER)
 
 
 def herdr_command(binary: str, args: list[str]) -> list[str]:
-    """Run Lantern's extensionless shell wrapper through Git sh on Windows."""
+    """Run an extensionless shell reader through Git sh on Windows."""
     if os.name == "nt" and Path(binary).suffix == "":
         shell = shutil.which("sh")
         if not shell:
-            raise RuntimeError("Git sh unavailable for Lantern's Herdr wrapper")
+            raise RuntimeError("Git sh unavailable for Lantern's Herdr reader")
         return [shell, binary, *args]
     return [binary, *args]
 
 
 def herdr_environment(binary: str) -> dict[str, str]:
-    env = os.environ.copy()
-    if os.name == "nt" and Path(binary).suffix == "":
-        # Git Bash exports this as C:/... to native Python. Passing that form
-        # back to sh makes bin/herdr mistake itself for the real binary.
-        env.pop("HERDR_BIN_PATH", None)
-    return env
+    return os.environ.copy()
 
 
 def herdr_list(binary: str, item: str, timeout: float) -> list[dict]:
@@ -165,12 +162,9 @@ class HerdrTimeout(RuntimeError):
 
 
 def control(binary: str, args: list[str], timeout: float) -> dict:
-    """Use Lantern's gated Herdr wrapper for layout changes."""
+    """Invoke a read-model command with bounded timeout and JSON validation."""
     command = herdr_command(binary, args)
     env = herdr_environment(binary)
-    if args[:2] in (["pane", "run"], ["pane", "split"], ["pane", "move"],
-                    ["pane", "rename"], ["pane", "send-keys"], ["pane", "close"], ["tab", "create"]):
-        env["HERDR_HELPER_OK"] = "1"
     try:
         proc = subprocess.run(command, capture_output=True, text=True,
                               encoding="utf-8", errors="replace", timeout=timeout,
@@ -181,9 +175,6 @@ def control(binary: str, args: list[str], timeout: float) -> dict:
         raise RuntimeError(f"Herdr {' '.join(args[:2])} unavailable: {exc}") from exc
     if proc.returncode:
         raise RuntimeError(f"Herdr {' '.join(args[:2])} failed ({proc.returncode}): {clean(proc.stderr, 180)}")
-    if args[:2] in (["pane", "run"], ["pane", "send-keys"], ["pane", "close"]) and not proc.stdout.strip():
-        # These operations can succeed without a JSON result.
-        return {}
     try:
         result = json.loads(proc.stdout)["result"]
     except (ValueError, KeyError, TypeError) as exc:
@@ -191,70 +182,6 @@ def control(binary: str, args: list[str], timeout: float) -> dict:
     if not isinstance(result, dict):
         raise RuntimeError(f"Herdr {' '.join(args[:2])} returned invalid result")
     return result
-
-
-def shell_quote(path: Path) -> str:
-    value = path.as_posix()
-    return "'" + value.replace("'", "'\"'\"'") + "'"
-
-
-def powershell_quote(value: str) -> str:
-    return "'" + value.replace("'", "''") + "'"
-
-
-def watcher_command(plugin_root: Path, state_dir: Path, *, shell: str, python: str) -> str:
-    """Build the text pane run will type into the new pane's own shell."""
-    if shell == "sh":
-        script = plugin_root / "bin" / "field-status"
-        return f"sh {shell_quote(script)} --state-dir {shell_quote(state_dir)} watch"
-    if shell == "powershell":
-        # Windows panes start in PowerShell. POSIX quotes never reach sh.
-        # Keep backslashes on every host so the typed command does not depend
-        # on which OS built the string.
-        script = str(plugin_root / "bin" / "field_status.py").replace("/", "\\")
-        state = str(state_dir).replace("/", "\\")
-        return (
-            f"& {powershell_quote(python)} {powershell_quote(script)} "
-            f"--state-dir {powershell_quote(state)} watch"
-        )
-    raise RuntimeError(f"unsupported Field Status pane shell: {shell}")
-
-
-def pane_shell() -> str:
-    return "powershell" if os.name == "nt" else "sh"
-
-
-def start_watcher(binary: str, pane_id: str, plugin_root: Path, state_dir: Path, timeout: float) -> None:
-    command = watcher_command(
-        plugin_root, state_dir, shell=pane_shell(), python=sys.executable
-    )
-    control(binary, ["pane", "run", pane_id, command], timeout)
-
-
-def watcher_occupancy(info: object) -> str:
-    """Return running or idle. An unrelated foreground process is an error."""
-    if not isinstance(info, dict):
-        raise RuntimeError("Field Status pane process state unavailable")
-    processes = info.get("foreground_processes")
-    if not isinstance(processes, list):
-        raise RuntimeError("Field Status pane process state unavailable")
-    if any(
-        isinstance(proc, dict)
-        and "field_status.py" in str(proc.get("cmdline", ""))
-        and "watch" in str(proc.get("cmdline", ""))
-        for proc in processes
-    ):
-        return "running"
-    shell_pid = info.get("shell_pid")
-    if any(isinstance(proc, dict) and proc.get("pid") != shell_pid for proc in processes):
-        raise RuntimeError("Field Status pane is occupied by another process")
-    return "idle"
-
-
-def open_pane(state_dir: Path, plugin_root: Path, binary: str, timeout: float) -> tuple[str, bool]:
-    """Open or reuse the dedicated Field Status tab."""
-    from lantern_views import open_view
-    return open_view(state_dir, plugin_root, binary, timeout, "field")
 
 
 def rows_for(tabs: list[dict], agents: list[dict], workspaces: list[dict]) -> list[dict]:
@@ -662,7 +589,7 @@ def running_children(terminals: dict[str, dict]) -> dict[str, str]:
     return children
 
 
-def reap_skip_reason(row: dict, agent: dict, field: Field, keep: dict, children: dict[str, str]) -> str:
+def reap_skip_reason(row: dict, field: Field, keep: dict, children: dict[str, str]) -> str:
     pane, terminal_id = row["pane_id"], row["terminal_id"]
     terminal = field.world.terminals.get(terminal_id, {}) if field.world is not None else {}
     labels = terminal.get("labels")
@@ -674,8 +601,6 @@ def reap_skip_reason(row: dict, agent: dict, field: Field, keep: dict, children:
         return "pinned keep"
     if not pane or (field.world is not None and not terminal_id):
         return "no pane identity"
-    if agent.get("legacy_binary"):
-        return "bridged legacy pane"
     if row["raw_status"] != "done":
         return row["raw_status"]
     outcome = row["outcome"]
@@ -689,12 +614,11 @@ def reap_skip_reason(row: dict, agent: dict, field: Field, keep: dict, children:
 
 
 def reap_plan(field: Field, keep: dict) -> list[tuple[dict, str, str]]:
-    agents = {clean(agent.get("pane_id")): agent for agent in field.agents}
     children = running_children(field.world.terminals) if field.world is not None else {}
     plan = []
     for row in field.rows:
         if row["has_agent"]:
-            reason = reap_skip_reason(row, agents.get(row["pane_id"], {}), field, keep, children)
+            reason = reap_skip_reason(row, field, keep, children)
             plan.append((row, "skip" if reason else "close", reason))
     return plan
 
@@ -778,11 +702,10 @@ def reap_candidate(state_dir: Path, binary: str, timeout: float, listed: dict) -
         return "changed since listing"
     if not foreground_matches(current, binary, pane, timeout):
         return "foreground is not the agent"
-    if current.world is not None:
-        if not close_desktop_pane(row, timeout):
-            return "changed since listing"
-    else:
-        control(binary, ["pane", "close", pane], timeout)
+    if current.world is None:
+        raise RuntimeError("Reap requires the Herdr desktop backend")
+    if not close_desktop_pane(row, timeout):
+        return "changed since listing"
     return ""
 
 
@@ -847,8 +770,6 @@ def main() -> int:
     outcome.add_argument("--status", choices=("complete", "incomplete", "blocked", "cancelled", "superseded"), required=True)
     outcome.add_argument("--evidence", required=True)
     outcome.add_argument("--summary", required=True)
-    pane = sub.add_parser("pane", help="open or reuse the Field Status pane")
-    pane.add_argument("--setup-timeout", type=float, default=15)
     watch = sub.add_parser("watch", help="redraw only when live field or notes change")
     watch.add_argument("--interval", type=float, default=5)
     note = sub.add_parser("note", help="set or clear an important item, user action, keep pin, or done summary")
@@ -889,14 +810,6 @@ def main() -> int:
                 else:
                     data[group].pop(key, None)
                 write_json(state_dir / "field-status-notes.json", data)
-            return 0
-        if args.command == "pane":
-            wrapper = Path(__file__).resolve().with_name("herdr")
-            binary = args.herdr or str(wrapper)
-            if not Path(binary).is_file():
-                raise RuntimeError("Lantern's gated Herdr command unavailable")
-            pane_id, created = open_pane(state_dir, Path(__file__).resolve().parent.parent, binary, args.setup_timeout)
-            print(f"Field Status pane {pane_id} {'opened' if created else 'reused'}")
             return 0
         binary = resolve_herdr(args.herdr)
         if args.command == "reap":

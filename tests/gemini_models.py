@@ -122,14 +122,15 @@ class GeminiModels(unittest.TestCase):
             with self.subTest(phrase=phrase), self.assertRaises(route.RouteError):
                 route.gemini_route(phrase)
 
-    def test_preflight_does_not_claim_available_or_substitute(self):
+    def test_preflight_refuses_even_a_validated_gemini_route_on_desktop(self):
         out = io.StringIO()
         with redirect_stdout(out):
             code = preflight.check('gemini', 'gemini-3.8-flash', '')
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 3)
         result = json.loads(out.getvalue())
-        self.assertIsNone(result['available'])
-        self.assertTrue(result['launchable'])
+        self.assertIs(result['available'], False)
+        self.assertIs(result['launchable'], False)
+        self.assertIn('desktop', result['reason'].lower())
         self.assertIsNone(result['substitute'])
         self.assertEqual(result['entitlement'], 'unknown')
 
@@ -155,39 +156,6 @@ class GeminiModels(unittest.TestCase):
                 self.assertEqual(result['argv'], ['--model', model, '--thinking-level', level])
                 self.assertFalse(result['actual_effort_verified'])
 
-    def test_start_guard_rejects_missing_duplicate_and_retired_models(self):
-        for args in ([], ['--', '--model', 'gemini-3.8-flash'], ['--model', 'gemini-3.8-flash', '--', '--thinking-level', 'high'], ['--model', 'gemini-2.5-pro'],
-                     ['--model', 'gemini-3.8-flash', '-m', 'gemini-3.5-flash'],
-                     ['--m=gemini-3.8-flash', '--model', 'gemini-3.5-flash'],
-                     ['--model=gemini-3.8-flash', '--effort', 'high'],
-                     ['--model', 'gemini-3.8-flash', '-mgemini-2.5-pro']):
-            with self.subTest(args=args):
-                result = subprocess.run([sys.executable, str(ROOT / 'bin/gemini-start-check.py'), *args], capture_output=True, text=True)
-                self.assertEqual(result.returncode, 2)
-                self.assertNotIn("can't open file", result.stderr)
-        result = subprocess.run([sys.executable, str(ROOT / 'bin/gemini-start-check.py'), '--model', 'gemini-3.8-flash'], capture_output=True, text=True)
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn('may remap', result.stderr)
-
-    def test_prompt_values_are_not_model_or_effort_flags(self):
-        command = [sys.executable, str(ROOT / 'bin/gemini-start-check.py')]
-        bad = subprocess.run(command + ['--prompt', '--model=gemini-3.8-flash'], capture_output=True, text=True)
-        self.assertEqual(bad.returncode, 2)
-        for value in ('--model=gemini-2.5-pro', '--thinking-level=high'):
-            ambiguous = subprocess.run(command + ['--model', 'gemini-3.8-flash', '--prompt', value], capture_output=True, text=True)
-            self.assertEqual(ambiguous.returncode, 2)
-            good = subprocess.run(command + ['--model', 'gemini-3.8-flash', '--prompt=' + value], capture_output=True, text=True)
-            self.assertEqual(good.returncode, 0, good.stderr)
-
-    def test_resume_and_worktree_keep_optional_value_semantics(self):
-        command = [sys.executable, str(ROOT / 'bin/gemini-start-check.py')]
-        for option in ('--resume', '-r', '--worktree', '-w'):
-            for args in ([option, '--model', 'gemini-3.8-flash'],
-                         ['--model', 'gemini-3.8-flash', option],
-                         [option, 'name', '--model', 'gemini-3.8-flash']):
-                result = subprocess.run(command + args, capture_output=True, text=True)
-                self.assertEqual(result.returncode, 0, result.stderr)
-
     def test_shared_config_rejects_live_apply_and_recovers_after_exit(self):
         from usage_runtime import FileLock
         conf = self.root / "shared"
@@ -206,122 +174,63 @@ class GeminiModels(unittest.TestCase):
         self.assertEqual(applied.returncode, 0, applied.stderr)
         self.assertTrue((state / "onboarded").exists())
 
-    def test_onboard_requires_explicit_validated_gemini(self):
-        conf = self.root / 'conf'
-        env = dict(os.environ, HERDR_PLUGIN_ROOT=str(ROOT), HERDR_PLUGIN_CONFIG_DIR=str(conf))
-        bad = subprocess.run(['sh', str(ROOT / 'bin/onboard'), 'apply', '--kind', 'gemini'], env=env, capture_output=True, text=True)
-        self.assertNotEqual(bad.returncode, 0)
-        inventory = subprocess.run(['sh', str(ROOT / 'bin/onboard'), 'apply', '--kind', 'gemini',
-                                    '--model', 'list'], env=env, capture_output=True, text=True)
-        self.assertNotEqual(inventory.returncode, 0)
-        self.assertFalse((conf / "state/onboarded").exists())
-        good = subprocess.run(['sh', str(ROOT / 'bin/onboard'), 'apply', '--kind', 'gemini', '--model', 'gemini-3.8-flash'], env=env, capture_output=True, text=True)
-        self.assertEqual(good.returncode, 0, good.stderr)
-        self.assertIn('gemini-3.8-flash', (conf / 'helper.conf').read_text())
-
-    def test_herdr_guard_checks_before_target_mutation(self):
-        fake = self.root / 'herdr-real'
-        marker = self.root / 'called'
-        fake.write_text('#!/bin/sh\ntouch "' + str(marker) + '"\n')
-        fake.chmod(0o755)
-        env = dict(os.environ, HERDR_REAL=str(fake), HERDR_HELPER_OK='1')
-        command = ['sh', str(ROOT / 'bin/herdr'), 'agent', 'start', 'test', '--kind', 'gemini', '--pane', 'w1:t1:p1', '--']
-        bad = subprocess.run(command + ['--model', 'gemini-2.5-pro'], env=env, capture_output=True, text=True)
-        self.assertNotEqual(bad.returncode, 0)
-        self.assertFalse(marker.exists(), 'blocked route must not reach Herdr')
-        good = subprocess.run(command + ['--model', 'gemini-3.8-flash'], env=env, capture_output=True, text=True)
-        self.assertEqual(good.returncode, 0, good.stderr)
-        self.assertTrue(marker.exists())
-
-    def test_native_token_is_checked_before_phrase_resolution(self):
-        guard = load('gemini_start_guard_tests', 'gemini-start-check.py')
-        with patch.object(model_catalog, 'gemini_route_info') as resolve:
-            with self.assertRaises(ValueError):
-                guard.check(['--model', 'gemini-3.8-flash high'])
-            resolve.assert_not_called()
-        with patch.object(model_catalog, 'gemini_route_info', return_value={'model':'other', 'effort':'high'}):
-            with self.assertRaises(ValueError):
-                guard.check(['--model', 'gemini-3.8-flash', '--thinking-level', 'high'])
-
-    def test_wrapper_preserves_exact_native_fields(self):
-        fake = self.root / 'herdr-real'
-        marker = self.root / 'native-argv.json'
-        fake.write_text('#!/usr/bin/env python3\nimport json,sys\nfrom pathlib import Path\nPath(' + repr(str(marker)) + ').write_text(json.dumps(sys.argv[1:]))\n')
-        fake.chmod(0o755)
-        env = dict(os.environ, HERDR_REAL=str(fake), HERDR_HELPER_OK='1', LANTERN_GEMINI_EFFORT_BRIDGE='1')
-        command = ['sh', str(ROOT / 'bin/herdr'), 'agent', 'start', 'test', '--kind', 'gemini', '--pane', 'fixture-pane', '--']
-        for value in ('gemini-3.8-flash high', ' gemini-3.8-flash', 'gemini-3.8-flash ', 'gemini-3.8-flash\thigh'):
-            for args in (['--model', value], ['--model=' + value], ['-m', value], ['--m', value], ['--m=' + value]):
-                with self.subTest(args=args):
-                    result = subprocess.run(command + args, env=env, capture_output=True, text=True)
-                    self.assertEqual(result.returncode, 2, result.stderr)
-                    self.assertFalse(marker.exists(), 'malformed model must not reach Herdr')
-        for args in (['--model', 'gemini-3.8-flash', '--thinking-level', 'high'],
-                     ['--model=gemini-3.8-flash', '--thinking-level=HIGH']):
-            result = subprocess.run(command + args, env=env, capture_output=True, text=True)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(json.loads(marker.read_text()), command[2:] + args)
-            marker.unlink()
-
-    def test_wrapper_rejects_alternate_native_model_assignments(self):
-        fake = self.root / 'herdr-real'
-        marker = self.root / 'native-model-argv.json'
-        fake.write_text('#!/usr/bin/env python3\nimport json,sys\nfrom pathlib import Path\nPath(' + repr(str(marker)) + ').write_text(json.dumps(sys.argv[1:]))\n')
-        fake.chmod(0o755)
-        env = dict(os.environ, HERDR_REAL=str(fake), HERDR_HELPER_OK='1', LANTERN_GEMINI_EFFORT_BRIDGE='1')
-        command = ['sh', str(ROOT / 'bin/herdr'), 'agent', 'start', 'test', '--kind', 'gemini', '--pane', 'fixture-pane', '--']
-        # Negation, dot notation and camel-case normalization all assign native
-        # model/m values. Reject the whole ambiguous family, including equals
-        # forms of negation, rather than guessing which yargs branch wins.
-        spellings = ['--no-model', '--no-m', '--no-model=false', '--no-m=false',
-                     '--model.foo=x', '--m.foo=x', '--no-model.foo', '--no-m.foo',
-                     '---model=x', '----model=x', '---m=x', '--no--model', '--no---model',
-                     '--no--m', '--model-=x', '--model--=x', '--model_=x',
-                     '--m-=x', '--no-model-', '--no-m-', '--model-.foo=x',
-                     '--no-model-.foo', '--model.=x', '--model..foo=x']
-        for spelling in spellings:
-            for args in ([spelling, '--model', 'gemini-3.8-flash'],
-                         ['--model', 'gemini-3.8-flash', spelling]):
-                with self.subTest(args=args):
-                    result = subprocess.run(command + args, env=env, capture_output=True, text=True)
-                    self.assertEqual(result.returncode, 2, result.stderr)
-                    self.assertFalse(marker.exists(), 'alternate model assignment must not reach Herdr')
-        # All accepted model aliases retain exact argv; prompt data is not an
-        # option. These requests contact only the argv-recording fake Herdr.
-        for args in (['--model', 'gemini-3.8-flash', '--thinking-level', 'high'],
-                     ['--model=gemini-3.8-flash', '--thinking-level=HIGH'],
-                     ['-m=gemini-3.8-flash', '--thinking-level', 'high'],
-                     ['--m=gemini-3.8-flash', '--prompt=--no-model']):
-            result = subprocess.run(command + args, env=env, capture_output=True, text=True)
-            self.assertEqual(result.returncode, 0, result.stderr)
-            self.assertEqual(json.loads(marker.read_text()), command[2:] + args)
-            marker.unlink()
-
-    def test_unknown_native_flags_do_not_reach_target(self):
-        fake = self.root / 'herdr-real'
-        marker = self.root / 'called'
-        fake.write_text('#!/bin/sh\ntouch "' + str(marker) + '"\n')
-        fake.chmod(0o755)
-        env = dict(os.environ, HERDR_REAL=str(fake), HERDR_HELPER_OK='1')
-        command = ['sh', str(ROOT / 'bin/herdr'), 'agent', 'start', 'test',
-                   '--kind', 'gemini', '--pane', 'fixture-pane', '--',
-                   '--model', 'gemini-3.8-flash']
-        for flag in ('--unreviewed-option', '--noModel', '--thinkingLevel=high'):
-            with self.subTest(flag=flag):
-                result = subprocess.run(command + [flag], env=env, capture_output=True, text=True)
-                self.assertEqual(result.returncode, 2, result.stderr)
-                self.assertFalse(marker.exists(), 'unreviewed option must not reach Herdr')
-
-    def test_duplicate_herdr_kinds_cannot_hide_gemini(self):
-        fake = self.root / 'herdr-real'
-        marker = self.root / 'called'
-        fake.write_text('#!/bin/sh\ntouch "' + str(marker) + '"\n')
-        fake.chmod(0o755)
-        env = dict(os.environ, HERDR_REAL=str(fake), HERDR_HELPER_OK='1')
-        command = ['sh', str(ROOT / 'bin/herdr'), 'agent', 'start', 'test', '--kind', 'cursor', '--kind', 'gemini', '--pane', 'w1:t1:p1', '--', '--model', 'gemini-2.5-pro']
-        result = subprocess.run(command, env=env, capture_output=True, text=True)
-        self.assertNotEqual(result.returncode, 0)
+    def test_standalone_onboard_uses_desktop_paths_without_seeding_on_read(self):
+        home = self.root / 'new user'
+        home.mkdir()
+        env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
+        for key in ('LANTERN_CONFIG_DIR', 'LANTERN_DESKTOP_STATE_DIR', 'LANTERN_HERD_STATE_DIR'):
+            env.pop(key, None)
+        conf = home / '.config/herdr/plugins/config/aigora.lantern/helper.conf'
+        marker = home / '.local/state/herdr/plugins/aigora.lantern/desktop/onboarded'
+        cli = ['sh', str(ROOT / 'bin/onboard')]
+        show = subprocess.run([*cli, 'show'], env=env, capture_output=True, text=True)
+        self.assertEqual(show.returncode, 0, show.stderr)
+        self.assertIn('onboarded: no', show.stdout)
+        doctor = subprocess.run([*cli, 'doctor'], env=env, capture_output=True, text=True)
+        self.assertIn('onboarded: no', doctor.stdout)
+        self.assertNotIn('gemini', next(line for line in doctor.stdout.splitlines() if line.startswith('helpers:')))
+        self.assertFalse(conf.exists())
         self.assertFalse(marker.exists())
+        saved = subprocess.run([*cli, 'apply', '--kind', 'codex'], env=env, capture_output=True, text=True)
+        self.assertEqual(saved.returncode, 0, saved.stderr)
+        self.assertIn('HELPER_SPAWN_KIND="codex"', conf.read_text())
+        self.assertTrue(marker.is_file())
+
+    def test_onboard_refuses_gemini_without_changing_saved_default_or_state(self):
+        conf = self.root / 'conf'
+        conf.mkdir()
+        state = self.root / 'state'
+        inherited = self.root / 'other-state'
+        env = dict(os.environ, LANTERN_CONFIG_DIR=str(conf), LANTERN_DESKTOP_STATE_DIR=str(state),
+                   LANTERN_HERD_STATE_DIR=str(inherited))
+        saved = conf / 'helper.conf'
+        original = 'HELPER_SPAWN_KIND="codex"\n'
+        saved.write_text(original)
+        cli = ['sh', str(ROOT / 'bin/onboard')]
+        for model_args in ([], ['--model', 'list'], ['--model', 'gemini-3.8-flash']):
+            with self.subTest(model_args=model_args):
+                result = subprocess.run([*cli, 'apply', '--kind', 'gemini', *model_args],
+                                        env=env, capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('desktop', result.stderr.lower())
+                self.assertEqual(saved.read_text(), original)
+                self.assertFalse((state / 'onboarded').exists())
+                self.assertFalse((inherited / 'onboarded').exists())
+
+        saved.write_text('HELPER_SPAWN_KIND="gemini"\n')
+        shown = subprocess.run([*cli, 'show'], env=env, capture_output=True, text=True)
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        self.assertIn('kind: gemini', shown.stdout)
+        doctor = subprocess.run([*cli, 'doctor'], env=env, capture_output=True, text=True)
+        self.assertEqual(doctor.returncode, 1)
+        self.assertIn('unsupported', doctor.stdout.lower())
+        keep = subprocess.run([*cli, 'apply', '--keep'], env=env, capture_output=True, text=True)
+        self.assertNotEqual(keep.returncode, 0)
+        self.assertFalse((state / 'onboarded').exists())
+        updated = subprocess.run([*cli, 'apply', '--kind', 'codex'], env=env, capture_output=True, text=True)
+        self.assertEqual(updated.returncode, 0, updated.stderr)
+        self.assertTrue((state / 'onboarded').is_file())
+        self.assertFalse((inherited / 'onboarded').exists())
 
     def test_invalid_package_not_catalog(self):
         (self.root / 'package.json').write_text('{"name":"other","version":"0.65.0"}')

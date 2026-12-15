@@ -25,9 +25,7 @@ the blocker and send no keys during startup.
    files. A seat cannot reach a service its task does not need.
 3. Pick the narrowest visible option, preferably allow once. Recheck the
    screen and target before each key. Use `hc keys <terminal> <key>` for a
-   native desktop terminal. Use `HERDR_HELPER_OK=1 herdr agent send-keys
-   <target> <key>` for a legacy pane, including a bridged pane. Use only
-   verified controls.
+   native desktop terminal. Use only verified controls.
 4. Let the screen settle, then verify the same prompt cleared and the
    agent resumed. Stop sending keys if the prompt and selection stay
    unchanged.
@@ -35,8 +33,9 @@ the blocker and send no keys during startup.
 Escalate login, account or credential-source choice, plan, payment, and
 actions outside scope. For a usage limit, apply the saved fallback rule
 below or report the block. Escalate deployment, publication or financial
-actions unless the current request authorizes them. A merge of a pull
-request whose reviewers and required checks are green needs no escalation.
+actions unless the current request authorizes them. An authorized merge
+needs no escalation once reviewers and required checks are green. Always
+respect a request to stop before merge.
 Escalate permission-mode increases, permanent broad access and unknown
 screens.
 The saved yolo setting authorizes only the verified launch flag below.

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager, redirect_stdout
+from datetime import datetime, timezone
 from itertools import count
 from pathlib import Path
 from types import SimpleNamespace
@@ -60,7 +61,7 @@ class ReadoutHome:
         self.state = state
         self.record = {"terminal": "t1", "instance": "instance", "layout_ready": True}
         self.panes = {"p1": "t1"}
-        self.terminals = {}
+        self.terminals = {"t1": {"address": "t1", "state": "live"}}
         self.starts = {}
         self.live_argv = {}
         self.get_replies = {}
@@ -187,30 +188,119 @@ class DesktopTests(unittest.TestCase):
                 "t2": {"state": "live", "cwd": "/api", "status": None}}
 
     def test_native_blocked_status_is_preserved_and_readout_is_not_an_agent(self):
-        result = desktop.snapshot(self.inventory(), self.terminals(), {})
+        result = desktop.snapshot(self.inventory(), self.terminals())
         self.assertEqual(len(result["agents"]), 1)
         self.assertEqual(result["agents"][0]["agent_status"], "blocked")
         self.assertEqual(result["agents"][0]["pane_id"], "p1")
         terminals = self.terminals()
         terminals["t1"]["status"] = {"app": "grok-build", "state": "working"}
-        grok = desktop.snapshot(self.inventory(), terminals, {})["agents"][0]
+        grok = desktop.snapshot(self.inventory(), terminals)["agents"][0]
         self.assertEqual((grok["agent"], grok["agent_status"]), ("grok", "working"))
 
-    def test_bridged_legacy_agent_keeps_legacy_action_target_and_app_focus_target(self):
-        terminals = self.terminals()
-        binary = str(Path.cwd() / "herdr")
-        terminals["t1"]["foreground"] = {"argv": [binary, "terminal", "attach", "term_old"]}
-        result = desktop.snapshot(self.inventory(), terminals, {binary: {"term_old": {
-            "pane_id": "w2:p3", "agent": "claude", "agent_status": "working"}}})
-        agent = result["agents"][0]
-        self.assertEqual((agent["pane_id"], agent["legacy_pane_id"]), ("p1", "w2:p3"))
-        self.assertEqual((agent["agent"], agent["agent_status"]), ("claude", "working"))
-        with self.assertRaises(RuntimeError):
-            desktop.snapshot(self.inventory(), terminals, {binary: {}})
+    def test_mod_pane_with_null_terminal_is_ignored_safely(self):
+        inventory = self.inventory()
+        inventory["spaces"][0]["tabs"][0]["terminals"].append({"pane": "p-mod", "terminal": None, "mod": "changes"})
+        result = desktop.snapshot(inventory, self.terminals())
+        self.assertEqual([pane["pane_id"] for pane in result["panes"]], ["p1", "p2"])
+        self.assertIsNotNone(desktop.locate(inventory, "t1"))
+        self.assertIsNone(desktop.locate(inventory, "missing"))
 
     def test_terminal_disappearing_during_read_fails_instead_of_removing_rows(self):
         with self.assertRaises(RuntimeError):
-            desktop.snapshot(self.inventory(), {}, {})
+            desktop.snapshot(self.inventory(), {})
+
+    def test_ambiguous_mount_and_malformed_core_rows_are_not_safe_inventories(self):
+        for other in ({"pane": "p1", "terminal": None, "mod": "files"},
+                      {"pane": "p3", "terminal": "t1"}):
+            inventory = self.inventory()
+            inventory["spaces"][0]["tabs"].append({"id": "tab2", "name": "other", "terminals": [other]})
+            with self.subTest(other=other), self.assertRaises(RuntimeError):
+                desktop.snapshot(inventory, self.terminals())
+        for status in ([], False, "", 0, {}, {"state": []}, {"app": [], "state": "done"}):
+            terminals = self.terminals()
+            terminals["t1"]["status"] = status
+            with self.subTest(status=status), self.assertRaises(RuntimeError):
+                desktop.snapshot(self.inventory(), terminals)
+        with self.assertRaises(RuntimeError):
+            desktop.terminal_index({"terminals": [{"address": "t3", "parent": "t1", "state": None}]})
+
+    def test_repair_refuses_attached_home_and_saved_or_recovered_readouts_before_mutation(self):
+        for target in ("home", "saved", "recovered"):
+            with self.subTest(target=target), self.readout_home() as home:
+                terminal = home.terminals["t1" if target == "home" else "t2"]
+                terminal["foreground"] = {"argv": ["herdr", "terminal", "attach", "other"]}
+                if target == "saved":
+                    del home.panes["p2"]
+                if target == "recovered":
+                    del home.record["field"]
+                    terminal["labels"] = {"lantern.instance": "instance", "herdr.tab": "tab1",
+                                          "lantern.desktop": "field"}
+                with self.assertRaisesRegex(RuntimeError, "attached"):
+                    desktop.ensure_views(home.record, home.state)
+                self.assertFalse(home.actions)
+
+    def test_malformed_terminal_does_not_clear_pending_review(self):
+        inventory = self.inventory()
+        panes = inventory["spaces"][0]["tabs"][0]["terminals"]
+        with tempfile.TemporaryDirectory() as tmp, patch.object(self, "inventory", return_value=inventory), \
+                patch.object(desktop.subprocess, "run", side_effect=self.core_replies()):
+            state = Path(tmp)
+            now = datetime.now(timezone.utc)
+            prior = desktop.field.live_field(state, str(desktop.READER), 5, now)
+            self.assertEqual([row["pane_id"] for row in desktop.field.pending_rows(prior.rows)], ["p1"])
+            path = state / "field-status-rows.json"
+            saved = path.read_bytes()
+            for fields in ({}, {"terminal": None}, {"terminal": None, "mod": ""},
+                           {"terminal": False}, {"terminal": 0}, {"terminal": ""}, {"terminal": " "},
+                           {"terminal": "t1", "pane": None}):
+                panes[0] = {"pane": "p1", **fields}
+                with self.subTest(fields=fields):
+                    with self.assertRaises(RuntimeError):
+                        desktop.field.live_field(state, str(desktop.READER), 5, now)
+                    self.assertEqual(path.read_bytes(), saved)
+            inventory["spaces"][0]["tabs"][0]["terminals"] = {}
+            with self.assertRaises(RuntimeError):
+                desktop.field.live_field(state, str(desktop.READER), 5, now)
+            self.assertEqual(path.read_bytes(), saved)
+
+    def test_attachments_and_parked_children_are_not_native_seats(self):
+        import codex_resets
+
+        terminals = self.terminals()
+        terminals["t1"].update(pid=100, foreground={
+            "name": "codex", "argv": ["/old/herdr", "terminal", "attach", "old"]})
+        terminals["t2"].update(pid=200, status={"app": "claude", "state": "working"})
+        terminals["t3"] = dict(terminals["t1"], pid=300, parent="t2",
+                               foreground={"argv": [r"C:\Herdr\herdr.exe", "terminal", "attach", "other"]})
+        terminals["t4"] = dict(terminals["t2"], pid=400, parent="t1")
+        terminals["t5"] = dict(terminals["t2"], pid=500, parent="t3")
+        view = desktop.snapshot(self.inventory(), terminals)
+        self.assertEqual([pane["terminal_id"] for pane in view["panes"]], ["t2"])
+        self.assertEqual([agent["terminal_id"] for agent in view["agents"]], ["t2"])
+        self.assertEqual(view["sub_agents"], [])
+        stale = desktop.snapshot(self.inventory(), self.terminals())
+        world = desktop.World({"lifetime": "one"}, stale, terminals)
+        with self.assertRaises(codex_resets.Refusal):
+            codex_resets.terminal(world, "t1")
+        listing = [dict(terminals[t], address=t) for t in ("t1", "t2", "t3")]
+        with patch.object(desktop, "core", return_value={"terminals": listing}):
+            self.assertEqual(set(system_resources.agent_roots()), {200})
+
+    def test_open_does_not_adopt_or_relabel_an_attached_or_ambiguous_home(self):
+        home = {"address": "t1", "state": "live", "foreground": {"name": "codex"}}
+        attached = dict(home, argv=["/bin/sh", "-ic", '"$@"; exec "$0" -i', "/bin/sh",
+                                    "herdr", "terminal", "attach", "old"])
+        for listing in ([attached], [home, home], {}):
+            with self.subTest(listing=listing), tempfile.TemporaryDirectory() as tmp, \
+                    patch.dict(os.environ, LANTERN_DESKTOP_STATE_DIR=tmp, LANTERN_CONFIG_DIR=tmp), \
+                    patch.object(desktop, "run", return_value='{"spaces": []}') as invoke, \
+                    patch.object(desktop, "core", return_value={"terminals": listing}), \
+                    patch.object(desktop, "app", side_effect=AssertionError("unexpected app action")), \
+                    patch.object(desktop, "ensure_views", side_effect=AssertionError("unexpected layout change")):
+                (Path(tmp) / "home.json").write_text(json.dumps({"terminal": "t1", "helper_binary": "codex"}))
+                with self.assertRaises(RuntimeError):
+                    desktop.open_home()
+                invoke.assert_called_once_with([desktop.APP, "ls"])
 
     def core_replies(self, *responses):
         def run(argv, **kwargs):
@@ -229,6 +319,18 @@ class DesktopTests(unittest.TestCase):
             world = desktop.read_world()
             self.assertEqual(world.server, desktop.server_identity(2))
         self.assertEqual([agent["pane_id"] for agent in world.view["agents"]], ["p1"])
+
+    def test_desktop_reads_utf8_paths_when_system_encoding_is_ansi(self):
+        path = "C:/Users/Renée/🔥"
+
+        def reply(argv, **kwargs):
+            output = path if argv[1:] == ["ls"] else json.dumps({"id": 1, "result": {"cwd": path}}, ensure_ascii=False)
+            decoded = output.encode("utf-8").decode(kwargs.get("encoding") or "cp1252")
+            return subprocess.CompletedProcess(argv, 0, decoded, "")
+
+        with patch.object(desktop.subprocess, "run", side_effect=reply):
+            self.assertEqual(desktop.run([desktop.APP, "ls"]), path)
+            self.assertEqual(desktop.core("terminal.get", terminal="t1")["cwd"], path)
 
     def test_finished_pane_is_left_out_and_an_unknown_terminal_still_fails_the_read(self):
         inventory = self.inventory()
@@ -271,6 +373,12 @@ class DesktopTests(unittest.TestCase):
         with patch.object(desktop.subprocess, "run", side_effect=no_pid), \
                 self.assertRaisesRegex(RuntimeError, "identity unavailable"):
             desktop.server_identity(2)
+        valid = '{"id":1,"result":{}}'
+        for line in ("", "not json", "[]", '{"id":"1","result":{}}', '{"id":true,"result":{}}',
+                     '{"id":1,"result":null}', '{"id":1,"error":null}', valid + "\n" + valid):
+            with self.subTest(line=line), patch.object(desktop.subprocess, "run", side_effect=self.core_replies(line)), \
+                    self.assertRaises(RuntimeError):
+                desktop.core("server.status")
 
     def test_desktop_tools_are_found_when_path_lacks_the_user_folders(self):
         with tempfile.TemporaryDirectory() as home:
@@ -575,7 +683,7 @@ class DesktopTests(unittest.TestCase):
     def test_remote_space_does_not_remove_local_agents(self):
         inventory = self.inventory()
         inventory["spaces"].append({"id": "remote/s1", "name": "remote api", "machine": "remote", "tabs": []})
-        result = desktop.snapshot(inventory, self.terminals(), {})
+        result = desktop.snapshot(inventory, self.terminals())
         self.assertEqual([agent["pane_id"] for agent in result["agents"]], ["p1"])
 
     def test_exited_helper_does_not_reuse_the_initial_shell_grace(self):
@@ -610,7 +718,7 @@ class DesktopTests(unittest.TestCase):
                 terminals = self.terminals()
                 terminals["t1"].update(pid=100, cwd=cwd, status={"app": app, "state": "done"},
                                        foreground={"pid": 101, "argv": [app]})
-                view = desktop.snapshot(self.inventory(), terminals, {})
+                view = desktop.snapshot(self.inventory(), terminals)
                 self.assertEqual(view["agents"][0]["agent"], alias)
                 world = desktop.World({}, view, terminals)
                 field = desktop.field.Field([], view["agents"], "", "", world)
@@ -1196,6 +1304,145 @@ export default class TerminalsBar extends View {
             self.assertFalse((home / "mods/my-tabs").exists())
             self.assertFalse((home / "layouts/my-main.json").exists())
 
+    def test_tab_copy_recognizes_personal_inline_menu_mod_without_repatching(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home, state = root / "herdr-app", root / "state"
+            state.mkdir()
+            self.seed_herdr_app_home(home)
+            (home / "layouts/my-main.json").write_text(json.dumps({
+                "id": "root",
+                "cloned_from": {"name": "main", "version": "0.1.15"},
+                "type": "row",
+                "children": [
+                    {"id": "work", "type": "column", "children": [
+                        {"id": "tabs", "type": "block", "content": {"mod": "my-tabs"}},
+                    ]},
+                ],
+            }))
+            (home / "mods/my-tabs").mkdir()
+            (home / "mods/my-tabs/main.js").write_text("""import { View, div } from "gpui-kit";
+import { spaces, panes, run, openOverlay, window, notify } from "herdr";
+function tabAddress(tabId) {
+  const own = panes().filter(p => p.tab === tabId && p.terminal);
+  return (own.find(p => p.focused) ?? own[0])?.terminal ?? null;
+}
+function copyAddress(tabId, cx) {
+  const address = tabAddress(tabId);
+  if (!address) return;
+  cx.write_to_clipboard(address);
+  notify({ title: `Copied ${address}` });
+}
+export default class Tabs extends View {
+  render() {
+    const space = spaces()[0];
+    const item = (c) => div()
+      .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); if (e.modifiers.platform) { copyAddress(c.id, cx); return; } })
+      .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "my-menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: c.id, space: space.id } } }); });
+    return div().children((space?.tabs ?? []).map(item));
+  }
+}
+""", encoding="utf-8")
+            (home / "mods/my-menu").mkdir()
+            menu = home / "mods/my-menu/main.js"
+            menu.write_text("""import { View, div } from "gpui-kit";
+import { run, props, closeOverlay, panes, notify } from "herdr";
+function items(p, git) {
+  const tg = p?.target ?? {};
+  switch (p?.tab) {
+    case "tab": {
+      const own = panes().filter((pane) => pane.tab === tg.id && pane.terminal);
+      const address = (own.find((pane) => pane.focused) ?? own[0])?.terminal;
+      return [
+        ...(address ? [["Copy terminal ID", "copy", { address }]] : []),
+        ["Rename", "tab.rename", { id: tg.id }],
+        ["Close", "tab.close", { id: tg.id }],
+      ];
+    }
+    case "space":
+      return [];
+    default:
+      return [];
+  }
+}
+function shortcut(name, args) {
+  if (name === "copy") return "⌘ click";
+  return "";
+}
+export default class Menu extends View {
+  choose(i, cx) {
+    const it = items(props(), this.git)[i];
+    if (!it) return;
+    closeOverlay(props()?.overlay);
+    if (it[1] === "copy") { cx.write_to_clipboard(it[2].address); notify({ title: `Copied ${it[2].address}` }); }
+    else run(it[1], it[2]);
+  }
+  render() {
+    const list = items(props(), this.git);
+    return div().on_key_down((e, cx) => { if (e.key === "enter") this.choose(this.at, cx); })
+      .children(list.map((it, i) => div().on_click((_e, cx) => this.choose(i, cx))));
+  }
+}
+""", encoding="utf-8")
+            active = {"layout": "my-main", "errors": []}
+
+            def fake_run(argv, timeout=15):
+                if argv == [desktop.APP, "status"]:
+                    return json.dumps(active)
+                raise AssertionError(argv)
+
+            stale = desktop.tab_copy.tab_copy_status(state, fake_run, desktop.APP, home=home)
+            self.assertFalse(stale["enabled"])
+            self.assertTrue(stale["needs_update"])
+            self.assertEqual(stale["original_layout"], "main")
+            old = menu.read_text(encoding="utf-8")
+            bound = desktop.tab_copy.patch_menu_js(old)
+            self.assertEqual(bound.count("Copy terminal ID"), 1)
+            menu.write_text(bound, encoding="utf-8")
+            status = desktop.tab_copy.tab_copy_status(state, fake_run, desktop.APP, home=home)
+            self.assertTrue(status["enabled"])
+            self.assertEqual(status["original_layout"], "main")
+            self.assertEqual(status["revert_command"], "herdr-app do layout.switch --name main")
+            enabled = desktop.tab_copy.enable_tab_copy(state, fake_run, self.fail, desktop.APP, home=home)
+            self.assertEqual(enabled["status"], "already_enabled")
+            self.assertEqual(desktop.tab_copy.auto_enable_tab_copy(state, fake_run, self.fail, desktop.APP, home=home), [])
+
+    def test_tab_copy_patches_braced_tab_case_with_preamble(self):
+        source = """import { View, div } from "gpui-kit";
+import { run, props, closeOverlay, window, panes } from "herdr";
+function items(p, git) {
+  const tg = p?.target ?? {};
+  switch (p?.tab) {
+    case "tab": {
+      const canClose = Boolean(tg.id);
+      return [
+        ["Rename", "tab.rename", { id: tg.id }],
+        ...(canClose ? [["Close", "tab.close", { id: tg.id }]] : []),
+      ];
+    }
+    default:
+      return [];
+  }
+}
+function shortcut(name, args) {
+  return "";
+}
+export default class Menu extends View {
+  choose(i, cx) {
+    const it = items(props(), this.git)[i];
+    if (!it) return;
+    closeOverlay(props()?.overlay);
+    run(it[1], it[2]);
+  }
+}
+"""
+        patched = desktop.tab_copy.patch_menu_js(source)
+        self.assertTrue(desktop.tab_copy.is_menu_mod_patched(patched))
+        self.assertIn("const canClose = Boolean(tg.id);", patched)
+        self.assertIn("const address = tabAddress(tg.id);", patched)
+        self.assertIn('"Copy terminal ID"', patched)
+        self.assertEqual(desktop.tab_copy.patch_menu_js(patched), patched)
+
     def test_tab_copy_open_reports_a_desktop_timeout_as_a_notice(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
@@ -1206,8 +1453,11 @@ export default class TerminalsBar extends View {
                                                             desktop.APP, home=home)
             self.assertEqual(len(notices), 1)
 
-    @unittest.skipUnless(shutil.which("herdr-app") and (Path.home() / ".config/herdr-app/mods/menu/main.js").is_file(),
-                         "Installed Herdr desktop mods required")
+    @unittest.skipUnless(
+        shutil.which("herdr-app") and (lambda p: p.is_file() if os.access(p, os.R_OK) else False)(
+            Path.home() / ".config/herdr-app/mods/menu/main.js"),
+        "Installed Herdr desktop mods required",
+    )
     def test_tab_copy_patched_mods_pass_real_herdr_app_check(self):
         real = Path.home() / ".config/herdr-app"
         binary = shutil.which("herdr-app")

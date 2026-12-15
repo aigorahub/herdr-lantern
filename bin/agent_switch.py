@@ -1,256 +1,239 @@
-#!/usr/bin/env python3
-"""Offer explicit provider changes without stopping the source agent."""
+"""Offer a one-use provider handoff in a new local Desktop tab."""
 from __future__ import annotations
 
 import argparse
 import base64
-import hashlib
 import json
-import os
 from pathlib import Path
 import re
 import subprocess
 import sys
 import uuid
 
+import desktop
 import field_status as field
 import usage_runtime as runtime
 
-ROOT = Path(__file__).resolve().parents[1]
-KINDS = ("claude", "codex", "cursor", "grok")
-PERMISSIONS = {"claude": ["--permission-mode", "auto"],
-               "codex": ["--dangerously-bypass-approvals-and-sandbox"],
-               "cursor": ["--auto-review", "--trust"],
-               "grok": ["--permission-mode", "auto"]}
+PROGRAMS = {"claude": "claude", "codex": "codex", "cursor": "agent", "grok": "grok"}
 
 
-def helper(name: str, *args: str) -> tuple[int, dict]:
-    proc = subprocess.run([sys.executable, str(ROOT / "bin" / (name + ".py")), *args],
+def catalog(tool: str, *args: str) -> dict:
+    proc = subprocess.run([sys.executable, str(Path(__file__).with_name(tool + ".py")), *args],
                           capture_output=True, text=True, timeout=40)
-    if proc.returncode not in (0, 3):
-        raise ValueError(proc.stderr.strip() or f"{name} failed")
-    value = json.loads(proc.stdout)
-    if not isinstance(value, dict):
-        raise ValueError(f"{name} returned invalid data")
-    return proc.returncode, value
-
-
-def resolve(route: dict) -> tuple[dict, dict]:
-    _, resolved = helper("model-route", route["kind"], route["phrase"])
-    _, availability = helper("model-preflight", resolved["kind"], resolved["model"],
-                             *([resolved["effort"]] if resolved.get("effort") else []))
-    return resolved, availability
-
-
-def target(binary: str, pane: str) -> tuple[dict, dict, dict]:
-    tabs, agents, workspaces = field.snapshot(binary, 5)
-    matches = [row for row in agents if row.get("pane_id") == pane]
-    if len(matches) != 1:
-        raise ValueError("Source pane must identify one live agent")
-    agent = matches[0]
-    tab = next((row for row in tabs if row.get("tab_id") == agent.get("tab_id")), None)
-    workspace = next((row for row in workspaces if tab and row.get("workspace_id") == tab.get("workspace_id")), None)
-    if not tab or not workspace:
-        raise ValueError("Source workspace is unavailable")
-    if agent.get("agent_status") not in field.STOPPED:
-        raise ValueError("Source agent must be stopped before a provider switch")
-    return agent, tab, workspace
-
-
-def identity(agent: dict, tab: dict, workspace: dict) -> dict:
-    keys = ("pane_id", "tab_id", "name", "agent", "agent_session", "terminal_id",
-            "completion_seq", "state_change_seq")
-    return {key: agent.get(key) for key in keys} | {
-        "workspace_id": tab["workspace_id"],
-        "cwd": agent.get("cwd") or tab.get("cwd") or workspace.get("cwd"),
-    }
-
-
-def invoke(binary: str, args: list[str], *, mutate: bool = False) -> str:
-    env = field.herdr_environment(binary)
-    if mutate:
-        env["HERDR_HELPER_OK"] = "1"
-    proc = subprocess.run(field.herdr_command(binary, args), capture_output=True, text=True,
-                          encoding="utf-8", errors="replace", timeout=90, env=env)
-    if proc.returncode:
-        raise ValueError(f"Herdr {' '.join(args[:2])} failed: {proc.stderr.strip()}")
-    return proc.stdout
-
-
-def command(binary: str, args: list[str], *, mutate: bool = False) -> dict:
-    value = json.loads(invoke(binary, args, mutate=mutate))
-    result = value.get("result") if isinstance(value, dict) else None
-    if not isinstance(result, dict):
-        raise ValueError("Herdr returned invalid data")
+    if proc.returncode not in ((0, 3) if tool == "model-preflight" else (0,)):
+        raise ValueError(field.clean(proc.stderr) or f"{tool} failed")
+    result = json.loads(proc.stdout)
+    if not isinstance(result, dict) or (proc.returncode and result.get("available") is not False):
+        raise ValueError(f"{tool} returned an invalid result")
     return result
 
 
-def verify_destination(binary: str, pane: str, slug: str, kind: str) -> None:
-    def ready() -> dict:
-        agent = command(binary, ["agent", "get", slug]).get("agent")
-        if (not isinstance(agent, dict) or agent.get("pane_id") != pane
-                or agent.get("agent") != kind or agent.get("name", slug) != slug
-                or agent.get("interactive_ready") is not True
-                or agent.get("agent_status") not in ("idle", "done")):
-            raise ValueError("Replacement pane is not ready. Inspect it before continuing.")
-        return agent
+def alternative(name: str, route: dict) -> dict:
+    kind = route["kind"]
+    if kind not in PROGRAMS or not isinstance(route["phrase"], str):
+        raise ValueError("Invalid provider route")
+    entry = dict(route=name, kind=kind, phrase=route["phrase"], quota="unknown", available=False)
+    try:
+        resolved = catalog("model-route", kind, route["phrase"])
+        model = resolved["model"]
+        if (resolved["kind"] != kind or not isinstance(model, str) or not model or model.startswith("-")
+                or not isinstance(resolved["argv"], list) or not resolved["argv"]
+                or not all(isinstance(arg, str) for arg in resolved["argv"])):
+            raise ValueError("Invalid model route")
+        availability = catalog("model-preflight", kind, model, resolved.get("effort") or "")
+        if availability.get("kind") != kind or availability.get("model") != model:
+            raise ValueError("Preflight returned a different model")
+        entry.update(model=model, resolved=resolved, available=availability.get("available") is True,
+                     quota=availability.get("quota", "unknown"), reason=availability.get("reason"))
+    except (OSError, ValueError, subprocess.TimeoutExpired) as exc:
+        entry["reason"] = str(exc)
+    return entry
 
+
+def identity(world: desktop.World, pane: str) -> dict:
+    rows = [row for row in world.view["panes"] if row["pane_id"] == pane]
+    if len(rows) != 1 or not rows[0].get("agent") or not world.server.get("lifetime"):
+        raise ValueError("Expected one local Desktop agent")
+    row = rows[0]
+    term = world.terminals[row["terminal_id"]]
+    fg = desktop.native_process(term)
+    if (row["agent_status"] not in field.STOPPED or term.get("machine")
+            or not all(isinstance(row[key], str) and row[key] for key in
+                       ("workspace_id", "tab_id", "terminal_id", "agent"))
+            or "/" in row["terminal_id"] or not field.identities(fg) & field.AGENT_PROGRAMS.get(row["agent"], set())
+            or type(row["state_change_seq"]) is not int or type(term.get("created_ms")) is not int
+            or type(fg.get("pid")) is not int or fg["pid"] <= 0):
+        raise ValueError("Cannot verify a stopped local agent and its turn")
+    return dict(row, server=world.server, cwd=fg["cwd"], created_ms=term["created_ms"],
+                pid=fg["pid"], turn=term.get("turn", 0))
+
+
+def replacement_mount(world: desktop.World, source: dict, created: dict, target: dict) -> dict:
+    # tab.new identifies a terminal and tab. Only the app inventory binds
+    # that terminal to a pane, and it may lag the creation receipt.
+    space, tab, pane = desktop.wait_location(target["replacement_terminal"])
+    if (space.get("machine") or space["id"] != source["workspace_id"]
+            or tab.get("name") != target["replacement_label"]
+            or ("tab" in created and tab["id"] != created["tab"])
+            or ("pane" in created and pane["pane"] != created["pane"])
+            or any(row["tab_id"] == tab["id"] for row in world.view["tabs"])
+            or any(row["pane_id"] == pane["pane"] for row in world.view["panes"])):
+        raise ValueError("Replacement mount does not match the new tab. Inspect it before proceeding.")
+    return {"replacement_tab": tab["id"], "replacement_pane": pane["pane"]}
+
+
+def verify_destination(source: dict, target: dict, kind: str) -> None:
+    def ready() -> dict:
+        world = desktop.read_world()
+        if identity(world, source["pane_id"]) != source:
+            raise ValueError("Source changed during handoff")
+        pane = target["replacement_pane"]
+        other = identity(world, pane)
+        tab = next((t for t in world.view["tabs"] if t["tab_id"] == other["tab_id"]), {})
+        if (other["terminal_id"] != target["replacement_terminal"] or other["agent"] != kind
+                or other["agent_status"] != "idle" or other["workspace_id"] != source["workspace_id"]
+                or other["tab_id"] != target["replacement_tab"] or tab.get("label") != target["replacement_label"]
+                or Path(other["cwd"]).resolve() != Path(source["cwd"]).resolve()):
+            raise ValueError("Replacement unavailable or changed. Inspect the new tab.")
+        return other
+
+    address = target["replacement_terminal"]
+    desktop.run([desktop.HC, "wait", "--timeout", "30", address], timeout=35)
     before = ready()
-    screen = invoke(binary, ["agent", "read", pane, "--lines", "60", "--format", "text"])
+    screen = desktop.run([desktop.HC, "read", "--lines", "0", address])
     screen = re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]", "", screen)
     dialog = re.search(
-        r"(?im)^[ \t│>❯›❱]*(?:please )?(?:sign[ -]?in|log[ -]?in|authentication method|"
+        r"(?im)^[ \t│>❯›❱»]*(?:please )?(?:sign[ -]?in|log[ -]?in|authentication method|"
         r"(?:select|choose) (?:an? |your )?(?:account|login method|authentication method|theme)|"
-        r"(?:do you )?trust (?:this|the)|approve|allow access|press enter|confirm)(?=[\s:?.!]|$)", screen)
-    if dialog or not re.search(r"(?m)^[ \t│]*[>❯›❱](?:[ \t]|$)", screen):
-        raise ValueError("No usable input prompt. Inspect the replacement pane.")
-    after = ready()
-    if any(before.get(key) != after.get(key) for key in ("terminal_id", "agent_session", "completion_seq")):
+        r"(?:do you )?trust (?:this|the)|approve|allow access|press enter|confirm|"
+        r"\d+[.)]|enter to (?:confirm|select|continue))(?=[\s:?.!]|$)", screen)
+    # Core returns plain text, including the dim Codex placeholder. A prior
+    # prompt above a draft or a selection caret cannot authorize a send.
+    prompts = re.findall(r"(?m)^[ \t│]*([>❯›❱»])(?=[ \t│]|$)(.*)$", screen)
+    if dialog or len(prompts) != 1:
+        raise ValueError("No usable input prompt. Inspect the new tab.")
+    marker, text = prompts[0]
+    text = text.strip(" \t│")
+    placeholder = (kind == "codex" and marker in ("»", "›") and type(before["turn"]) is int
+                   and before["turn"] == 0 and text == "Ask Codex to do anything")
+    if text and not placeholder:
+        raise ValueError("No usable input prompt. Inspect the new tab.")
+    if ready() != before:
         raise ValueError("Replacement changed during startup")
 
 
-def main() -> int:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--state-dir", default=os.environ.get("LANTERN_HERD_STATE_DIR"))
-    parser.add_argument("--herdr", default=str(ROOT / "bin" / "herdr"))
+def switch(args, state: Path, target: dict) -> dict:
+    config_path = state / "switch-routes.json"
+    routes = field.read_json(config_path, {"routes": {}})["routes"]
+    if args.action == "configure":
+        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", args.name):
+            raise ValueError("Invalid route name")
+        route = {"kind": args.kind, "phrase": args.model}
+        choice = alternative(args.name, route)
+        if not choice["available"]:
+            raise ValueError(choice.get("reason") or "Route unavailable")
+        routes[args.name] = route
+        field.write_json(config_path, {"routes": routes})
+        return {"route": args.name, "model": choice["model"]}
+
+    offer_path = state / ("switch-" + runtime.digest(args.pane) + ".json")
+    source = identity(desktop.read_world(), args.pane)
+    if args.action == "offer":
+        value = {"source": source, "limit_reason": args.reason, "token": uuid.uuid4().hex,
+                 "routes": routes, "alternatives": [alternative(k, v) for k, v in routes.items()]}
+        field.write_json(offer_path, value)
+        return value
+
+    offered = field.read_json(offer_path, {})
+    if offered.get("token") != args.token or offered.get("source") != source:
+        raise ValueError("Offer missing or stale")
+    if offered.get("started"):
+        target.update({key: offered[key] for key in ("replacement_label", "replacement_tab", "replacement_pane",
+                                                     "replacement_terminal") if key in offered})
+        raise ValueError("Offer already used. Inspect the replacement before proceeding.")
+    route = routes.get(args.route)
+    selected = next((item for item in offered["alternatives"] if item["route"] == args.route), {})
+    if not route or offered["routes"].get(args.route) != route or selected.get("available") is not True:
+        raise ValueError("Choose an available unchanged route from the offer")
+    if not args.context_file.is_file():
+        raise ValueError("Expected a task context file")
+    with args.context_file.open(encoding="utf-8", newline="") as handle:
+        context = handle.read(48001)
+    if not context.strip() or len(context) > 48000:
+        raise ValueError("Task context must contain 1-48000 characters")
+    choice = alternative(args.route, route)
+    if not choice["available"] or choice["resolved"] != selected["resolved"]:
+        raise ValueError("Resolved route changed or unavailable. Inspect a new offer.")
+    # Catalog checks can take longer than a turn.
+    world = desktop.read_world()
+    if identity(world, args.pane) != source:
+        raise ValueError("Source changed during preflight")
+    kind = choice["kind"]
+    argv = [PROGRAMS[kind]]
+    if kind == "codex":
+        argv.append("--no-daemon")
+    argv.extend(choice["resolved"]["argv"])
+    label = "continue-" + uuid.uuid4().hex[:12]
+    context_file = state.resolve() / (label + "-context.json")
+    field.write_json(context_file, {"context": context, "source": source})
+    # A timeout can hide a successful creation or send. Reserve before either.
+    target.update(replacement_label=label)
+    offered.update(started=True, replacement_route=args.route, context_file=str(context_file), **target)
+    field.write_json(offer_path, offered)
+    created = desktop.app("tab.new", space=source["workspace_id"], folder=source["cwd"],
+                          name=label, focus=False, argv=argv)
+    address = desktop.inventory_id(created, "terminal")
+    if not re.fullmatch(r"t[a-z0-9]+", address) or address in world.terminals:
+        raise ValueError("Unexpected replacement terminal")
+    target.update(replacement_terminal=address)
+    if "pane" not in created or "space" in created or "tab" in created:
+        if created.get("space") != source["workspace_id"]:
+            raise ValueError("Unexpected replacement space")
+        target.update(replacement_tab=desktop.inventory_id(created, "tab"))
+    field.write_json(offer_path, {**offered, **target})
+    target.update(replacement_mount(world, source, created, target))
+    field.write_json(offer_path, {**offered, **target})
+    verify_destination(source, target, kind)
+    # No transcript, task text or shell metacharacters from the path enter the command line.
+    encoded = base64.b64encode(str(context_file).encode("utf-8")).decode("ascii")
+    prompt = ("Read AGENTS.md and continue the task in the JSON context field. Do not message, stop "
+              "or close the source agent. Use a new tab for any additional agent. For authorized peer "
+              "contact use hc --skill, hc ls and herdr-app ls to identify peers, hc get and hc read to "
+              "check them, and hc send by terminal ID only when ready. "
+              "Decode this base64 UTF-8 absolute path to the context file: " + encoded)
+    reply = json.loads(desktop.run([desktop.HC, "send", "--if", "idle", address, prompt], timeout=75))
+    if not isinstance(reply, dict) or reply.get("started") is not True:
+        raise ValueError("Delivery unconfirmed. Inspect the replacement before proceeding.")
+    return dict(target, source_pane=args.pane, route=args.route, model=choice["model"], original_preserved=True)
+
+
+def main(argv=None) -> int:
+    parser = argparse.ArgumentParser(prog="lantern-app switch", description=__doc__)
     commands = parser.add_subparsers(dest="action", required=True)
-    configure = commands.add_parser("configure", help="Save an explicitly selected alternative route")
+    configure = commands.add_parser("configure", help="Save a named alternative route")
     configure.add_argument("name")
-    configure.add_argument("--kind", choices=KINDS, required=True)
-    configure.add_argument("--model", required=True, help="Model phrase for model-route")
-    offer = commands.add_parser("offer", help="Record a reported limit and inspect configured alternatives")
+    configure.add_argument("--kind", choices=PROGRAMS, required=True)
+    configure.add_argument("--model", required=True)
+    offer = commands.add_parser("offer", help="Inspect alternatives for a stopped agent")
     offer.add_argument("--pane", required=True)
     offer.add_argument("--reason", required=True)
-    start = commands.add_parser("start", help="Start the route the user explicitly selected")
+    start = commands.add_parser("start", help="Start the route explicitly chosen by the user")
     start.add_argument("--pane", required=True)
     start.add_argument("--token", required=True)
     start.add_argument("--route", required=True)
     start.add_argument("--context-file", type=Path, required=True)
-    args = parser.parse_args()
-    lock = None
-    replacement = {}
+    args = parser.parse_args(argv)
+    target = {}
     try:
-        if not args.state_dir:
-            raise ValueError("--state-dir or LANTERN_HERD_STATE_DIR is required")
-        state = Path(args.state_dir)
+        state = desktop.state_dir()
         lock = runtime.FileLock(state / "switch.lock")
-        if not lock.acquire():
-            raise ValueError("Another provider switch command is active; retry after it completes")
-        config_path = state / "switch-routes.json"
-        config = field.read_json(config_path, {"routes": {}})
-        routes = config["routes"]
-        if args.action == "configure":
-            if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", args.name):
-                raise ValueError("Route name must contain letters, digits, underscores or hyphens")
-            route = {"kind": args.kind, "phrase": args.model}
-            resolved, availability = resolve(route)
-            if not availability.get("available"):
-                raise ValueError(availability.get("reason", "Route is unavailable"))
-            routes[args.name] = route
-            field.write_json(config_path, config)
-            print(json.dumps({"route": args.name, "model": resolved["model"]}))
+        try:
+            if not lock.acquire():
+                raise ValueError("Another provider switch command is active")
+            print(json.dumps(switch(args, state, target)))
             return 0
-        binary = field.resolve_herdr(args.herdr)
-        agent, tab, workspace = target(binary, args.pane)
-        source = identity(agent, tab, workspace)
-        offer_path = state / ("switch-" + hashlib.sha256(args.pane.encode()).hexdigest() + ".json")
-        if args.action == "offer":
-            alternatives = []
-            for name, route in routes.items():
-                entry = {"route": name, **route, "quota": "unknown"}
-                try:
-                    resolved, availability = resolve(route)
-                    entry.update(model=resolved["model"], available=availability["available"],
-                                 resolved=resolved)
-                    entry["quota"] = availability.get("quota", "unknown")
-                    if availability.get("reason"):
-                        entry["reason"] = availability["reason"]
-                except (ValueError, OSError, subprocess.TimeoutExpired) as exc:
-                    entry.update(available=False, reason=str(exc))
-                alternatives.append(entry)
-            value = {"source": source, "limit_reason": args.reason, "token": uuid.uuid4().hex,
-                     "routes": routes, "alternatives": alternatives}
-            field.write_json(offer_path, value)
-            print(json.dumps(value))
-            return 0
-        offered = field.read_json(offer_path, {})
-        if offered.get("token") != args.token or offered.get("source") != source:
-            raise ValueError("Offer is stale; inspect the source limit again")
-        if offered.get("started"):
-            raise ValueError("This offer already started a replacement agent")
-        route = routes.get(args.route)
-        if not route or offered.get("routes", {}).get(args.route) != route:
-            raise ValueError("Choose an unchanged configured route from this offer")
-        context = args.context_file.read_bytes().decode("utf-8")
-        if not context.strip() or len(context) > 48000:
-            raise ValueError("Task context must contain 1-48000 characters")
-        resolved, availability = resolve(route)
-        if not availability.get("available"):
-            raise ValueError(availability.get("reason", "Selected route is unavailable"))
-        selected = next((item for item in offered.get("alternatives", [])
-                         if item.get("route") == args.route), {})
-        if selected.get("resolved") != resolved:
-            raise ValueError("Resolved route changed; inspect a new offer before selecting a model")
-        cwd = source["cwd"]
-        if not source["agent_session"] and not (source["terminal_id"] and
-                (source["completion_seq"] is not None or source["state_change_seq"] is not None)):
-            raise ValueError("Cannot verify the source session on this Herdr version")
-        if not isinstance(cwd, str) or not cwd:
-            raise ValueError("Source workspace has no working directory")
-        # The source may have resumed while the route catalog was loading.
-        if identity(*target(binary, args.pane)) != source:
-            raise ValueError("Source session changed; inspect the source limit again")
-        slug = "continue-" + uuid.uuid4().hex[:10]
-        context_path = (state / (slug + "-context.json")).resolve()
-        field.write_json(context_path, {"context": context, "source": source})
-        # Tab creation can succeed even when its reply is lost. Reconcile by the unique label.
-        replacement.update(replacement_label=slug)
-        offered.update(started=True, replacement_route=args.route, context_file=str(context_path), **replacement)
-        field.write_json(offer_path, offered)
-        created = command(binary, ["tab", "create", "--workspace", tab["workspace_id"],
-                                  "--cwd", cwd, "--label", slug, "--no-focus"], mutate=True)
-        root = created["root_pane"]
-        pane = root["pane_id"]
-        if (not isinstance(pane, str) or not pane or pane == args.pane
-                or root.get("workspace_id", tab["workspace_id"]) != tab["workspace_id"]):
-            raise ValueError("Unexpected replacement pane")
-        replacement.update(replacement_pane=pane)
-        offered.update(replacement)
-        field.write_json(offer_path, offered)
-        invoke(binary, ["agent", "start", slug, "--kind", resolved["kind"], "--pane", pane,
-                         "--", *resolved["argv"], *PERMISSIONS[resolved["kind"]]], mutate=True)
-        verify_destination(binary, pane, slug, resolved["kind"])
-        # cmd.exe truncates multiline arguments and expands percent signs.
-        # Keep task text in a private file and send only a safe path token.
-        encoded_path = base64.b64encode(str(context_path).encode("utf-8")).decode("ascii")
-        prompt = ("You are in a Herdr workspace. Load the herdr skill and use it for Herdr commands. "
-                  'Run test "${HERDR_ENV:-}" = 1 first. If it fails, report that you are outside Herdr '
-                  "and send no Herdr commands. The other agents in this workspace are your peers. "
-                  'List them with herdr agent list and herdr tab list --workspace "$HERDR_WORKSPACE_ID". '
-                  'Speak to one only when idle or done. Use herdr agent prompt NAME "MESSAGE" --wait. '
-                  "Then read the reply with herdr agent read NAME --source recent-unwrapped --lines 120. "
-                  "Leave a working agent alone. Only the manager of a seat handles its permission prompts "
-                  "under the shipped manager rules. Keep this tab as one pane. Do not run herdr pane split. "
-                  "Put another shell or agent in a new tab in this workspace. Use "
-                  'herdr tab create --workspace "$HERDR_WORKSPACE_ID" --cwd "$PWD" --label LABEL --no-focus, '
-                  "then use its root pane. This overrides the herdr skill default of a sibling pane. "
-                  "Continue the task. Read AGENTS.md first. "
-                  "The prior agent remains available in pane " + args.pane + ". "
-                  "Do not stop, close, or send messages to that agent. "
-                  "Decode this base64 UTF-8 absolute path and read its JSON context field "
-                  "for the complete task and progress. Context file path (base64 UTF-8): " + encoded_path)
-        invoke(binary, ["agent", "prompt", pane, prompt, "--wait"], mutate=True)
-        print(json.dumps({"source_pane": args.pane, "replacement_pane": pane,
-                          "route": args.route, "model": resolved["model"],
-                          "original_preserved": True}))
-        return 0
-    except (ValueError, OSError, KeyError, TypeError, RuntimeError, subprocess.TimeoutExpired) as exc:
-        print(json.dumps({"error": str(exc), **replacement}), file=sys.stderr)
-        return 2
-    finally:
-        if lock is not None:
+        finally:
             lock.close()
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
+    except (ValueError, OSError, KeyError, TypeError, AttributeError, RuntimeError, subprocess.TimeoutExpired) as exc:
+        print(json.dumps({"error": str(exc), **target}), file=sys.stderr)
+        return 2

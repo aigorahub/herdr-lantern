@@ -4,6 +4,7 @@ import importlib.util
 import io
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 from contextlib import redirect_stdout
@@ -78,6 +79,41 @@ claude-fable-5-1-max - Claude Fable 5.1 1M Max
 
 
 class Models(unittest.TestCase):
+    def test_model_wrappers_skip_empty_store_aliases_and_use_py_launcher(self):
+        shell = Path("/bin/sh")
+        if os.name == "nt":
+            git = Path(shutil.which("git")).resolve()
+            shell = next(p / "bin/bash.exe" for p in git.parents if (p / "bin/bash.exe").is_file())
+        with tempfile.TemporaryDirectory(prefix="launcher stubs ") as home:
+            # Git Bash only considers an empty file executable with an .exe suffix.
+            for name in ("python3", "python"):
+                alias = Path(home, name + (".exe" if os.name == "nt" else ""))
+                alias.touch(mode=0o700)
+            launcher = Path(home, "py")
+            launcher.write_bytes(b'#!/bin/sh\n[ "$1" = -3 ] || exit 1\nshift\n'
+                                 b'echo "using py -3" >&2\nexec "$TEST_PYTHON" "$@"\n')
+            launcher.chmod(0o700)
+            Path(home, "fugu.json").write_text(json.dumps({"models": [
+                {"slug": "fugu", "visibility": "list", "supported_reasoning_levels": [{"effort": "xhigh"}]}
+            ]}))
+
+            def run(wrapper, model, expected):
+                result = subprocess.run(
+                    [str(shell), "-c", 'PATH="$PWD:/usr/bin:$PATH"; exec /bin/sh "$@"',
+                     "check", (BIN / wrapper).as_posix(), "fugu", model],
+                    cwd=home, capture_output=True, text=True, timeout=15,
+                    env=dict(os.environ, TEST_PYTHON=Path(sys.executable).as_posix(), CODEX_HOME=home),
+                )
+                self.assertEqual(result.returncode, expected, result.stderr)
+                self.assertIn("using py -3", result.stderr)
+                return json.loads(result.stdout)
+
+            route = run("model-route", "fugu deep", 0)
+            self.assertEqual(route["argv"], ["-p", "fugu", "-m", "fugu", "-c", 'model_reasoning_effort="xhigh"'])
+            missing = run("model-preflight", "missing * model", 3)
+            self.assertFalse(missing["available"])
+            self.assertEqual(missing["model"], "missing * model")
+
     def test_astra_spoken_phrases_and_default(self):
         with patch.object(route, "run_catalog", return_value=codex_catalog()) as read:
             for phrase in ("astra", "gpt-6 astra", "gpt-6-astra", "default"):

@@ -1,222 +1,282 @@
-"""Provider switch tests at the external CLI boundary."""
+"""Exercise the Desktop switch CLI with simulated Desktop, Core and model tools."""
+from __future__ import annotations
+
 import base64
+from contextlib import redirect_stderr, redirect_stdout
+import io
 import json
 import os
-import re
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / 'bin'))
-import agent_switch as switch
-from usage_runtime import FileLock
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bin"))
+import desktop
 
 
-class ProviderSwitch(unittest.TestCase):
+# hc read --lines 0 on an idle Codex 0.177.1 terminal, with paths removed.
+CODEX_STARTUP = """╭─────────────────────────────────────────────╮
+│ ✨ Update available! 0.177.1 -> 0.177.4       │
+╰─────────────────────────────────────────────╯
+  >_ OpenAI Codex (v0.177.1)
+
+» Ask Codex to do anything
+
+  gpt-6-astra high · /repo
+  ← for agents · ? for shortcuts
+"""
+
+
+class SwitchTest(unittest.TestCase):
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix='lantern-switch-')
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
-        self.state = self.root / 'state with spaces & 50% quota'
-        self.log = self.root / 'commands.jsonl'
-        self.fixture = self.root / 'fixture.json'
-        self.fixture.write_text(json.dumps({'status': 'blocked', 'session': 'session-1', 'available': True}))
-        self.context = self.root / 'task with spaces & 50% quota.md'
-        self.context.write_bytes('Complete issue 60.\r\nPreserve the source transcript.\nKeep "quotes", 50% quota, %PATH%, & and |.\nUnicode: café.\n'.encode('utf-8'))
-        (self.root / 'bin').mkdir()
-        fake = self.root / 'boundary.py'
-        fake.write_text('''import json, os, sys
-from pathlib import Path
-fixture = json.loads(Path(os.environ['SWITCH_FIXTURE']).read_text())
-args = sys.argv[1:]
-with open(os.environ['SWITCH_LOG'], 'a') as stream:
-    stream.write(json.dumps(args) + '\\n')
-if args == ['tab', 'list']:
-    value = {'tabs': [{'tab_id': 't1', 'workspace_id': 'w1'}]}
-elif args == ['agent', 'list']:
-    value = {'agents': [{'pane_id': 'p1', 'tab_id': 't1', 'name': 'old', 'agent': 'claude', 'agent_session': fixture['session'], 'agent_status': fixture['status']}]}
-elif args == ['workspace', 'list']:
-    value = {'workspaces': [{'workspace_id': 'w1', 'cwd': fixture.get('cwd', '/repo with spaces')}]}
-elif args[:2] == ['agent', 'get']:
-    value = {'agent': {'pane_id': fixture.get('pane', 'p2'), 'agent': 'codex',
-                       'agent_status': 'idle', 'interactive_ready': True}}
-elif args[:2] == ['agent', 'read']:
-    print(fixture.get('screen', '> '))
-    sys.exit(0)
-elif args[:2] == ['agent', 'prompt']:
-    print('agent send-keys p2 Enter')
-    print('agent wait p2')
-    sys.exit(0)
-elif args[:2] == ['tab', 'create']:
-    value = {'root_pane': {'pane_id': 'p2'}}
-else:
-    value = {}
-print(json.dumps({'result': value}))
-''')
-        if os.name == 'nt':
-            self.herdr = self.root / 'herdr.cmd'
-            self.herdr.write_text(f'@"{sys.executable}" "{fake}" %*\r\n')
-        else:
-            self.herdr = self.root / 'herdr'
-            self.herdr.write_text(f'#!{sys.executable}\nexec(compile(open({str(fake)!r}).read(), {str(fake)!r}, "exec"))\n')
-            self.herdr.chmod(0o700)
-        (self.root / 'bin' / 'model-route.py').write_text('''import json, os, sys
-from pathlib import Path
-fixture = json.loads(Path(os.environ['SWITCH_FIXTURE']).read_text())
-model = fixture.get('model', 'test-model')
-print(json.dumps({'kind': sys.argv[1], 'model': model, 'effort': 'high', 'argv': ['-m', model]}))
-''')
-        (self.root / 'bin' / 'model-preflight.py').write_text('''import json, os, sys
-from pathlib import Path
-fixture = json.loads(Path(os.environ['SWITCH_FIXTURE']).read_text())
-payload = {'available': fixture['available'], 'reason': 'Provider limit'}
-if 'quota' in fixture:
-    payload['quota'] = fixture['quota']
-print(json.dumps(payload))
-sys.exit(0 if fixture['available'] else 3)
-''')
-        self.addCleanup(patch.stopall)
-        patch.object(switch, 'ROOT', self.root).start()
-        patch.dict(os.environ, {'SWITCH_FIXTURE': str(self.fixture), 'SWITCH_LOG': str(self.log)}).start()
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name).resolve()
+        self.state = self.root / "state & 50%"
+        self.task = self.root / "task.md"
+        self.task.write_bytes('Continue “résumé” & %PATH%\r\n'.encode("utf-8"))
+        self.source = self.agent(1, "claude", "blocked")
+        self.dest = self.agent(2, "codex", "idle")
+        self.model, self.available = "gpt-x", True
+        self.quota = {}
+        self.core = "local"
+        self.screen = CODEX_STARTUP
+        self.creations, self.sends = [], []
+        self.reply = {"space": "s1", "tab": "tb2", "terminal": "t2"}
+        self.mount_delay = 0
+        self.mount = {"pane": "p2", "terminal": "t2"}
+        self.tab = "tb2"
+        self.started = True
+        self.after_read = lambda: None
+        for boundary in (patch.dict(os.environ, LANTERN_DESKTOP_STATE_DIR=str(self.state)),
+                         patch.multiple(desktop, HC="hc", APP="herdr-app"),
+                         patch("subprocess.run", side_effect=self.invoke)):
+            boundary.start()
+            self.addCleanup(boundary.stop)
+        self.configure()
 
-    def run_cli(self, *args):
-        from contextlib import redirect_stdout, redirect_stderr
-        from io import StringIO
-        stdout, stderr = StringIO(), StringIO()
-        with patch.object(sys, 'argv', ['agent-switch', '--state-dir', str(self.state), '--herdr', str(self.herdr), *args]), redirect_stdout(stdout), redirect_stderr(stderr):
-            code = switch.main()
-        output = stdout.getvalue() if code == 0 else stderr.getvalue()
-        return code, json.loads(output)
+    def agent(self, number, kind, status):
+        return {"address": f"t{number}", "pid": number, "state": "live", "cwd": str(self.root),
+                "created_ms": 123, "status_ms": 234, "turn": 0, "status": {"app": kind, "state": status},
+                "foreground": {"pid": 100 + number, "name": kind, "argv": [kind]}}
 
-    def configure_offer(self):
-        self.assertEqual(self.run_cli('configure', 'codex', '--kind', 'codex', '--model', 'test-model')[0], 0)
-        code, offer = self.run_cli('offer', '--pane', 'p1', '--reason', 'Claude session limit reached')
-        self.assertEqual(code, 0, offer)
-        return offer
+    def invoke(self, argv, **kwargs):
+        def result(value, code=0):
+            return subprocess.CompletedProcess(argv, code, value if isinstance(value, str) else json.dumps(value), "")
 
-    def start(self, offer):
-        return self.run_cli('start', '--pane', 'p1', '--token', offer['token'], '--route', 'codex', '--context-file', str(self.context))
+        if argv[0] == sys.executable:
+            kind = argv[2]
+            if Path(argv[1]).name == "model-route.py":
+                return result({"kind": kind, "model": self.model, "argv": ["-m", self.model]})
+            if Path(argv[1]).name == "model-preflight.py":
+                return result({"kind": kind, "model": argv[3], "available": self.available, **self.quota},
+                              0 if self.available else 3)
+        if argv == ["herdr-app", "ls"]:
+            tabs = [{"id": "tb1", "name": "source", "terminals": [{"pane": "p1", "terminal": "t1"}]}]
+            if self.creations and self.mount_delay:
+                self.mount_delay -= 1
+            elif self.creations:
+                tabs.append({"id": self.tab, "name": self.creations[0]["name"],
+                             "terminals": [{"pane": "p3", "terminal": None, "mod": "files"}, self.mount]})
+            return result({"spaces": [{"id": "s1", "name": "work", "tabs": tabs}]})
+        if argv == ["hc", "connect"]:
+            answers = {"server.status": {"core": {"id": self.core}, "pid": os.getpid()},
+                       "terminal.list": {"terminals": [self.source, self.dest] if self.creations else [self.source]}}
+            return result("\n".join(json.dumps({"id": req["id"], "result": answers[req["method"]]})
+                                    for req in map(json.loads, kwargs["input"].splitlines())))
+        if argv[:3] == ["herdr-app", "do", "tab.new"]:
+            self.creations.append(json.loads(argv[3]))
+            if self.reply is None:
+                raise subprocess.TimeoutExpired(argv, 15)
+            return result(self.reply)
+        if argv == ["hc", "wait", "--timeout", "30", "t2"]:
+            return result({})
+        if argv == ["hc", "read", "--lines", "0", "t2"]:
+            self.after_read()
+            return result(self.screen)
+        if argv[:5] == ["hc", "send", "--if", "idle", "t2"]:
+            self.sends.append(argv[5])
+            return result({"started": self.started})
+        self.fail(f"Unexpected call: {argv}")
 
-    def commands(self):
-        return [json.loads(line) for line in self.log.read_text().splitlines()]
+    def cli(self, *args, fails=False):
+        out, err = io.StringIO(), io.StringIO()
+        with patch.object(sys, "argv", ["lantern-app", "switch", *args]), redirect_stdout(out), redirect_stderr(err):
+            self.assertEqual(desktop.main(), 2 if fails else 0, err.getvalue() or out.getvalue())
+        return json.loads(err.getvalue() if fails else out.getvalue())
 
-    def change(self, **values):
-        fixture = json.loads(self.fixture.read_text())
-        fixture.update(values)
-        self.fixture.write_text(json.dumps(fixture))
+    def configure(self, phrase="x"):
+        self.cli("configure", "backup", "--kind", "codex", "--model", phrase)
 
-    def test_offer_reports_pane_limit_and_unknown_quota_without_starting(self):
-        offer = self.configure_offer()
-        self.assertEqual(offer['source']['pane_id'], 'p1')
-        self.assertEqual(offer['limit_reason'], 'Claude session limit reached')
-        self.assertEqual(offer['alternatives'][0]['quota'], 'unknown')
-        self.assertFalse(any(command[:2] == ['agent', 'start'] for command in self.commands()))
+    def offer(self, **opts):
+        return self.cli("offer", "--pane", "p1", "--reason", "limit", **opts)
 
-    def test_agent_stopped_with_an_error_can_switch_provider(self):
-        self.change(status='error')
-        self.assertEqual(self.configure_offer()['source']['pane_id'], 'p1')
+    def start(self, offer, **opts):
+        return self.cli("start", "--pane", "p1", "--token", offer["token"], "--route", "backup",
+                        "--context-file", str(self.task), **opts)
 
-    def test_selected_route_gets_task_in_same_workspace_and_source_is_untouched(self):
-        offer = self.configure_offer()
-        code, value = self.start(offer)
-        self.assertEqual(code, 0, value)
-        commands = self.commands()
-        create = next(row for row in commands if row[:2] == ['tab', 'create'])
-        self.assertEqual(create[create.index('--workspace') + 1], 'w1')
-        self.assertEqual(create[create.index('--cwd') + 1], '/repo with spaces')
-        start = next(row for row in commands if row[:2] == ['agent', 'start'])
-        self.assertEqual(start[start.index('--pane') + 1], 'p2')
-        self.assertIn('test-model', start)
-        prompt = next(row for row in commands if row[:2] == ['agent', 'prompt'])
-        self.assertEqual(prompt[2], "p2")
-        self.assertIn("Load the herdr skill", prompt[3])
-        self.assertIn("herdr tab list --workspace", prompt[3])
-        self.assertIn("--source recent-unwrapped --lines 120", prompt[3])
-        self.assertIn("new tab", prompt[3])
-        self.assertEqual(len([r for r in commands if r[:2] == ["agent", "prompt"]]), 1)
-        self.assertTrue(any(r[:3] == ["agent", "read", "p2"] for r in commands[:commands.index(prompt)]))
-        self.assertNotIn('\n', prompt[3])
-        encoded = re.search(r'Context file path \(base64 UTF-8\): ([A-Za-z0-9+/=]+)$', prompt[3])
-        self.assertIsNotNone(encoded, prompt[3])
-        path = Path(base64.b64decode(encoded.group(1)).decode('utf-8'))
-        self.assertEqual(path.parent, self.state.resolve())
-        delivered = json.loads(path.read_text(encoding='utf-8'))['context']
-        self.assertEqual(delivered.encode('utf-8'), self.context.read_bytes())
-        if os.name != 'nt':
-            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
-        self.assertFalse(any('close' in row or 'stop' in row for row in commands))
-        self.assertNotEqual(self.start(offer)[0], 0)
+    def test_explicit_handoff_preserves_source_and_private_context(self):
+        self.source["status"]["state"] = "error"
+        offer = self.offer()
+        self.assertEqual((offer["limit_reason"], offer["alternatives"][0]["quota"]), ("limit", "unknown"))
+        self.assertFalse(self.creations or self.sends)
+        done = self.start(offer)
+        self.assertEqual(self.creations, [{"name": done["replacement_label"], "space": "s1",
+                                           "folder": str(self.root), "focus": False,
+                                           "argv": ["codex", "--no-daemon", "-m", "gpt-x"]}])
+        prompt, = self.sends
+        self.assertNotIn("résumé", prompt)
+        context = Path(base64.b64decode(prompt.split()[-1]).decode("utf-8"))
+        self.assertEqual(context.parent, self.state)
+        if os.name != "nt":
+            self.assertEqual(context.stat().st_mode & 0o777, 0o600)
+        self.assertEqual(json.loads(context.read_text(encoding="utf-8"))["context"].encode(), self.task.read_bytes())
+        self.assertEqual(self.start(offer, fails=True)["replacement_terminal"], "t2")
+        self.assertEqual((len(self.creations), len(self.sends)), (1, 1))
 
-    def test_wrong_pane_or_login_requires_inspection_without_replay(self):
-        screens = (("other", "> "), ("p2", "Sign in to continue\n> "),
-                   ("p2", "Authentication method:\n> ChatGPT"), ("p2", "Choose login method\n> Browser"))
-        for pane, screen in screens:
-            with self.subTest(pane=pane):
-                self.change(pane=pane, screen=screen)
-                offer = self.configure_offer()
-                code, result = self.start(offer)
-                self.assertNotEqual(code, 0)
-                self.assertEqual(result["replacement_pane"], "p2")
-                self.assertNotEqual(self.start(offer)[0], 0)
-        self.assertFalse(any(r[:2] == ["agent", "prompt"] for r in self.commands()))
-        self.assertEqual(len([r for r in self.commands() if r[:2] == ["tab", "create"]]), len(screens))
+    def test_desktop_tab_receipt_resolves_a_delayed_mount_and_records_the_pane(self):
+        self.screen = "Workspace /repo/login\n› "
+        self.mount_delay = 1
+        self.mount["pane"] = "pa123456"
+        offer = self.offer()
+        done = self.start(offer)
+        for result in (done, self.start(offer, fails=True)):
+            self.assertEqual(result["replacement_tab"], "tb2")
+            self.assertEqual(result["replacement_terminal"], "t2")
+            self.assertEqual(result["replacement_pane"], "pa123456")
+        self.assertEqual((len(self.creations), len(self.sends)), (1, 1))
 
-    def test_login_directory_in_banner_is_not_a_picker(self):
-        self.change(screen="Working in /tmp/login-service\n> ")
-        self.assertEqual(self.start(self.configure_offer())[0], 0)
+    def test_codex_placeholder_is_usable_on_an_idle_new_terminal(self):
+        # Exercise the prompt check independently of pane discovery.
+        self.reply = {"terminal": "t2", "pane": "p2"}
+        self.start(self.offer())
+        self.assertEqual(len(self.sends), 1)
 
-    def test_changed_work_location_invalidates_offer(self):
-        offer = self.configure_offer()
-        self.change(cwd="/different")
-        self.assertNotEqual(self.start(offer)[0], 0)
-        self.assertFalse(any(r[:2] == ["tab", "create"] for r in self.commands()))
+    def test_receipt_must_match_the_new_mount_even_after_the_screen_read(self):
+        for fields in ({"space": "other"}, {"tab": "tb1"}, {"tab": "other"}, {"pane": "p3"},
+                       {"terminal": "t2", "tab": None}, {"pane": None}):
+            with self.subTest(fields=fields), patch.dict(self.reply, fields):
+                self.creations.clear()
+                self.start(self.offer(), fails=True)
+        self.creations.clear()
+        self.after_read = lambda: setattr(self, "tab", "other")
+        self.start(self.offer(), fails=True)
+        self.assertFalse(self.sends)
 
-    def test_unavailable_claude_route_does_not_invent_a_quota_measurement(self):
-        self.assertEqual(self.run_cli('configure', 'claude', '--kind', 'claude', '--model', 'test-model')[0], 0)
-        self.change(available=False)
-        code, offer = self.run_cli('offer', '--pane', 'p1', '--reason', 'Original limit')
-        self.assertEqual(code, 0, offer)
-        self.assertFalse(offer['alternatives'][0]['available'])
-        self.assertEqual(offer['alternatives'][0]['quota'], 'unknown')
-        self.change(quota='unavailable')
-        code, offer = self.run_cli('offer', '--pane', 'p1', '--reason', 'Original limit')
-        self.assertEqual(code, 0, offer)
-        self.assertEqual(offer['alternatives'][0]['quota'], 'unavailable')
+    def test_mount_failure_leaves_a_receipt_and_cannot_create_a_second_tab(self):
+        self.tab = "other"
+        offer = self.offer()
+        for _ in range(2):
+            error = self.start(offer, fails=True)
+            self.assertEqual(error["replacement_terminal"], "t2")
+            self.assertEqual(error["replacement_tab"], "tb2")
+        self.assertEqual((len(self.creations), len(self.sends)), (1, 0))
 
-    def test_catalog_change_requires_a_new_explicit_model_selection(self):
-        offer = self.configure_offer()
-        self.change(model='different-model')
-        code, value = self.start(offer)
-        self.assertNotEqual(code, 0, value)
-        self.assertIn('Resolved route changed', value['error'])
-        self.assertFalse(any(row[:2] == ['tab', 'create'] for row in self.commands()))
-
-    def test_concurrent_start_does_not_create_another_tab(self):
-        offer = self.configure_offer()
-        lock = FileLock(self.state / 'switch.lock')
-        self.assertTrue(lock.acquire())
+    def test_concurrent_start_waits_for_explicit_retry(self):
+        offer = self.offer()
+        lock = desktop.runtime.FileLock(self.state / "switch.lock")
         try:
-            code, value = self.start(offer)
-            self.assertNotEqual(code, 0, value)
-            self.assertIn('active', value['error'])
+            self.assertTrue(lock.acquire())
+            self.start(offer, fails=True)
+            self.assertFalse(self.creations or self.sends)
         finally:
             lock.close()
-        self.assertFalse(any(row[:2] == ['tab', 'create'] for row in self.commands()))
-        self.assertEqual(self.start(offer)[0], 0)
+        self.start(offer)
+        self.assertEqual((len(self.creations), len(self.sends)), (1, 1))
 
-    def test_limit_session_change_and_working_source_fail_before_tab_creation(self):
-        for changed in ({'session': 'replacement'}, {'status': 'working'}, {'available': False}):
-            with self.subTest(changed=changed):
-                self.change(session='session-1', status='blocked', available=True)
-                offer = self.configure_offer()
-                self.change(**changed)
-                code, value = self.start(offer)
-                self.assertNotEqual(code, 0, value)
-        self.assertFalse(any(row[:2] == ['tab', 'create'] for row in self.commands()))
+    def test_core_turn_process_and_directory_are_bound_to_offer(self):
+        for obj, key, value in ((self.source, "status_ms", 999), (self.source, "created_ms", 999),
+                                (self.source["foreground"], "pid", 981), (self.source, "cwd", str(self.state)),
+                                (self.source, "turn", 3), (self.source, "foreground", {"pid": 101, "name": "sh"}),
+                                (self.source["status"], "state", "working")):
+            with self.subTest(key=key):
+                offer = self.offer()
+                with patch.dict(obj, {key: value}):
+                    self.start(offer, fails=True)
+        offer = self.offer()
+        self.core = "new"
+        self.start(offer, fails=True)
+        self.source.pop("created_ms")
+        self.offer(fails=True)
+        self.assertFalse(self.creations or self.sends)
+
+    def test_route_catalog_and_preflight_must_still_match(self):
+        offer = self.offer()
+        self.configure("new phrase")
+        self.start(offer, fails=True)
+        offer = self.offer()
+        self.model = "another"
+        self.start(offer, fails=True)
+        offer = self.offer()
+        self.available = False
+        self.start(offer, fails=True)
+        unavailable = self.offer()
+        self.assertEqual(unavailable["alternatives"][0]["quota"], "unknown")
+        self.available = True
+        self.start(unavailable, fails=True)
+        self.available = False
+        self.quota = {"quota": "unavailable"}
+        self.assertEqual(self.offer()["alternatives"][0]["quota"], "unavailable")
+        self.assertFalse(self.creations or self.sends)
+
+    def test_ambiguous_creation_consumes_offer(self):
+        offer = self.offer()
+        self.reply = None
+        error = self.start(offer, fails=True)
+        self.assertEqual(error["replacement_label"], self.creations[0]["name"])
+        self.start(offer, fails=True)
+        self.assertEqual((len(self.creations), len(self.sends)), (1, 0))
+
+    def test_unconfirmed_delivery_consumes_offer(self):
+        offer = self.offer()
+        self.started = False
+        self.start(offer, fails=True)
+        self.start(offer, fails=True)
+        self.assertEqual((len(self.creations), len(self.sends)), (1, 1))
+
+    def test_busy_agent_login_dialog_or_stale_destination_gets_no_task(self):
+        for screen in ("Choose a theme\n> ", "Sign in\n› ", "Waiting for login...",
+                       "Choose login method\n> Browser", "Authentication method:\n> ChatGPT",
+                       "How would you like to continue?\n› 1. Sign in with ChatGPT\n  2. Enter API key",
+                       "Would you like to update now?\n> 1. Update now\n› ",
+                       "Quick safety check\n❯ 1. Yes, I trust this folder\nEnter to confirm · Esc to cancel",
+                       "› 1. Yes, proceed\n  2. No, cancel", "› \nEnter to confirm · Esc to cancel",
+                       "❯ An unfinished draft", "» Ask Codex to do anything else",
+                       "» Ask a follow-up question", CODEX_STARTUP + "\n» A draft",
+                       "» 1. Proceed\n" + CODEX_STARTUP, "› \n» A draft"):
+            with self.subTest(screen=screen):
+                self.screen = screen
+                self.creations.clear()
+                offer = self.offer()
+                self.start(offer, fails=True)
+                self.start(offer, fails=True)
+                self.assertEqual(len(self.creations), 1)
+        self.dest["turn"] = 1
+        self.screen = CODEX_STARTUP
+        self.creations.clear()
+        self.start(self.offer(), fails=True)
+        self.dest["turn"] = 0
+        self.screen = "› "
+        for obj, key, value in ((self.dest, "cwd", str(self.state)), (self.dest["status"], "state", "working"),
+                                (self.dest["status"], "app", "claude"), (self.reply, "terminal", "t1"),
+                                (self.reply, "pane", "p1"), (self.dest, "foreground", {"pid": 12, "argv": ["sh"]})):
+            with self.subTest(key=key), patch.dict(obj, {key: value}):
+                self.creations.clear()
+                self.start(self.offer(), fails=True)
+        self.creations.clear()
+        self.after_read = lambda: self.source.update(status_ms=345)
+        self.start(self.offer(), fails=True)
+        self.assertFalse(self.sends)
+
+    def test_codex_placeholder_does_not_qualify_a_different_provider(self):
+        self.cli("configure", "backup", "--kind", "claude", "--model", "example")
+        self.dest = self.agent(2, "claude", "idle")
+        self.start(self.offer(), fails=True)
+        self.assertFalse(self.sends)
 
 
-if __name__ == '__main__':
+if __name__ == "__main__":
     unittest.main()

@@ -123,7 +123,7 @@ def attempt(action):
 
 
 def confirm_on(second: desktop.World, first: desktop.World, pane: str, checked: dict) -> dict:
-    """Confirm a desktop check on a fresh read of the same pane, terminal, and legacy bridge."""
+    """Confirm a desktop check on a fresh read of the same pane and terminal."""
     def read_after() -> dict:
         if desktop.pane_route(second, pane) != desktop.pane_route(first, pane):
             raise RuntimeError("The pane's terminal changed during the scan")
@@ -882,27 +882,22 @@ def run(state: Path, binary: str, watch: bool, stop: threading.Event, interval: 
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state-dir", default=os.environ.get("LANTERN_HERD_STATE_DIR", ""))
-    parser.add_argument("--herdr", default=str(Path(__file__).with_name("herdr")))
+    parser.add_argument("--herdr", default=str(desktop.READER))
     sub = parser.add_subparsers(dest="command", required=True)
     watch = sub.add_parser("watch")
     watch.add_argument("--interval", type=float, default=5)
-    for command in ("refresh", "collect", "pane", "install"):
+    for command in ("refresh", "collect", "install"):
         sub.add_parser(command)
     args = parser.parse_args()
     if args.command == "watch" and (not math.isfinite(args.interval) or args.interval <= 0):
         parser.error("--interval must be positive and finite")
-    default = Path(os.environ.get("HERDR_PLUGIN_STATE_DIR", Path.home() / ".local/state/herdr/plugins/aigora.lantern")) / "herd"
-    state = runtime.private_dir(Path(args.state_dir) if args.state_dir else default)
+    state = runtime.private_dir(Path(args.state_dir)) if args.state_dir else desktop.state_dir()
     stop = threading.Event()
     for signum in (signal.SIGINT, signal.SIGTERM, *([signal.SIGHUP] if hasattr(signal, "SIGHUP") else [])):
         signal.signal(signum, lambda *_: stop.set())
     try:
         if args.command == "install":
             print(sources.install(state))
-        elif args.command == "pane":
-            from lantern_views import open_view
-            pane, _ = open_view(state, Path(__file__).resolve().parent.parent, args.herdr, 15, "usage")
-            print(pane)
         elif args.command == "refresh":
             server = runtime.server_identity(args.herdr, 2)
             print(render(cached_snapshot(runtime.shared_dir(server), server)), end="")
