@@ -1492,6 +1492,8 @@ class MonitorTests(unittest.TestCase):
         return rows, calls
 
     def test_catalog_candidate_and_display_share_runs_across_admission_and_expiry(self):
+        import kata_runtime
+
         rows, calls = self.catalog_read()
         self.assertTrue(rows[0].endswith(" running"))
         self.assertEqual(calls.count(["job", "list"]), 2)  # Admission requires a fresh authority check.
@@ -1505,6 +1507,21 @@ class MonitorTests(unittest.TestCase):
         self.assertTrue(rows[-1].endswith(" failed"))
         self.assertTrue(feed.alerts)
         self.assertEqual(len(self.sent), 1)
+
+        self.now += 60
+        history = status.ScheduleFeed(None)
+        _, calls = self.catalog_read(history)
+        self.assertIn(["run", "list", "--status=failed,succeeded", "--executor-label=" + self.target,
+                       "--limit=100"], calls)
+        self.assertIn("got no report", "\n".join(history.alerts))
+
+        self.cap["project_pause"] = None
+        self.now += 60
+        self.catalog_read(history)
+        kata_runtime.report(self.state, [next(reversed(self.runs)), "succeeded", "All work verified"])
+        rows, _ = self.catalog_read(history)
+        self.assertTrue(rows[0].endswith(" succeeded"))
+        self.assertFalse(history.alerts)
 
     def test_catalog_running_row_changes_to_not_delivered_when_paused_at_recheck(self):
         self.after_insert = lambda _: self.cap.update(project_pause={})
