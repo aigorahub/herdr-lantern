@@ -531,6 +531,17 @@ def append_note_section(lines: list[str], title: str, actions: dict, shade: str,
     lines.append("")
 
 
+def wrap_cells(text, width):
+    while text:
+        part = fit_cells(text, width)
+        if not part:
+            return
+        if len(part) < len(text) and text[len(part)] != " ":
+            part = part.rpartition(" ")[0] or part
+        yield part.rstrip()
+        text = text[len(part):].lstrip()
+
+
 def render(rows: list[dict], note_data: dict, now: datetime, colors: bool = True,
            width: int = 88, home_pane_id: str = "", *, warning: Optional[str] = None,
            schedules: Optional[list[str]] = None, alerts=(), tasks: bool = False, project=None) -> str:
@@ -559,16 +570,12 @@ def render(rows: list[dict], note_data: dict, now: datetime, colors: bool = True
             lines.append("• None")
         for schedule in schedules:
             prefix = "• "
-            while schedule:
-                part = fit_cells(schedule, schedule_width)
-                if len(part) < len(schedule) and schedule[len(part)] != " ":
-                    part = part.rpartition(" ")[0] or part
-                lines.append(prefix + part.rstrip())
-                schedule = schedule[len(part):].lstrip()
+            for part in wrap_cells(schedule, schedule_width):
+                lines.append(prefix + part)
                 prefix = "  "
         lines.append("")
     if project:
-        lines.append(color(fit_cells(project[0], columns), "blue", colors))
+        lines.extend(color(line, "blue", colors) for line in wrap_cells(project[0], columns))
         lines.extend(fit_cells(row, columns) for row in project[1:])
         lines.append("")
     ordered = sorted(rows, key=lambda item: (ORDER.get(item["raw_status"], 4), item["sort_index"]))
@@ -699,6 +706,8 @@ def kata_schedules(state_dir: Path, binary: str, timeout: float, feed=None) -> l
     import kata_runtime
 
     project, runtime = kata_display(state_dir, binary)
+    if feed and feed.projects:
+        feed.projects.observe(project, runtime)
     if project is None:
         return ["unknown: Kata did not answer"] if runtime else None
     if feed:
@@ -793,33 +802,45 @@ class ProjectFeed(MinuteFeed):
         super().__init__(now)
         self.state, self.binary, self.timeout = state, binary, timeout
         self.project = self.good = None
+        self.lock = threading.Lock()
+        self.generation = 0
+
+    def observe(self, project, runtime):
+        project = project if runtime else None
+        with self.lock:
+            if project != self.project:
+                self.rows = self.good = None
+                self.project = project
+                self.generation += 1
+            return self.generation
 
     def update(self):
         import kata_runtime
 
         try:
             project, runtime = kata_display(self.state, self.binary)
-            if not project or not runtime or project != self.project:
-                self.rows = self.good = None
-            self.project = project
+            generation = self.observe(project, runtime)
             if not project or not runtime:
                 return
             try:
                 rows = kata_runtime.project_rows(project, self.timeout)
-            except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError):
+            except Exception:
                 rows = None
-            if kata_display(self.state, self.binary) != (project, True):
-                self.rows = self.good = None
-            elif rows is not None:
-                self.good = (self.now(), rows)
-                self.rows = rows
-            else:
-                stale = [f"PROJECT {clean(project)} · unknown: Kata did not answer"]
-                if self.good:
-                    timestamp, previous = self.good
-                    stale.append(f"  Last read {int((self.now() - timestamp) // 60)}m ago")
-                    stale.extend(previous[1:])
-                self.rows = stale
+            self.observe(*kata_display(self.state, self.binary))
+            with self.lock:
+                # Schedules can observe a switch away and back during the two reads.
+                if generation != self.generation:
+                    return
+                if rows is not None:
+                    self.good = (self.now(), rows)
+                    self.rows = rows
+                else:
+                    stale = [f"PROJECT {clean(project)} · unknown: Kata did not answer"]
+                    if self.good:
+                        timestamp, previous = self.good
+                        stale.append(f"  Last read {int((self.now() - timestamp) // 60)}m ago")
+                        stale.extend(previous[1:])
+                    self.rows = stale
         finally:
             self.next_read = self.now() + 60
 
@@ -828,6 +849,7 @@ class ScheduleFeed(MinuteFeed):
     def __init__(self, read, now=time.monotonic):
         super().__init__(now)
         self.read = read
+        self.projects = None
         self.runtime = self.pending = False
         self.specs = {}
         self.reasons = {}
@@ -1240,7 +1262,8 @@ def main() -> int:
             from lantern_views import record_watcher
             record_watcher(state_dir, "field")
             feed = ScheduleFeed(lambda: kata_schedules(state_dir, binary, args.timeout, feed))
-            projects = ProjectFeed(state_dir, binary, args.timeout) if desktop.reads(binary) else None
+            if desktop.reads(binary):
+                feed.projects = ProjectFeed(state_dir, binary, args.timeout)
             feed.runtime = tracked_chat(state_dir, binary)
             old_body = None
             with Readout() as screen:
@@ -1249,7 +1272,7 @@ def main() -> int:
                     try:
                         output = refresh(state_dir, binary, args.timeout, now,
                                          not args.plain and "NO_COLOR" not in os.environ, feed.poll(), feed.alerts,
-                                         tasks=feed.runtime, project=projects.poll() if projects else None)
+                                         tasks=feed.runtime, project=feed.projects.poll() if feed.projects else None)
                     except (RuntimeError, ValueError, OSError) as exc:
                         output = f"FIELD STATUS unavailable: {exc}\n"
                     body = output.split("\n", 1)[1] if "\n" in output else output

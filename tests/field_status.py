@@ -873,13 +873,31 @@ class MonitorTests(unittest.TestCase):
         self.assertLess(output.index("SCHEDULES"), output.index("PROJECT"))
         self.assertLess(output.index("PROJECT"), output.index("IN MOTION"))
         header, *rows = output[output.index("PROJECT"):].split("\n\n")[0].splitlines()
-        self.assertEqual(header, "PROJECT sample · 10+ open · 9 ready · 1+ blocked · 1+ needs you")
+        self.assertEqual(header, "PROJECT sample · 11+ open · 9 ready · 1+ blocked · 1+ needs you")
         self.assertEqual([row.split()[0] for row in rows],
                          ["ab12", "cd34", "ref3", "ref7", "ref4", "ref2", "ref5", "ref1"])
         self.assertIn("Fix checkout · needs you: confirm tax", rows[0])
         self.assertIn("Ship · 3/5 · Pat", rows[1])
         self.assertEqual(rows[2], "  ref3  " + "界" * 28)
         self.assertIn("ready · Lee", rows[3])
+
+    def test_new_ready_issue_after_empty_list_and_narrow_project_header(self):
+        import kata_runtime
+        project = "the-internal-project-with-a-long-name"
+        ready = [dict(uid="a", short_id="ab12", title="Review", metadata={"work.attention": "stuck"}),
+                 dict(uid="b", short_id="cd34", title="Release", child_counts=dict(total=0, open=0))]
+        replies = [dict(issues=[], total=0, complete=True), dict(issues=ready)]
+        with patch.object(subprocess, "run", side_effect=[
+                subprocess.CompletedProcess([], 0, json.dumps(dict(data, kata_api_version=1))) for data in replies]):
+            rows = kata_runtime.project_rows(project, 5)
+        for block, expected in ((rows, "2 open · 2 ready · 0 blocked · 1 needs you"),
+                                ([f"PROJECT {project} · unknown: Kata did not answer"], "unknown: Kata did not answer")):
+            with self.subTest(expected=expected):
+                output = status.render([], {}, NOW, False, width=40, project=block)
+                section = output[output.index("PROJECT"):].split("\n\n")[0]
+                self.assertIn(expected, " ".join(section.split()))
+                self.assertTrue(all(len(line) <= 40 for line in section.splitlines()))
+        self.assertIn("Release · ready", rows[-1])
 
     def test_project_read_never_blocks_wake(self):
         reader = str(self.desktop.READER)
@@ -921,12 +939,20 @@ class MonitorTests(unittest.TestCase):
                 release.set()
                 feed.worker.join(3)
             self.assertEqual(calls.count("ready"), 1)
-            for result in ("{", json.dumps(dict(kata_api_version=1, issues=[issue, issue])),
-                           json.dumps(dict(kata_api_version=True, issues=[]))):
-                stale = next_page()
-                self.assertIn("PROJECT sample · unknown: Kata did not answer", stale)
-                self.assertIn("Prior work", stale)
-                self.assertIn("ago", stale)
+            bad_pages = ("{", json.dumps(dict(kata_api_version=1, issues=[issue, issue])),
+                         json.dumps(dict(kata_api_version=True, issues=[])), "[" * 2000 + "]" * 2000)
+            for age, result in enumerate(bad_pages, 1):
+                with self.subTest(age=age):
+                    stale = next_page()
+                    self.assertIn("PROJECT sample · unknown: Kata did not answer", stale)
+                    self.assertIn("Prior work", stale)
+                    self.assertIn(f"Last read {age}m ago", stale)
+            self.config.write_bytes(b'HELPER_KATA_PROJECT="sample"\n')
+            schedules = status.ScheduleFeed(None)
+            schedules.projects = feed
+            with self.subTest(change="schedule sees monitor mode first"):
+                status.kata_schedules(self.state, reader, 5, schedules)
+                self.assertIsNone(feed.poll())
             self.config.write_bytes(b'HELPER_KATA_PROJECT="other"\nHELPER_KATA_RUNTIME="lantern"\n')
             other = next_page()
             self.assertIn("PROJECT other · unknown", other)

@@ -183,29 +183,33 @@ def project_rows(project, timeout):
     opened = issues_by_uid(page)
     ready = issues_by_uid(kata.read("ready"))
     total = page.get("total")
-    known = type(total) is int and total >= len(opened)
+    uids = opened.keys() | ready.keys()
+    known = type(total) is int and total >= len(uids)
     partial = (page.get("complete") is False or page.get("truncated") or page.get("next_cursor")
-               or (known and total > len(opened)))
+               or (type(total) is int and total > len(opened)))
     plus = "+" if partial else ""
-    count = str(total) if known else f"{len(opened)}{plus}"
-    blocked = sum(issue.get("blocked") is True for issue in opened.values())
-    attention = 0
+    count = str(total) if known else f"{len(uids)}{plus}"
+    blocked = attention = 0
     rows = []
-    for uid in opened.keys() | ready.keys():
+    for uid in uids:
         issue = ready.get(uid, {}) | opened.get(uid, {})
+        blocked += issue.get("blocked") is True
         meta = issue.get("metadata") or {}
         needs = meta.get("work.attention") in ("needs-human", "stuck")
         children = issue.get("child_counts")
         parts = [f"  {field.clean(issue['short_id'])}  {field.clean(issue['title'])}"]
         if needs:
-            attention += int(uid in opened)
+            attention += 1
             message = field.clean(meta.get("work.attention_msg"))
             parts.append("needs you" + (": " + message if message else ""))
         if children:
             size, remaining = children["total"], children["open"]
             if type(size) is not int or type(remaining) is not int or not 0 <= remaining <= size:
                 raise ValueError("Invalid Kata child counts")
-            parts.append(f"{size - remaining}/{size}")
+            if size:
+                parts.append(f"{size - remaining}/{size}")
+            else:
+                children = None
         if not needs and not children:
             if uid not in ready:
                 continue

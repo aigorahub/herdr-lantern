@@ -173,9 +173,10 @@ in place. Close the old chat and start a new one to apply the change.
 
 Field Status shows PROJECT even with no agents seated. Every minute it
 counts open, ready and blocked issues and those that need you. A `+` means
-the count covers only the first page. Up to eight rows show issues that
-need you first, then parents and ready work by priority. If Kata stops
-answering, PROJECT shows `unknown` and the age of the last good rows.
+the count is a lower bound. Up to eight rows show issues that need you
+first, then parents, then ready work. Only ready work is sorted by priority.
+If Kata stops answering, PROJECT shows `unknown` and the age of the last
+good rows.
 
 Ask Lantern to “take ab12” to claim an existing open issue. If the claim
 fails, Lantern stops. When a request needs several new assignments, Lantern
