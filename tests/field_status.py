@@ -862,7 +862,7 @@ class MonitorTests(unittest.TestCase):
         self.real_run = subprocess.run
         stack.enter_context(patch.object(subprocess, "run", self.command))
 
-    def fake_inbox(self):
+    def fake_inbox(self, before_reply=None):
         self.inbox_calls = []
         self.inbox_script = "import sys; sys.stdout.buffer.write(open(sys.argv[1], 'rb').read())"
         self.reply = self.state / "inbox.json"
@@ -874,6 +874,8 @@ class MonitorTests(unittest.TestCase):
         def spawn(argv, **kwargs):
             if argv[0] == "kata":
                 self.inbox_calls.append(argv)
+                if before_reply:
+                    before_reply(len(self.inbox_calls))
                 argv = [sys.executable, "-c", self.inbox_script, str(self.reply)]
             return popen(argv, **kwargs)
 
@@ -952,23 +954,63 @@ class MonitorTests(unittest.TestCase):
             self.assertIn("unknown", feed.rows[0])
             self.assertNotIn("Approve", str(feed.rows))
 
-    def test_resume_after_two_minutes_hides_inbox_and_reads_again_with_monotonic_clock_paused(self):
+    def test_inbox_expires_on_total_wall_age_or_backwards_clock_with_monotonic_clock_paused(self):
         self.fake_inbox()
         self.config.write_bytes(self.config.read_bytes() + b'HELPER_KATA_INBOX="team/me"\n')
-        schedules = status.ScheduleFeed(lambda: [], lambda: 10)
-        inbox = schedules.inbox = status.InboxFeed(self.state, str(self.desktop.READER), 5, lambda: 10)
-        schedules.poll()
+        for active, jump in ((0, 121), (50, 90), (0, -1)):
+            with self.subTest(active=active, jump=jump):
+                tick = 10
+                schedules = status.ScheduleFeed(lambda: [], lambda: tick)
+                inbox = schedules.inbox = status.InboxFeed(self.state, str(self.desktop.READER), 5, lambda: tick)
+                self.request["message"] = "Approve"
+                status.write_json(self.reply, self.snapshot)
+                inbox.update()
+                tick += active
+                self.now += active
+                schedules.poll()
+                schedules.worker.join(3)
+                self.assertIn("Approve", str(inbox.poll()))
+                self.request["message"] = "Revised"
+                status.write_json(self.reply, self.snapshot)
+                self.now += jump
+                schedules.poll()
+                resumed = inbox.poll()
+                self.assertIsNotNone(inbox.worker)
+                inbox.worker.join(3)
+                self.assertNotIn("Approve", str(resumed))
+                self.assertIn("Revised", str(inbox.poll()))
+
+    def test_inbox_read_in_flight_at_expiry_cannot_republish_old_requests(self):
+        started, release = threading.Event(), threading.Event()
+
+        def pause_second_read(number):
+            if number == 2:
+                started.set()
+                release.wait(5)
+
+        self.fake_inbox(pause_second_read)
+        self.config.write_bytes(self.config.read_bytes() + b'HELPER_KATA_INBOX="team/me"\n')
+        tick = 10
+        inbox = status.InboxFeed(self.state, str(self.desktop.READER), 5, lambda: tick)
+        inbox.update()
+        self.now += 60
+        tick += 60
         inbox.poll()
-        schedules.worker.join(3)
-        inbox.worker.join(3)
-        self.assertIn("Approve", str(inbox.poll()))
+        try:
+            self.assertTrue(started.wait(3))
+            self.now += 70
+            resumed = inbox.poll()
+        finally:
+            release.set()
+            inbox.worker.join(3)
+        self.assertFalse(inbox.worker.is_alive())
+        self.assertNotIn("Approve", str(resumed))
+        self.assertNotIn("Approve", str(inbox.rows))
         self.request["message"] = "Revised"
         status.write_json(self.reply, self.snapshot)
-        self.now += 121
-        schedules.poll()
-        resumed = inbox.poll()
+        self.assertNotIn("Approve", str(inbox.poll()))
         inbox.worker.join(3)
-        self.assertNotIn("Approve", str(resumed))
+        self.assertEqual(len(self.inbox_calls), 3)
         self.assertIn("Revised", str(inbox.poll()))
 
     def test_failed_inbox_read_after_project_or_address_switch_drops_previous_rows(self):

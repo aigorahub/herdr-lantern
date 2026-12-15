@@ -860,6 +860,7 @@ class ScopedFeed(MinuteFeed):
                     return
                 if rows is not None:
                     self.good = (self.now(), rows)
+                    self.good_wall = time.time()
                     self.rows = rows
                 else:
                     self.rows = self.stale(scope)
@@ -888,25 +889,23 @@ class InboxFeed(ScopedFeed):
     max_age = 120
     refresh_due = False
 
-    def expire(self):
-        with self.lock:
-            self.generation += 1
-            self.good = None
-            self.rows = self.stale(self.scope) if self.scope else None
-            self.refresh_due = True
+    def age(self):
+        # Linux monotonic time excludes suspend. A backwards wall clock cannot prove freshness.
+        wall = time.time() - self.good_wall
+        return max(wall, self.now() - self.good[0]) if wall >= 0 else self.max_age
 
     def poll(self):
+        with self.lock:
+            if self.good and self.age() >= self.max_age:
+                self.generation += 1
+                self.good = None
+                self.rows = self.stale(self.scope)
+                self.refresh_due = True
         # A worker from before suspend may still be setting its next deadline.
         if self.refresh_due and (self.worker is None or not self.worker.is_alive()):
             self.next_read = 0
             self.refresh_due = False
-        super().poll()
-        with self.lock:
-            # A slow or delayed poll can cross the cutoff before the worker publishes.
-            if self.good and self.now() - self.good[0] >= self.max_age:
-                self.good = None
-                self.rows = self.stale(self.scope)
-            return self.rows
+        return super().poll()
 
     def key(self, project, address):
         return (project, address) if address else None
@@ -917,10 +916,9 @@ class InboxFeed(ScopedFeed):
 
     def stale(self, scope):
         if self.good:
-            timestamp, previous = self.good
-            age = self.now() - timestamp
+            age = self.age()
             if age < self.max_age:
-                return [f"Kata inbox · last read {int(age // 60)}m ago", *previous]
+                return [f"Kata inbox · last read {int(age // 60)}m ago", *self.good[1]]
         return ["Kata inbox · unknown"]
 
 
@@ -956,9 +954,6 @@ class ScheduleFeed(MinuteFeed):
         wall = time.time()
         if wall - self.last_poll > 15 or wall < self.last_poll:
             self.started = wall
-            # Linux monotonic time excludes suspend.
-            if self.inbox and wall - self.last_poll >= self.inbox.max_age:
-                self.inbox.expire()
             if self.runtime:
                 self.next_read = 0
         self.last_poll = wall
