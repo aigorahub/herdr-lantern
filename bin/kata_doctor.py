@@ -28,6 +28,8 @@ def probe(label, read, *, prerequisite=False):
             reason = "request failed. Check Kata access and version."
     except subprocess.TimeoutExpired:
         reason = "timed out. Check the service and retry."
+    except runtime.DeadlineExpired:
+        reason = "skipped because the diagnostic deadline expired. Retry."
     except (OSError, RuntimeError, subprocess.SubprocessError):
         reason = "unavailable. Check settings and restart the affected service."
     except (ValueError, TypeError, KeyError, AttributeError, OverflowError):
@@ -157,15 +159,18 @@ def job_checks(kata, state, target, uid):
     monitor, specs, reasons, block = runtime.schedules(state, kata.catalog(), target, uid, legacy)
     if block:
         print("jobs:", block + ". Check the project and monitor settings.")
-    elif reasons:
-        if any("tzdata" in reason for reason in reasons.values()):
-            print("jobs: time zone unavailable. Install Python tzdata.")
-        elif "more than one Lantern job" in reasons.values():
-            print("jobs: duplicate monitors. Keep only one Lantern monitor.")
-        else:
-            print("jobs: blocked. Check schedule definitions and local approvals.")
+        if block == "herdr-kata is delivering":
+            return
+    duplicates = "more than one Lantern job"
+    if duplicates in reasons.values():
+        print("monitor: duplicate monitors. Keep only one Lantern monitor.")
     else:
-        print("jobs:", "configured" if monitor or specs else "none for this Lantern")
+        print("monitor:", "configured" if monitor else "missing. Ask Lantern to monitor unfinished work if needed.")
+    print("schedules:", "approved" if specs else "none approved")
+    if any(reason != duplicates for reason in reasons.values()):
+        print("jobs: some rejected. Check schedule definitions and local approvals.")
+    if any("tzdata" in reason for reason in reasons.values()):
+        print("jobs: time zone unavailable. Install Python tzdata.")
 
 
 def run_checks(kata, target):
@@ -177,6 +182,10 @@ def run_checks(kata, target):
             print("runs: no report for at least 15 minutes. Check the chat and Field Status.")
             return
         waiting = True
+    if runtime.missed_wake(kata, target, diagnostic=True):
+        print("runs: a recent wake got no report. Check the chat and Field Status.")
+        if not waiting:
+            return
     print("runs:", "waiting for a report" if waiting else "none awaiting a report")
 
 

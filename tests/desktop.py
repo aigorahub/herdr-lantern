@@ -453,6 +453,7 @@ class DesktopTests(unittest.TestCase):
             self.assertIn("chat: unknown", self.kata("status"))
 
     def test_kata_doctor_read_only_probes_and_issue_blockers(self):
+        import kata_runtime
         real_run, calls = subprocess.run, []
         policy = dict(replica=False, mode="all", source="local")
         grants = dict(define=True, observe=True)
@@ -460,7 +461,7 @@ class DesktopTests(unittest.TestCase):
         target = "lantern-" + "a" * 32
         project = dict(project=dict(name="acme", uid="p", active=True))
         health = dict(ok=True, selected=dict(kind="local", state="ready", endpoint="SECRET"))
-        running = []
+        running, settled, jobs = [], [], []
         issue = dict(short_id="ab12", status="open", labels=[], owner="SECRET", assignment_expires_on="2099-01-01T00:00:00Z")
         show = dict(issue=issue, children=[dict(status="open")], verification=dict(required=True, confirmed=[]))
         replies = {
@@ -469,8 +470,10 @@ class DesktopTests(unittest.TestCase):
             "--project=acme list --status open --limit 1 --json": dict(issues=[]),
             "--project=acme ready --limit 1 --json": dict(issues=[]),
             "--project=acme cron capabilities --json": caps,
-            "--project=acme cron job list --json": dict(jobs=[], project_pause=None),
+            "--project=acme cron job list --json": dict(jobs=jobs, project_pause=None),
             f"--project=acme cron run list --status=running --limit=100 --executor-label={target} --json": dict(runs=running),
+            f"--project=acme cron run list --status=failed,succeeded --limit=100 --executor-label={target} --json":
+                dict(runs=settled),
             "--project=acme show ab12 --json": show,
         }
 
@@ -500,6 +503,7 @@ class DesktopTests(unittest.TestCase):
             self.assertNotIn("SECRET", output)
             for part in parts:
                 self.assertIn(part, output)
+            return output
 
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, dict(
                 LANTERN_CONFIG_DIR=tmp, LANTERN_DESKTOP_STATE_DIR=tmp)), \
@@ -539,6 +543,37 @@ class DesktopTests(unittest.TestCase):
             with self.subTest("healthy"):
                 check("daemon: ready", "open issues: empty", "ready issues: empty", "authority: local",
                       "define: allowed", "observe: allowed", "Field Status: running", "chat: idle", "runs: none")
+            opened = "--project=acme list --status open --limit 1 --json"
+            with self.subTest("open issue timeout consumes the deadline"), patch.dict(replies, {opened: "timeout"}), \
+                    patch.object(time, "monotonic", side_effect=lambda: 30 if any("list" in a for a in calls) else 0):
+                output = check("open issues: timed out", "skipped", "deadline")
+                self.assertNotIn("invalid data", output)
+                self.assertIn("list", calls[-1])
+            now = kata_runtime.stamp()
+            settled.append(dict(actor="lantern", executor_label=target, status="failed", ended_at=now, created_at=now,
+                                summary=dict(version=1, message="reason: no_result")))
+            with self.subTest("missed wake after Field Status settles it"):
+                self.assertNotIn("runs: none", check("no report"))
+            running.append(dict(actor="lantern", executor_label=target, status="running", started_at=now))
+            with self.subTest("new running wake does not hide a settled missed wake"):
+                check("no report", "waiting for a report")
+                settled.insert(0, dict(actor="lantern", executor_label=target, status="succeeded"))
+                self.assertNotIn("no report", check("waiting for a report"))
+            running.clear()
+            settled.clear()
+            definition = dict(version=1, kind="job", enabled=True, catchup="skip", overlap="forbid",
+                              options=dict(adapter="lantern", executor=target),
+                              action=dict(kind="execute", prompt="Check outstanding work"),
+                              trigger=dict(kind="cron", cron="* * * * *", timezone="UTC"))
+            job = dict(uid="1" * 26, definition=dict(definition, trigger=dict(kind="once", at=now)))
+            jobs.extend([job, dict(uid="monitor", definition_event_uid="e", definition=definition)])
+            with self.subTest("unapproved schedule beside a working monitor"):
+                self.assertNotIn("jobs: blocked", check("monitor: configured", "rejected"))
+            jobs.pop()
+            desktop.field.write_json(state / "kata-schedules.json",
+                                     {job["uid"]: dict(fingerprint=kata_runtime.fingerprint(job, "p"))})
+            with self.subTest("approved schedule without a monitor"):
+                check("monitor: missing", "schedules: approved")
             caps["access"] = {"define": False}
             with self.subTest("missing observe information"):
                 check("define: denied", "observe: unknown")

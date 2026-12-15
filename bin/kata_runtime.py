@@ -115,6 +115,10 @@ class Conflict(ValueError):
     pass
 
 
+class DeadlineExpired(ValueError):
+    pass
+
+
 class RequestFailed(ValueError):
     def __init__(self, result):
         super().__init__("Kata request failed")
@@ -158,7 +162,7 @@ class Kata:
     def remaining(self):
         seconds = self.deadline - time.monotonic()
         if seconds <= 0:
-            raise ValueError("Kata deadline expired")
+            raise DeadlineExpired("Kata deadline expired")
         return seconds
 
     def __call__(self, *args, body=None):
@@ -607,12 +611,19 @@ def runs(kata, statuses, target, *, diagnostic=False):
 
 
 def alerts(kata, target):
+    missed = kata.expired or missed_wake(kata, target)
+    return [f"Lantern wake at {field.schedule_time(missed)} got no report"] if missed else []
+
+
+def missed_wake(kata, target, *, diagnostic=False):
     # A paused or deleted job can still have an unanswered wake. A later success clears it.
-    if kata.expired:
-        return [f"Lantern wake at {field.schedule_time(kata.expired)} got no report"]
-    project_uid = kata.project_uid or kata.authority()[0]
-    for run in runs(kata, "failed,succeeded", target):
-        if not run.get("occurrence_key") or not run.get("job_uid") or not ours(
+    if not diagnostic:
+        project_uid = kata.project_uid or kata.authority()[0]
+    for run in runs(kata, "failed,succeeded", target, diagnostic=diagnostic):
+        if diagnostic:
+            if run.get("actor") != "lantern" or run.get("executor_label") != target:
+                continue
+        elif not run.get("occurrence_key") or not run.get("job_uid") or not ours(
                 run, target, project_uid, ("failed", "succeeded")):
             continue
         if run["status"] == "succeeded":
@@ -621,9 +632,9 @@ def alerts(kata, target):
         if (type(summary.get("version")) is int and summary["version"] == 1
                 and summary.get("message") == "reason: no_result"):
             if time.time() - field.parse_schedule_time(run["ended_at"]).timestamp() < 3600:
-                return [f"Lantern wake at {field.schedule_time(run['created_at'])} got no report"]
+                return run["created_at"]
             break
-    return []
+    return None
 
 
 def update_last_run(data, run, result=None):
