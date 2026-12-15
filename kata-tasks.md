@@ -14,11 +14,20 @@ lantern-task --json`. Show it again and require the same UID, your claim and
 the label before seating. On a lost claim, failure or doubt, report and
 stop. Never create a substitute. Register it in step 3.
 
+Before each later write or close on a taken issue, run `kata show <ref>
+--json` again. Stop and report if it is no longer open, the UID changed or
+the claim is no longer yours. While work continues, renew before expiry with
+`kata claim <ref> --ttl 2h`. Add `--if-match <revision>` from the latest
+show to the close command in step 4.
+
 When one request becomes two or more new assignments, first use steps 1 and
 2 for a parent with its own work key, then add `--parent <parent>` to each
 child's create. Never reparent an issue you took. Parents get no pane and
-no `task`. When `kata show <parent> --json` lists every child closed as
-done, close the parent last with step 4's command and the children's proof.
+no `task`. Check `kata show <parent> --json` against every planned assignment.
+If any child is missing, unlinked or has only a local work key, report it
+and leave the parent open. Once all planned assignments are linked and
+every child is closed as done, close the parent last with step 4's command
+and the children's proof.
 Close only issues you created or registered.
 
 1. Choose a stable lowercase key `lantern-<repo>-<slug>-<UTC-date>` per
@@ -42,7 +51,7 @@ Close only issues you created or registered.
    work.attention_msg "<what remains>"` at each review.
 4. For an open PR add `kata label add <ref> needs-review`, set what remains
    to "PR open, awaiting merge" and record incomplete. Keep the turn token
-   for later review. Only Complete closes an issue. After verification run
+   for later review. Only Complete closes an assignment issue. After verification run
    `kata close <ref> --done -m "<change and verification, 40+ characters>"
    --idempotency-key <ref>-done --evidence "<proof>"`. Choose one safe
    string from `commit:<sha>`, `pr:<merged URL>` or `test:<command only>`.

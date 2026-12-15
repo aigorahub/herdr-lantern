@@ -91,8 +91,9 @@ def native_command(argv: list[str]) -> list[str] | str:
     return windows_command(argv, os.environ.get("COMSPEC", "cmd.exe")) if os.name == "nt" else argv
 
 
-def run(argv: list[str], timeout: float = 15) -> str:
-    result = subprocess.run(native_command(argv), capture_output=True, text=True, timeout=timeout, check=False)
+def run(argv: list[str], timeout: float = 15, *, encoding=None) -> str:
+    result = subprocess.run(native_command(argv), capture_output=True, text=True, encoding=encoding,
+                            timeout=timeout, check=False)
     if result.returncode:
         raise RuntimeError(field.clean(result.stderr or result.stdout or f"{argv[0]} failed", 400))
     return result.stdout
@@ -393,7 +394,7 @@ def read_config(path: Path) -> dict[str, str]:
               '. "$1"; helper_parse_conf "$2" || exit 1; '
               '[ -n "$HELPER_KATA_RUNTIME" ] || HELPER_KATA_PROJECT=${HELPER_KATA_PROJECT-$project}; '
               'printf "%s\\0" ' + " ".join('"$' + key + '"' for key in keys))
-    values = run(["sh", "-c", script, "lantern-config", str(ROOT / "lib.sh"), str(path)]).split("\0")
+    values = run(["sh", "-c", script, "lantern-config", str(ROOT / "lib.sh"), str(path)], encoding="utf-8").split("\0")
     return dict(zip(keys, values))
 
 
@@ -431,8 +432,12 @@ def active_project(selector):
         project = Kata(None, 5).read("projects", "show", operand=selector).get("project")
         if isinstance(project, dict) and project.get("active") is True:
             name, uid = project.get("name"), project.get("uid")
-            if (isinstance(uid, str) and uid.strip() and isinstance(name, str)
-                    and name.strip() and name.isprintable()):
+            if isinstance(uid, str) and uid.strip() and isinstance(name, str) and name.strip():
+                if selector.isdigit() and selector != name:
+                    raise RuntimeError("Kata resolved a numeric ID. Use the project's name instead.")
+                # Match helper_conf_value_ok before starting an edit.
+                if not name.isprintable() or any(c in name for c in "$`;|&<>(){}\"'"):
+                    raise RuntimeError("Unsafe project name for helper.conf")
                 return name
     except (OSError, ValueError, subprocess.SubprocessError):
         pass
@@ -444,6 +449,13 @@ def active_project(selector):
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
         choices = "unavailable"
     raise RuntimeError("Could not verify an active Kata project. Active projects: " + choices)
+
+
+def kata_print(message):
+    try:
+        print(message)
+    except UnicodeEncodeError:
+        print(message.encode("ascii", "backslashreplace").decode("ascii"))
 
 
 def kata_command(args):
@@ -467,13 +479,13 @@ def kata_command(args):
                     version = field.clean(value)
             except (OSError, ValueError, subprocess.SubprocessError):
                 pass
-        print(f"mode: {label}\nproject: {field.clean(project) or '-'}\nKata version: {version}")
+        kata_print(f"mode: {label}\nproject: {field.clean(project) or '-'}\nKata version: {version}")
         print("chat:", kata_chat_status(config))
         return
     if args == ["off"]:
         if conf.exists():
             edit_config(conf, {"HELPER_KATA_PROJECT": "", "HELPER_KATA_RUNTIME": ""})
-        print("mode: off · project: - · start a new Lantern chat")
+        kata_print("mode: off · project: - · start a new Lantern chat")
         return
     if (args[:2] != ["on", "--project"] or len(args) < 3 or not args[2].strip()
             or args[3:] not in ([], ["--replace-monitor"])):
@@ -488,7 +500,7 @@ def kata_command(args):
     edit_config(conf, {"HELPER_KATA_PROJECT": name, "HELPER_KATA_RUNTIME": "lantern"}, guard)
     if args[3:]:
         print("Stop any existing herdr-kata job. Lantern cannot stop it for you.")
-    print(f"mode: Kata record · project: {name} · start a new Lantern chat")
+    kata_print(f"mode: Kata record · project: {name} · start a new Lantern chat")
 
 
 def helper_command(config: dict[str, str]) -> tuple[str, str]:

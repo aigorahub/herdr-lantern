@@ -288,6 +288,16 @@ class DesktopTests(unittest.TestCase):
             path = Path(tmp) / "helper.conf"
             path.write_bytes(b'\r\nHELPER_KATA_PROJECT="sample"\r\n')
             self.assertEqual(desktop.read_config(path)["HELPER_KATA_PROJECT"], "sample")
+            path.write_bytes('HELPER_KATA_PROJECT="café"\r\n'.encode())
+            real_run = subprocess.run
+
+            def legacy_locale(*args, **kwargs):
+                if kwargs.get("text") and not kwargs.get("encoding"):
+                    kwargs["encoding"] = "cp1252"
+                return real_run(*args, **kwargs)
+
+            with patch.object(subprocess, "run", legacy_locale):
+                self.assertEqual(desktop.read_config(path)["HELPER_KATA_PROJECT"], "café")
             path.write_text(f'HELPER_MODEL="$(touch {marker})"\nHELPER_EFFORT="high"\n')
             with self.assertRaises(RuntimeError):
                 desktop.read_config(path)
@@ -304,13 +314,19 @@ class DesktopTests(unittest.TestCase):
         real_run = subprocess.run
         calls = []
         project = dict(name="acme", uid="p", active=True)
+        save_after = None
 
         def run(argv, **kwargs):
             if argv[0] != "kata":
-                return real_run(argv, **kwargs)
+                result = real_run(argv, **kwargs)
+                if save_after and save_after in argv:
+                    conf.write_bytes(original)
+                return result
             calls.append(argv)
             if argv == ["kata", "projects", "list", "--json"]:
                 data = dict(projects=[project, dict(name="old", active=False)])
+            elif argv == ["kata", "version", "--json"]:
+                data = dict(version="v0.27.0")
             else:
                 self.assertEqual(argv[:-1], ["kata", "projects", "show", "--json", "--"])
                 if argv[-1] == "missing":
@@ -318,7 +334,8 @@ class DesktopTests(unittest.TestCase):
                 data = dict(project=dict(project, active=argv[-1] != "old"))
             return subprocess.CompletedProcess(argv, 0, json.dumps(dict(data, kata_api_version=1)))
 
-        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"LANTERN_CONFIG_DIR": tmp}), \
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"LANTERN_CONFIG_DIR": tmp,
+                                                                          "LANTERN_DESKTOP_STATE_DIR": tmp}), \
                 patch.object(subprocess, "run", side_effect=run), patch.object(shutil, "which") as which:
             conf = Path(tmp) / "helper.conf"
             self.kata("off")
@@ -348,6 +365,27 @@ class DesktopTests(unittest.TestCase):
             self.assertFalse(calls)
             settings = desktop.read_config(conf)
             self.assertEqual((settings["HELPER_KATA_PROJECT"], settings["HELPER_KATA_RUNTIME"]), ("", ""))
+            for save_after in ("lantern-config", "onboard"):
+                with self.subTest(save_after=save_after):
+                    conf.write_bytes(b'HELPER_MODEL="one"\n')
+                    self.kata("on", "--project", "acme", code=1)
+                    self.assertEqual(conf.read_bytes(), original)
+            save_after = None
+            for selector, canonical, hint in (("42", "billing", "name"), ("alias", "a$b", "unsafe")):
+                with self.subTest(selector=selector):
+                    conf.write_bytes(original)
+                    project["name"] = canonical
+                    message = self.kata("on", "--project", selector, "--replace-monitor", code=1)
+                    self.assertIn(hint, message.lower())
+                    self.assertEqual(conf.read_bytes(), original)
+            project["name"] = "東京"
+            conf.write_bytes(b"")
+            for args in (["on", "--project", "東京"], ["status"], ["off"]):
+                with self.subTest(args=args), patch.object(sys, "argv", ["lantern-app", "kata", *args]), \
+                        redirect_stdout(io.TextIOWrapper(io.BytesIO(), encoding="ascii")):
+                    self.assertEqual(desktop.main(), 0)
+                    if args[0] != "off":
+                        self.assertEqual(desktop.read_config(conf)["HELPER_KATA_PROJECT"], "東京")
 
     def test_kata_status(self):
         real_run = subprocess.run
@@ -462,7 +500,8 @@ class DesktopTests(unittest.TestCase):
                     enabled = execute.call_args.args[1][1]
                     self.assertNotIn(monitor, enabled)
                     self.assertIn(tasks, enabled)
-                    for step in ("--if-unowned --ttl 2h", "--parent <parent>", "--lexical --status all"):
+                    for step in ("--if-unowned --ttl 2h", "--parent <parent>", "--lexical --status all",
+                                 "--if-match <revision>", "kata claim <ref> --ttl 2h"):
                         self.assertIn(step, enabled)
                     self.assertEqual(os.environ["KATA_CLOSE_TRANSCRIPT_ENABLED"], "false")
                     self.assertIn((desktop.ROOT / "kata-runtime.md").read_text(encoding="utf-8"), enabled)
