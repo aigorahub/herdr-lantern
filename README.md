@@ -95,11 +95,16 @@ automatic setup. Use `lantern-app tab-copy enable` to turn it back on.
 If you have changed layouts, use `lantern-app tab-copy revert --layout NAME`
 to choose the layout to restore.
 
-Lantern recognizes supported personal mods with the copy action already
-installed. It leaves those files under your control. If an older personal
-menu looks up actions by index again on click, it can choose a different
-action after a pane changes. Newly generated menus bind the displayed
-action. Inspect your personal implementation before relying on it.
+Older menus can select the wrong action if the list changes while the
+menu is open. `tab-copy status` reports `needs_update` for recognized
+outdated copies. `open` upgrades supported layouts unless automatic
+setup is disabled. Use `tab-copy enable` to request an upgrade directly.
+Lantern makes new copies and leaves the existing personal files intact.
+For an existing Lantern installation, `revert` keeps the saved original
+layout when the layout and both mod names match the installation record.
+For other personal layouts it returns to the layout you were using.
+Mouse clicks and Enter use the item displayed when the menu opened.
+If the menu is unfamiliar, review the reported reason before changing it.
 
 Each new native agent gets instructions in its launch task or setup brief
 to communicate with peers in the workspace. Agents use `hc ls` to find
@@ -927,8 +932,14 @@ sh bin/lantern-app switch start --pane PANE --token TOKEN --route backup --conte
 
 The command rechecks the source, turn, directory and resolved route.
 It reserves the offer before creating a new tab in the same local space.
-It requires an idle replacement and a visibly empty input prompt before sending a reference
-to the saved context. The source and transcript stay in place. Offers,
+Desktop reports the new space, tab and terminal. Lantern saves the receipt,
+then looks up the terminal's pane in the current layout. It checks the
+destination again on both sides of a fresh screen read. The replacement
+must be idle with an empty input prompt. For a fresh Codex terminal the
+initial `» Ask Codex to do anything` placeholder also qualifies. If a draft,
+dialog or unexpected screen blocks delivery, inspect the new tab before
+continuing. Only a reference to the saved context goes to the replacement.
+The source and transcript stay in place. Offers,
 route definitions and context copies live in Desktop state. If the launch
 or send is uncertain, inspect the returned label or terminal and the
 saved offer. Never repeat a task blindly. The token remains spent.

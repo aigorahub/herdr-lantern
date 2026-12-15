@@ -4,6 +4,7 @@ from pathlib import Path
 import shutil
 import subprocess
 import sys
+import tempfile
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bin"))
@@ -74,6 +75,115 @@ const panes = () => shown;
 
 
 class TabCopyTests(unittest.TestCase):
+    def test_upgrade_installed_copy_keeps_originals_and_binds_mouse_and_enter(self):
+        # Older menus could submit an index after the optional copy row had vanished.
+        prior = '''import { panes, props, run, closeOverlay } from "herdr";
+function items(p, git) {
+  const tg = p.target;
+  switch (p.tab) {
+    case "tab": {
+      const own = panes().filter(p => p.tab === tg.id && p.terminal);
+      const address = (own.find(p => p.focused) ?? own[0])?.terminal;
+      return [
+        ...(address ? [["Copy terminal ID", "copy", { address }]] : []),
+        ["New", "tab.new"], ["Close", "tab.close"],
+      ];
+    }
+  }
+}
+class Menu {
+  choose(i, cx) {
+    const it = items(props(), this.git)[i];
+    if (!it) return;
+    closeOverlay(props()?.overlay);
+    if (it[1] === "copy") { cx.write_to_clipboard(it[2].address); }
+    else run(it[1], it[2]);
+  }
+  render() {
+    const list = items(props(), this.git);
+    this.enter = () => this.choose(this.at,cx);
+    return list.map((it, i) => () => this.choose(i,cx));
+  }
+}
+'''
+        generated = prior.replace('''choose(i, cx) {
+    const it = items(props(), this.git)[i];''', '''choose(itemOrIndex, cx) {
+    const it = Array.isArray(itemOrIndex) ? itemOrIndex : items(props(), this.git)[itemOrIndex];''')
+        tabs = TABS.replace('mod: "menu"', 'mod: "my-menu"').replace('this.pressed = c.id;', '''
+      if (e.modifiers.platform) {
+        const address = panes().find(p => p.tab === c.id && p.terminal)?.terminal;
+        if (address) cx.write_to_clipboard(address);
+        return;
+      }''')
+        for menu, auto in ((prior, True), (generated, False)):
+            with self.subTest(auto=auto), tempfile.TemporaryDirectory() as tmp:
+                home = Path(tmp)
+                state = home / "state"
+                state.mkdir()
+                layout = home / "layouts/my-main.json"
+                layout.parent.mkdir()
+                layout.write_text(json.dumps({"id": "tabs", "type": "block", "content": {"mod": "my-tabs"},
+                                              "cloned_from": {"name": "main"}}))
+                for name, source in (("my-menu", menu), ("my-tabs", tabs)):
+                    folder = home / "mods" / name
+                    folder.mkdir(parents=True)
+                    (folder / "main.js").write_text(source, encoding="utf-8")
+                originals = {f: f.read_bytes() for f in home.rglob("*") if f.is_file()}
+                if not auto:
+                    (state / "tab-copy.json").write_text(json.dumps({
+                        "active_layout": "my-main", "original_layout": "main",
+                        "tab_mod": "my-tabs", "menu_mod": "my-menu", "disabled": False}))
+                original = "my-main" if auto else "main"
+                active = {"layout": "my-main"}
+
+                def run(argv):
+                    if argv[1] == "status":
+                        return json.dumps(active)
+                    self.assertEqual(argv[1], "check")
+                    self.assertTrue((Path(argv[2]) / "main.js").exists())
+                    return "ok"
+
+                def app(command, **args):
+                    if command == "mod.clone":
+                        shutil.copytree(home / "mods" / args["name"], home / "mods" / args["as"])
+                    elif command == "layout.clone":
+                        tree = json.loads(layout.read_text())
+                        tree["cloned_from"] = {"name": args["name"]}
+                        layout.with_name(args["as"] + ".json").write_text(json.dumps(tree))
+                        active["layout"] = args["as"]
+                    else:
+                        self.assertEqual(command, "layout.switch")
+                        active["layout"] = args["name"]
+                    return {"ok": True}
+
+                stale = copy.tab_copy_status(state, run, "app", home)
+                self.assertFalse(copy.is_menu_mod_patched(menu))
+                self.assertFalse(stale["enabled"])
+                self.assertTrue(stale["needs_update"])
+                if auto:
+                    self.assertEqual(copy.auto_enable_tab_copy(state, run, app, "app", home), [])
+                else:
+                    self.assertEqual(copy.enable_tab_copy(state, run, app, "app", home)["status"], "enabled")
+                current = copy.tab_copy_status(state, run, "app", home)
+                self.assertTrue(current["enabled"])
+                self.assertEqual(current["original_layout"], original)
+                self.assertNotEqual(current["active_layout"], "my-main")
+                for path, content in originals.items():
+                    self.assertEqual(path.read_bytes(), content)
+                self.assertEqual(copy.enable_tab_copy(state, run, self.fail, "app", home)["status"], "already_enabled")
+                if shutil.which("node"):
+                    script = (home / "mods" / current["menu_mod"] / "main.js").read_text(encoding="utf-8")
+                    self.assertEqual(events(script, '''
+const menu = new Menu(), choices = menu.render();
+shown = [];
+choices[0]();
+choices[1]();
+menu.at = 1;
+menu.enter();
+'''), ["t7", "tab.new", "tab.new"])
+                copy.revert_tab_copy(state, app, run_fn=run, app_bin="app", home=home)
+                self.assertEqual(active["layout"], original)
+
     def test_clipboard_outside_the_last_case_or_left_click_is_not_a_terminal_action(self):
         other = 'function other(p,cx) { cx.write_to_clipboard(p.terminal); return "Copy terminal ID";\n}'
         self.assertFalse(copy.is_menu_mod_patched(MENU + other))

@@ -20,7 +20,10 @@ All notable changes to Lantern, by Elves are documented here.
   `Copy terminal ID` inline without defining `function tabAddress(`, and
   support braced `case "tab"` blocks with preamble statements when patching
   unpatched personal menu mods.
-- Bind generated menu actions to the item displayed when the menu opened.
+- Upgrade supported older tab-copy menus on fresh copies so mouse clicks
+  and Enter use the displayed item even after the tab's panes change.
+- Resolve the replacement pane from Desktop's tab and terminal receipt.
+  Recognize the initial Codex idle placeholder during provider handoff.
 - Accept mod panes with a null terminal. Reject incomplete inventories and
   exclude legacy attachments from native inventory and session actions.
 - Use Desktop directories for standalone onboarding and native paths for

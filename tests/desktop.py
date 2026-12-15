@@ -1344,7 +1344,8 @@ export default class Tabs extends View {
 }
 """, encoding="utf-8")
             (home / "mods/my-menu").mkdir()
-            (home / "mods/my-menu/main.js").write_text("""import { View, div } from "gpui-kit";
+            menu = home / "mods/my-menu/main.js"
+            menu.write_text("""import { View, div } from "gpui-kit";
 import { run, props, closeOverlay, panes, notify } from "herdr";
 function items(p, git) {
   const tg = p?.target ?? {};
@@ -1376,6 +1377,11 @@ export default class Menu extends View {
     if (it[1] === "copy") { cx.write_to_clipboard(it[2].address); notify({ title: `Copied ${it[2].address}` }); }
     else run(it[1], it[2]);
   }
+  render() {
+    const list = items(props(), this.git);
+    return div().on_key_down((e, cx) => { if (e.key === "enter") this.choose(this.at, cx); })
+      .children(list.map((it, i) => div().on_click((_e, cx) => this.choose(i, cx))));
+  }
 }
 """, encoding="utf-8")
             active = {"layout": "my-main", "errors": []}
@@ -1385,6 +1391,14 @@ export default class Menu extends View {
                     return json.dumps(active)
                 raise AssertionError(argv)
 
+            stale = desktop.tab_copy.tab_copy_status(state, fake_run, desktop.APP, home=home)
+            self.assertFalse(stale["enabled"])
+            self.assertTrue(stale["needs_update"])
+            self.assertEqual(stale["original_layout"], "main")
+            old = menu.read_text(encoding="utf-8")
+            bound = desktop.tab_copy.patch_menu_js(old)
+            self.assertEqual(bound.count("Copy terminal ID"), 1)
+            menu.write_text(bound, encoding="utf-8")
             status = desktop.tab_copy.tab_copy_status(state, fake_run, desktop.APP, home=home)
             self.assertTrue(status["enabled"])
             self.assertEqual(status["original_layout"], "main")

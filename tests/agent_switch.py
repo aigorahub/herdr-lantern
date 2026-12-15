@@ -17,6 +17,19 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bin"))
 import desktop
 
 
+# hc read --lines 0 on an idle Codex 0.177.1 terminal, with paths removed.
+CODEX_STARTUP = """╭─────────────────────────────────────────────╮
+│ ✨ Update available! 0.177.1 -> 0.177.4       │
+╰─────────────────────────────────────────────╯
+  >_ OpenAI Codex (v0.177.1)
+
+» Ask Codex to do anything
+
+  gpt-6-astra high · /repo
+  ← for agents · ? for shortcuts
+"""
+
+
 class SwitchTest(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -30,9 +43,12 @@ class SwitchTest(unittest.TestCase):
         self.model, self.available = "gpt-x", True
         self.quota = {}
         self.core = "local"
-        self.screen = "Workspace /repo/login\n› "
+        self.screen = CODEX_STARTUP
         self.creations, self.sends = [], []
-        self.reply = {"terminal": "t2", "pane": "p2"}
+        self.reply = {"space": "s1", "tab": "tb2", "terminal": "t2"}
+        self.mount_delay = 0
+        self.mount = {"pane": "p2", "terminal": "t2"}
+        self.tab = "tb2"
         self.started = True
         self.after_read = lambda: None
         for boundary in (patch.dict(os.environ, LANTERN_DESKTOP_STATE_DIR=str(self.state)),
@@ -44,7 +60,7 @@ class SwitchTest(unittest.TestCase):
 
     def agent(self, number, kind, status):
         return {"address": f"t{number}", "pid": number, "state": "live", "cwd": str(self.root),
-                "created_ms": 123, "status_ms": 234, "status": {"app": kind, "state": status},
+                "created_ms": 123, "status_ms": 234, "turn": 0, "status": {"app": kind, "state": status},
                 "foreground": {"pid": 100 + number, "name": kind, "argv": [kind]}}
 
     def invoke(self, argv, **kwargs):
@@ -60,9 +76,11 @@ class SwitchTest(unittest.TestCase):
                               0 if self.available else 3)
         if argv == ["herdr-app", "ls"]:
             tabs = [{"id": "tb1", "name": "source", "terminals": [{"pane": "p1", "terminal": "t1"}]}]
-            if self.creations:
-                tabs.append({"id": "tb2", "name": self.creations[0]["name"],
-                             "terminals": [{"pane": "p2", "terminal": "t2"}]})
+            if self.creations and self.mount_delay:
+                self.mount_delay -= 1
+            elif self.creations:
+                tabs.append({"id": self.tab, "name": self.creations[0]["name"],
+                             "terminals": [{"pane": "p3", "terminal": None, "mod": "files"}, self.mount]})
             return result({"spaces": [{"id": "s1", "name": "work", "tabs": tabs}]})
         if argv == ["hc", "connect"]:
             answers = {"server.status": {"core": {"id": self.core}, "pid": os.getpid()},
@@ -118,6 +136,44 @@ class SwitchTest(unittest.TestCase):
         self.assertEqual(json.loads(context.read_text(encoding="utf-8"))["context"].encode(), self.task.read_bytes())
         self.assertEqual(self.start(offer, fails=True)["replacement_terminal"], "t2")
         self.assertEqual((len(self.creations), len(self.sends)), (1, 1))
+
+    def test_desktop_tab_receipt_resolves_a_delayed_mount_and_records_the_pane(self):
+        self.screen = "Workspace /repo/login\n› "
+        self.mount_delay = 1
+        self.mount["pane"] = "pa123456"
+        offer = self.offer()
+        done = self.start(offer)
+        for result in (done, self.start(offer, fails=True)):
+            self.assertEqual(result["replacement_tab"], "tb2")
+            self.assertEqual(result["replacement_terminal"], "t2")
+            self.assertEqual(result["replacement_pane"], "pa123456")
+        self.assertEqual((len(self.creations), len(self.sends)), (1, 1))
+
+    def test_codex_placeholder_is_usable_on_an_idle_new_terminal(self):
+        # Exercise the prompt check independently of pane discovery.
+        self.reply = {"terminal": "t2", "pane": "p2"}
+        self.start(self.offer())
+        self.assertEqual(len(self.sends), 1)
+
+    def test_receipt_must_match_the_new_mount_even_after_the_screen_read(self):
+        for fields in ({"space": "other"}, {"tab": "tb1"}, {"tab": "other"}, {"pane": "p3"},
+                       {"terminal": "t2", "tab": None}, {"pane": None}):
+            with self.subTest(fields=fields), patch.dict(self.reply, fields):
+                self.creations.clear()
+                self.start(self.offer(), fails=True)
+        self.creations.clear()
+        self.after_read = lambda: setattr(self, "tab", "other")
+        self.start(self.offer(), fails=True)
+        self.assertFalse(self.sends)
+
+    def test_mount_failure_leaves_a_receipt_and_cannot_create_a_second_tab(self):
+        self.tab = "other"
+        offer = self.offer()
+        for _ in range(2):
+            error = self.start(offer, fails=True)
+            self.assertEqual(error["replacement_terminal"], "t2")
+            self.assertEqual(error["replacement_tab"], "tb2")
+        self.assertEqual((len(self.creations), len(self.sends)), (1, 0))
 
     def test_concurrent_start_waits_for_explicit_retry(self):
         offer = self.offer()
@@ -188,7 +244,9 @@ class SwitchTest(unittest.TestCase):
                        "Would you like to update now?\n> 1. Update now\n› ",
                        "Quick safety check\n❯ 1. Yes, I trust this folder\nEnter to confirm · Esc to cancel",
                        "› 1. Yes, proceed\n  2. No, cancel", "› \nEnter to confirm · Esc to cancel",
-                       "❯ An unfinished draft"):
+                       "❯ An unfinished draft", "» Ask Codex to do anything else",
+                       "» Ask a follow-up question", CODEX_STARTUP + "\n» A draft",
+                       "» 1. Proceed\n" + CODEX_STARTUP, "› \n» A draft"):
             with self.subTest(screen=screen):
                 self.screen = screen
                 self.creations.clear()
@@ -196,6 +254,11 @@ class SwitchTest(unittest.TestCase):
                 self.start(offer, fails=True)
                 self.start(offer, fails=True)
                 self.assertEqual(len(self.creations), 1)
+        self.dest["turn"] = 1
+        self.screen = CODEX_STARTUP
+        self.creations.clear()
+        self.start(self.offer(), fails=True)
+        self.dest["turn"] = 0
         self.screen = "› "
         for obj, key, value in ((self.dest, "cwd", str(self.state)), (self.dest["status"], "state", "working"),
                                 (self.dest["status"], "app", "claude"), (self.reply, "terminal", "t1"),
@@ -205,6 +268,12 @@ class SwitchTest(unittest.TestCase):
                 self.start(self.offer(), fails=True)
         self.creations.clear()
         self.after_read = lambda: self.source.update(status_ms=345)
+        self.start(self.offer(), fails=True)
+        self.assertFalse(self.sends)
+
+    def test_codex_placeholder_does_not_qualify_a_different_provider(self):
+        self.cli("configure", "backup", "--kind", "claude", "--model", "example")
+        self.dest = self.agent(2, "claude", "idle")
         self.start(self.offer(), fails=True)
         self.assertFalse(self.sends)
 

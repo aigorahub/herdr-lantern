@@ -595,7 +595,7 @@ def wait_location(address: str) -> tuple[dict, dict, dict]:
         if current:
             return current
         if time.monotonic() >= end:
-            raise RuntimeError("Readout adoption is still pending; retry open")
+            raise RuntimeError(f"Desktop terminal {address} is still waiting for a pane")
         time.sleep(0.05)
 
 

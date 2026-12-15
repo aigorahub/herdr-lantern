@@ -252,8 +252,7 @@ def _terminal_lookup(code: str, target: str, script: str, name: str = "address")
     return False
 
 
-def is_menu_mod_patched(menu_js: str) -> bool:
-    code = _code(menu_js)
+def _has_menu_copy(code: str) -> bool:
     try:
         start, array, end = _tab_menu(code)
         choose = _body(code, r"\bchoose\s*\([^)]*\)")
@@ -264,6 +263,21 @@ def is_menu_mod_patched(menu_js: str) -> bool:
                           code[array:end])
                 and _terminal_lookup(code[start:end], "tg.id", code)
                 and re.search(r"\.write_to_clipboard\(\s*(?:it\[2\]\.)?address\s*\)", action))
+
+
+_BOUND_CHOOSE = re.compile(r"\bchoose\s*\(\s*it\s*,\s*cx\s*\)\s*\{")
+_CHOOSE_CALL = re.compile(r"\bthis\s*\.\s*choose\s*\(")
+_BOUND_ARGS = re.compile(r"\s*(?:it|list\s*\[\s*this\.at\s*\])\s*,\s*cx\s*\)")
+
+
+def _bound_choices(code: str) -> bool:
+    return bool(_BOUND_CHOOSE.search(code)) and all(
+        _BOUND_ARGS.match(code, call.end()) for call in _CHOOSE_CALL.finditer(code))
+
+
+def is_menu_mod_patched(menu_js: str) -> bool:
+    code = _code(menu_js)
+    return _has_menu_copy(code) and _bound_choices(code)
 
 
 def _copies_terminal(code: str, gesture: str, target: str, script: str) -> bool:
@@ -303,7 +317,7 @@ def is_tab_mod_patched(tab_js: str, menu_mod: str) -> bool:
 
 def patch_menu_js(source: str) -> str:
     source = source.replace("\r\n", "\n")
-    if is_menu_mod_patched(source):
+    if _has_menu_copy(_code(source)):
         return _bind_menu_choice(source)
     js, win_fn = ensure_herdr_imports(source, ("panes", "notify", "window"))
     js = insert_tab_address(js)
@@ -339,7 +353,7 @@ def patch_menu_js(source: str) -> str:
         "    }"
     )
     code = _code(js)
-    choose = re.search(r"\bchoose\s*\(\s*it\s*,\s*cx\s*\)\s*\{", code)
+    choose = _BOUND_CHOOSE.search(code)
     if not choose:
         raise TabCopyUnsupported("Menu mod has an unrecognized `choose` handler")
     close_match = close_re.search(code, choose.end(), _end(code, choose.end() - 1))
@@ -355,18 +369,35 @@ def patch_menu_js(source: str) -> str:
 def _bind_menu_choice(js: str) -> str:
     # An optional first row can disappear between rendering and selection.
     # Recomputing by index could turn New tab into Close.
-    choose = re.compile(
-        r"choose\s*\(\s*i\s*,\s*cx\s*\)\s*\{\s*const\s+it\s*=\s*items\(\s*props\(\)\s*,\s*this\.git\s*\)\s*\[\s*i\s*\]\s*;",
-    )
     code = _code(js)
-    if match := choose.search(code):
-        js = js[:match.start()] + "choose(it, cx) {" + js[match.end():]
-        if re.search(r"\blist\s*=\s*items\(", code):
-            js = re.sub(r"this\.choose\(\s*this\.at\s*,\s*cx\s*\)", "this.choose(list[this.at], cx)", js)
-        if re.search(r"\.map\(\s*\(\s*it\s*,\s*i\s*\)", code):
-            js = re.sub(r"this\.choose\(\s*i\s*,\s*cx\s*\)", "this.choose(it, cx)", js)
-        if re.search(r"this\.choose\((?!\s*(?:it|list\[this\.at\])\s*,)", _code(js)):
+    if _bound_choices(code):
+        return js
+    # Previous Lantern clones accepted either a tuple or an index. Their
+    # callers could still pass an index when formatting differed.
+    choose = re.search(
+        r"\bchoose\s*\(\s*(i|itemOrIndex)\s*,\s*cx\s*\)\s*\{\s*const\s+it\s*=\s*"
+        r"(?:Array\.isArray\(\s*\1\s*\)\s*\?\s*\1\s*:\s*)?"
+        r"items\(\s*props\(\)\s*,\s*this\.git\s*\)\s*\[\s*\1\s*\]\s*;", code)
+    edits = [(choose.start(), choose.end(), "choose(it, cx) {")] if choose else []
+    if not choose and not _BOUND_CHOOSE.search(code):
+        raise TabCopyUnsupported("Unrecognized menu selection handler")
+    for call in _CHOOSE_CALL.finditer(code):
+        if _BOUND_ARGS.match(code, call.end()):
+            continue
+        args = re.match(r"\s*(this\.at|i)\s*,\s*cx\s*\)", code[call.end():])
+        if not args:
             raise TabCopyUnsupported("Unrecognized menu selection handler")
+        if args[1] == "this.at" and re.search(r"\blist\s*=\s*items\(", code):
+            replacement = "list[this.at]"
+        elif args[1] == "i" and re.search(r"\.map\(\s*\(\s*it\s*,\s*i\s*\)", code):
+            replacement = "it"
+        else:
+            raise TabCopyUnsupported("Unrecognized menu selection handler")
+        edits.append((call.end() + args.start(1), call.end() + args.end(1), replacement))
+    for start, end, replacement in sorted(edits, reverse=True):
+        js = js[:start] + replacement + js[end:]
+    if not _bound_choices(_code(js)):
+        raise TabCopyUnsupported("Unrecognized menu selection handler")
     return js
 
 
@@ -511,6 +542,17 @@ def recorded_original_layout(record: dict, tree: dict | None = None) -> str | No
     return source if isinstance(source, str) and source else None
 
 
+def _installation(layout: str, tab_mod: str, tab_js: str, menu_mod: str, menu_js: str,
+                  shipped_layouts: set[str], shipped_mods: set[str]) -> str:
+    if (layout in shipped_layouts or tab_mod in shipped_mods or menu_mod in shipped_mods
+            or not is_tab_mod_patched(tab_js, menu_mod)):
+        return "absent"
+    code = _code(menu_js)
+    if not _has_menu_copy(code):
+        return "absent"
+    return "enabled" if _bound_choices(code) else "needs_update"
+
+
 def tab_copy_status(state: Path, run_fn: Callable[[list[str]], str], app_bin: str,
                     home: Path | None = None) -> dict:
     home = home or app_home()
@@ -532,16 +574,11 @@ def tab_copy_status(state: Path, run_fn: Callable[[list[str]], str], app_bin: st
             "original_layout": recorded_original_layout(record),
             "reason": str(exc),
         }
-    enabled = (
-        active_layout not in shipped_layouts
-        and tab_mod not in shipped_mods
-        and menu_mod not in shipped_mods
-        and is_tab_mod_patched(tab_js, menu_mod)
-        and is_menu_mod_patched(menu_js)
-    )
-    original = recorded_original_layout(record, tree) if enabled else None
+    installed = _installation(active_layout, tab_mod, tab_js, menu_mod, menu_js, shipped_layouts, shipped_mods)
+    original = recorded_original_layout(record, tree) if installed != "absent" else None
     result = {
-        "enabled": enabled,
+        "enabled": installed == "enabled",
+        "needs_update": installed == "needs_update",
         "disabled": bool(record.get("disabled")),
         "active_layout": active_layout,
         "original_layout": original,
@@ -574,11 +611,9 @@ def enable_tab_copy(state: Path, run_fn: Callable[[list[str]], str],
     shipped_layouts, shipped_mods = shipped_inventory(home)
     tree, _, source_tab_mod, tab_js, source_menu_mod, menu_js = inspect_layout(home, active_layout)
 
-    if (active_layout not in shipped_layouts
-            and source_tab_mod not in shipped_mods
-            and source_menu_mod not in shipped_mods
-            and is_tab_mod_patched(tab_js, source_menu_mod)
-            and is_menu_mod_patched(menu_js)):
+    installed = _installation(active_layout, source_tab_mod, tab_js, source_menu_mod, menu_js,
+                              shipped_layouts, shipped_mods)
+    if installed == "enabled":
         if record.get("disabled") and not auto:
             record["disabled"] = False
             field.write_json(state / "tab-copy.json", record)
@@ -595,6 +630,11 @@ def enable_tab_copy(state: Path, run_fn: Callable[[list[str]], str],
         return result
 
     # Personal mods can be shared by several layouts. Patch only new clones.
+    # A managed upgrade should still revert to the pre-Lantern layout.
+    original = active_layout
+    if (installed == "needs_update" and record.get("active_layout") == active_layout
+            and record.get("tab_mod") == source_tab_mod and record.get("menu_mod") == source_menu_mod):
+        original = recorded_original_layout(record, tree) or active_layout
     planned_menu = free_mod_name(home, source_menu_mod, "menu", shipped_mods)
     planned_tab = free_mod_name(home, source_tab_mod, "tabs", shipped_mods)
     target_layout = free_layout_name(home, active_layout, shipped_layouts)
@@ -657,7 +697,7 @@ def enable_tab_copy(state: Path, run_fn: Callable[[list[str]], str],
             raise RuntimeError("Herdr reported layout/mod errors: " + "; ".join(errors))
         saved = {
             "disabled": False,
-            "original_layout": active_layout,
+            "original_layout": original,
             "active_layout": target_layout,
             "tab_mod": planned_tab,
             "menu_mod": planned_menu,
@@ -683,7 +723,7 @@ def enable_tab_copy(state: Path, run_fn: Callable[[list[str]], str],
     return {
         "status": "enabled",
         **saved,
-        "revert_command": f"herdr-app do layout.switch --name {active_layout}",
+        "revert_command": f"herdr-app do layout.switch --name {original}",
     }
 
 
@@ -699,7 +739,7 @@ def revert_tab_copy(state: Path, app_fn: Callable[..., dict],
             target = recorded_original_layout(record)
         else:
             current = tab_copy_status(state, run_fn, app_bin, home)
-            if (current["enabled"] and
+            if ((current["enabled"] or current.get("needs_update")) and
                     (current["active_layout"] != record.get("active_layout")
                      or (current["tab_mod"] == record.get("tab_mod")
                          and current["menu_mod"] == record.get("menu_mod")))):

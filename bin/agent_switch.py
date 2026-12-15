@@ -65,7 +65,21 @@ def identity(world: desktop.World, pane: str) -> dict:
             or type(fg.get("pid")) is not int or fg["pid"] <= 0):
         raise ValueError("Cannot verify a stopped local agent and its turn")
     return dict(row, server=world.server, cwd=fg["cwd"], created_ms=term["created_ms"],
-                pid=fg["pid"], turn=term.get("turn"))
+                pid=fg["pid"], turn=term.get("turn", 0))
+
+
+def replacement_mount(world: desktop.World, source: dict, created: dict, target: dict) -> dict:
+    # tab.new identifies a terminal and tab. Only the app inventory binds
+    # that terminal to a pane, and it may lag the creation receipt.
+    space, tab, pane = desktop.wait_location(target["replacement_terminal"])
+    if (space.get("machine") or space["id"] != source["workspace_id"]
+            or tab.get("name") != target["replacement_label"]
+            or ("tab" in created and tab["id"] != created["tab"])
+            or ("pane" in created and pane["pane"] != created["pane"])
+            or any(row["tab_id"] == tab["id"] for row in world.view["tabs"])
+            or any(row["pane_id"] == pane["pane"] for row in world.view["panes"])):
+        raise ValueError("Replacement mount does not match the new tab. Inspect it before proceeding.")
+    return {"replacement_tab": tab["id"], "replacement_pane": pane["pane"]}
 
 
 def verify_destination(source: dict, target: dict, kind: str) -> None:
@@ -78,7 +92,7 @@ def verify_destination(source: dict, target: dict, kind: str) -> None:
         tab = next((t for t in world.view["tabs"] if t["tab_id"] == other["tab_id"]), {})
         if (other["terminal_id"] != target["replacement_terminal"] or other["agent"] != kind
                 or other["agent_status"] != "idle" or other["workspace_id"] != source["workspace_id"]
-                or other["tab_id"] == source["tab_id"] or tab.get("label") != target["replacement_label"]
+                or other["tab_id"] != target["replacement_tab"] or tab.get("label") != target["replacement_label"]
                 or Path(other["cwd"]).resolve() != Path(source["cwd"]).resolve()):
             raise ValueError("Replacement unavailable or changed. Inspect the new tab.")
         return other
@@ -89,13 +103,20 @@ def verify_destination(source: dict, target: dict, kind: str) -> None:
     screen = desktop.run([desktop.HC, "read", "--lines", "0", address])
     screen = re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]", "", screen)
     dialog = re.search(
-        r"(?im)^[ \t│>❯›❱]*(?:please )?(?:sign[ -]?in|log[ -]?in|authentication method|"
+        r"(?im)^[ \t│>❯›❱»]*(?:please )?(?:sign[ -]?in|log[ -]?in|authentication method|"
         r"(?:select|choose) (?:an? |your )?(?:account|login method|authentication method|theme)|"
         r"(?:do you )?trust (?:this|the)|approve|allow access|press enter|confirm|"
         r"\d+[.)]|enter to (?:confirm|select|continue))(?=[\s:?.!]|$)", screen)
-    # Idle can arrive before a trust picker. A selection caret or a
-    # prefilled draft is not an empty input prompt.
-    if dialog or not re.search(r"(?m)^[ \t│]*[>❯›❱][ \t│]*$", screen):
+    # Core returns plain text, including the dim Codex placeholder. A prior
+    # prompt above a draft or a selection caret cannot authorize a send.
+    prompts = re.findall(r"(?m)^[ \t│]*([>❯›❱»])(?=[ \t│]|$)(.*)$", screen)
+    if dialog or len(prompts) != 1:
+        raise ValueError("No usable input prompt. Inspect the new tab.")
+    marker, text = prompts[0]
+    text = text.strip(" \t│")
+    placeholder = (kind == "codex" and marker in ("»", "›") and type(before["turn"]) is int
+                   and before["turn"] == 0 and text == "Ask Codex to do anything")
+    if text and not placeholder:
         raise ValueError("No usable input prompt. Inspect the new tab.")
     if ready() != before:
         raise ValueError("Replacement changed during startup")
@@ -127,7 +148,7 @@ def switch(args, state: Path, target: dict) -> dict:
     if offered.get("token") != args.token or offered.get("source") != source:
         raise ValueError("Offer missing or stale")
     if offered.get("started"):
-        target.update({key: offered[key] for key in ("replacement_label", "replacement_pane",
+        target.update({key: offered[key] for key in ("replacement_label", "replacement_tab", "replacement_pane",
                                                      "replacement_terminal") if key in offered})
         raise ValueError("Offer already used. Inspect the replacement before proceeding.")
     route = routes.get(args.route)
@@ -161,12 +182,16 @@ def switch(args, state: Path, target: dict) -> dict:
     field.write_json(offer_path, offered)
     created = desktop.app("tab.new", space=source["workspace_id"], folder=source["cwd"],
                           name=label, focus=False, argv=argv)
-    address, pane = created["terminal"], created["pane"]
-    if (not isinstance(address, str) or not re.fullmatch(r"t[a-z0-9]+", address)
-            or address in world.terminals or not isinstance(pane, str) or not pane
-            or any(row["pane_id"] == pane for row in world.view["panes"])):
-        raise ValueError("Unexpected replacement pane")
-    target.update(replacement_pane=pane, replacement_terminal=address)
+    address = desktop.inventory_id(created, "terminal")
+    if not re.fullmatch(r"t[a-z0-9]+", address) or address in world.terminals:
+        raise ValueError("Unexpected replacement terminal")
+    target.update(replacement_terminal=address)
+    if "pane" not in created or "space" in created or "tab" in created:
+        if created.get("space") != source["workspace_id"]:
+            raise ValueError("Unexpected replacement space")
+        target.update(replacement_tab=desktop.inventory_id(created, "tab"))
+    field.write_json(offer_path, {**offered, **target})
+    target.update(replacement_mount(world, source, created, target))
     field.write_json(offer_path, {**offered, **target})
     verify_destination(source, target, kind)
     # No transcript, task text or shell metacharacters from the path enter the command line.
