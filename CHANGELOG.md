@@ -16,8 +16,7 @@ All notable changes to Lantern, by Elves are documented here.
 
 - Lantern’s local Kata runtime tracks assignments as issues, shows their IDs
   in Field Status and requires a done close newer than registration and any
-  previously accepted close before recording Complete. The chat uses the same
-  evidence in both places. Lantern checks the close time only for freshness.
+  previously accepted close before recording Complete.
 
 - With `HELPER_KATA_RUNTIME="lantern"` and a local Kata project, desktop
   Field Status wakes the idle chat once a minute for its monitor job and
@@ -29,6 +28,10 @@ All notable changes to Lantern, by Elves are documented here.
   of the layout and its mods. The tab-copy command restores the original.
 
 ### Fixed
+
+- Field Status now records Complete for a Kata assignment only when the
+  submitted commit SHA, PR URL or test command exactly matches evidence
+  from that close. Missing or different evidence leaves the row unchanged.
 
 - Lantern now reads `helper.conf` files with Windows line endings.
 

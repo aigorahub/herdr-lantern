@@ -218,7 +218,9 @@ transcripts. Before recording Complete the chat closes the issue with a
 commit, merged PR or test command and uses the same evidence locally.
 Lantern checks the labeled issue with `kata show` for a done close in the
 same project newer than registration and any previously accepted close.
-It cannot compare the evidence. Register a new issue for follow-up work.
+The commit SHA, PR URL or test command must exactly match one of the
+evidence items Kata recorded for that close. Register a new issue for
+follow-up work.
 If either step fails, the chat posts an IMPORTANT note and the row stays
 in VERIFICATION PENDING or keeps its prior NOT COMPLETE result. Other
 outcomes leave the issue open.

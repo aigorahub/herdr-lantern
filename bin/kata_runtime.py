@@ -65,13 +65,35 @@ def task_project(state: Path, task: dict) -> str:
     return project
 
 
-def closed_done(project: str, task: dict, last_close: str | None = None) -> datetime:
+def require_close_proof(entries: object, proof: str) -> None:
+    fields = {"commit": "sha", "pr": "url", "test": "command"}
+    kind, _, value = proof.partition(":")
+    comparable = False
+    for entry in entries if isinstance(entries, list) else ():
+        if not isinstance(entry, dict):
+            continue
+        evidence_type = entry.get("type")
+        if not isinstance(evidence_type, str) or evidence_type not in fields:
+            continue
+        stored = entry.get(fields[evidence_type])
+        if not isinstance(stored, str) or not stored.strip():
+            continue
+        comparable = True
+        if evidence_type == kind and stored == value:
+            return
+    if comparable:
+        raise ValueError("Kata proof differs; Complete not recorded")
+    raise ValueError("Kata has no comparable proof; Complete not recorded")
+
+
+def closed_done(project: str, task: dict, proof: str, last_close: str | None = None) -> datetime:
     ref = task["id"]
     if (task.get("project") != project or not task.get("registered_at")
             or not re.fullmatch("[a-z0-9]{4,}", ref)):
         raise ValueError("Register the Kata ref as the task ID; Complete not recorded")
     try:
-        issue = Kata(project, 10).request("show", ref)["issue"]
+        reply = Kata(project, 10).request("show", ref)
+        issue = reply["issue"]
         if not isinstance(issue, dict):
             raise ValueError()
         closed = field.parse_schedule_time(issue["closed_at"])
@@ -84,6 +106,7 @@ def closed_done(project: str, task: dict, last_close: str | None = None) -> date
             or issue.get("closed_reason") != "done" or not isinstance(issue.get("labels"), list)
             or "lantern-task" not in issue["labels"]):
         raise ValueError(f"Kata has no new done close for {ref}; Complete not recorded")
+    require_close_proof(reply.get("close_evidence"), proof)
     return closed
 
 

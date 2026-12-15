@@ -58,8 +58,9 @@ Close only issues you created or registered.
    After an uncertain close retry only the identical keyed request or defer.
    Only after Kata accepts, use that exact proof for local `outcome --evidence`.
    Lantern checks for a done close newer than registration and any previously
-   accepted close. It cannot check evidence equality. For follow-up work
-   after closure, find or create a new open issue and register its ref.
+   accepted close. The proof you give Lantern must exactly match one of
+   the evidence items used in `kata close`. For follow-up work after
+   closure, find or create a new open issue and register its ref.
 5. If close or the local Kata check fails, leave the outcome unchanged,
    report the block and use only this fixed note, never command output.
    `note important set kata-<ref> "Kata close unconfirmed for <ref>. Complete not recorded."`

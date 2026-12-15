@@ -1245,7 +1245,8 @@ def main() -> int:
                     return 0
 
             # Release the state lock during Kata I/O, then check the live turn again.
-            closed = kata_runtime.closed_done(project, task, (previous or {}).get("closed_at"))
+            proof = data["outcomes"][args.pane]["evidence"]
+            closed = kata_runtime.closed_done(project, task, proof, (previous or {}).get("closed_at"))
             with state_lock(state_dir):
                 rows, data = current()
                 if (project != kata_runtime.task_project(state_dir, task)

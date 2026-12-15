@@ -1000,6 +1000,105 @@ class MonitorTests(unittest.TestCase):
                 for ref in ("abcd", "k3x9"):
                     self.assertEqual(" · " + ref in output.getvalue(), enabled)
 
+    def proof_review(self):
+        pane = "w3:p1"
+        live = field("done")
+        world = self.desktop.World({}, dict(zip(("tabs", "agents", "workspaces"), live)), {})
+        issue = dict(short_id="k3x9", status="closed", closed_reason="done", labels=["lantern-task"],
+                     closed_at=datetime.fromtimestamp(self.now + 1, timezone.utc).isoformat())
+        reply = dict(issue=issue)
+
+        def show(argv, **kwargs):
+            if argv[0] == "sh":
+                return self.real_run(argv, **kwargs)
+            self.assertEqual(argv, ["kata", "--project=sample", "show", "k3x9", "--json"])
+            return subprocess.CompletedProcess(argv, 0, json.dumps(reply).encode())
+
+        def run(*args):
+            argv = ["field", "--state-dir", str(self.state), "--herdr", str(self.desktop.READER), *args]
+            with patch.object(sys, "argv", argv), patch.object(self.desktop, "read_world", return_value=world), \
+                    patch.object(subprocess, "run", show), redirect_stderr(io.StringIO()) as err, \
+                    redirect_stdout(io.StringIO()) as out:
+                code = status.main()
+            self.assertEqual(out.getvalue(), "")
+            return code, err.getvalue()
+
+        def outcome(proof, result="complete", error=None):
+            before = status.acceptance_state(self.state)
+            row = status.read_json(self.state / "field-status-rows.json", {})["rows"][-1]
+            token = status.outcome_token(row, before["tasks"][pane])
+            code, message = run("outcome", pane, "--task", "k3x9", "--token", token, "--status", result,
+                                "--summary", "Reviewed", "--evidence", proof)
+            after = status.acceptance_state(self.state)
+            if error:
+                self.assertEqual(code, 1, message)
+                self.assertIn(error, message)
+                self.assertNotIn(proof.split(":", 1)[-1], message)
+                self.assertNotIn("SECRET", message)
+                self.assertEqual(after, before)
+            else:
+                self.assertEqual(code, 0, message)
+                self.assertEqual(after["outcomes"][pane]["status"], result)
+                self.assertEqual(after["outcomes"][pane]["evidence"], proof.strip())
+
+        self.assertEqual(run("task", pane, "k3x9"), (0, ""))
+        return reply, outcome
+
+    def test_complete_requires_exact_typed_proof_among_close_entries(self):
+        cases = (
+            ("commit:abcdef123456", dict(type="commit", sha="abcdef1234567890"),
+             dict(type="commit", sha="abcdef123456")),
+            ("pr:https://example.org:8443/pull/2", dict(type="pr", url="https://example.org:8443/pull/20"),
+             dict(type="pr", url="https://example.org:8443/pull/2")),
+            ("test:make test:cli", dict(type="test", command="make  test:cli"),
+             dict(type="test", command="make test:cli")),
+        )
+        for proof, different, match in cases:
+            with self.subTest(proof=proof):
+                reply, outcome = self.proof_review()
+                outcome("Waiting on checks", result="incomplete")
+                reply["close_evidence"] = [different]
+                outcome(proof, error="Kata proof differs")
+                reply["close_evidence"] = [dict(type="confirmed", comment="c1"), different, match]
+                outcome("  " + proof + "  ")
+
+    def test_complete_without_comparable_close_evidence_stays_pending(self):
+        match = dict(type="commit", sha="abcdef123456")
+        malformed = [
+            None, "commit:abcdef123456",
+            dict(type="test", sha="abcdef123456"),
+            dict(type="commit", sha=123),
+            dict(type="commit", sha=""),
+            dict(type=["commit"], sha="abcdef123456"),
+            dict(type="external", account="SECRET"),
+        ]
+        for fields in ({}, {"close_evidence": None}, {"close_evidence": []},
+                       {"close_evidence": match}, {"close_evidence": malformed}):
+            with self.subTest(fields=fields):
+                reply, outcome = self.proof_review()
+                reply["issue"]["close_evidence"] = [match]
+                reply.update(fields)
+                outcome("commit:abcdef123456", error="Kata has no comparable proof")
+
+    def test_complete_rejects_untyped_or_unsupported_local_proof(self):
+        for proof in ("abcdef123456", "external:SECRET"):
+            with self.subTest(proof=proof):
+                reply, outcome = self.proof_review()
+                reply["close_evidence"] = [dict(type="commit", sha="abcdef123456"),
+                                           dict(type="external", account="SECRET")]
+                outcome(proof, error="Kata proof differs")
+
+    def test_complete_uses_only_the_effective_close_after_reopen(self):
+        reply, outcome = self.proof_review()
+        reply.update(close_event_uid="first", close_evidence=[dict(type="commit", sha="abcdef123456")])
+        outcome("commit:abcdef123456")
+        reply["issue"]["status"] = "open"
+        outcome("commit:abcdef123456", error="Kata has no new done close")
+        reply["issue"].update(status="closed", closed_at=datetime.fromtimestamp(self.now + 2, timezone.utc).isoformat())
+        reply.update(close_event_uid="second", close_evidence=[dict(type="test", command="abcdef123456")])
+        outcome("commit:abcdef123456", error="Kata proof differs")
+        outcome("test:abcdef123456")
+
     def test_complete_needs_fresh_kata_close_and_unchanged_review(self):
         pane = "w3:p1"
         issue = dict(short_id="k3x9", status="closed", closed_reason="done", labels=["lantern-task"],
@@ -1035,7 +1134,9 @@ class MonitorTests(unittest.TestCase):
                 outcome("k3x9", "blocked", code=0)
             if reply == "disable":
                 self.config.write_text('HELPER_KATA_PROJECT="sample"\n')
-            data = json.dumps({"issue": reply if isinstance(reply, dict) else issue})
+            data = json.dumps({"issue": reply if isinstance(reply, dict) else issue,
+                               "close_evidence": [dict(type="test", command="make check"),
+                                                  dict(type="commit", sha="0123456789abcdef")]})
             return subprocess.CompletedProcess(argv, int(reply == "error"), data, "SECRET")
 
         with patch.object(subprocess, "run", side_effect=show):
