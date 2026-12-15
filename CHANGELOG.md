@@ -6,6 +6,11 @@ All notable changes to Lantern, by Elves are documented here.
 
 ### Added
 
+- Use `lantern-app kata on --project acme`, `lantern-app kata status` and
+  `lantern-app kata off` to manage the desktop project record. Field Status
+  shows open work even with no agents seated. Lantern can claim an existing
+  issue and group new assignments under a parent.
+
 - Ask desktop Lantern for locally confirmed one-time, daily, weekday or
   interval schedules. Named time zones on Windows require Python’s tzdata.
 

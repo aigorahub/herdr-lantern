@@ -161,11 +161,29 @@ Leave the setting empty to keep the existing behavior.
 Turning the setting off does not remove an existing job; ask the chat to stop
 monitoring first, or delete the job in Kata.
 
-To monitor with Lantern alone, set `HELPER_KATA_PROJECT` to a local Kata
-project and `HELPER_KATA_RUNTIME="lantern"` in `helper.conf`. Start a new
-desktop chat. Never run herdr-kata for the same chat. Use one local Kata
-daemon, with a separate desktop state directory on each machine. Replicas
-and other execution policies cannot deliver wakes.
+To use Kata as your desktop project record, run
+`lantern-app kata on --project acme` with the name of an existing local
+project. Lantern checks the project and saves its name in
+`HELPER_KATA_PROJECT` with `HELPER_KATA_RUNTIME="lantern"`. If you already
+use herdr-kata, stop its job first and add `--replace-monitor` to the command.
+Start a new Lantern chat after switching. Run `lantern-app kata status` to
+check the mode, project, Kata version and whether the chat needs a restart.
+`lantern-app kata off` clears both settings and leaves Kata issues and jobs
+in place. Close the old chat and start a new one to apply the change.
+
+Field Status shows PROJECT even with no agents seated. Every minute it
+counts open, ready and blocked issues and those that need you. A `+` means
+the count covers only the first page. Up to eight rows show issues that
+need you first, then parents and ready work by priority. If Kata stops
+answering, PROJECT shows `unknown` and the age of the last good rows.
+
+Ask Lantern to “take ab12” to claim an existing open issue. If the claim
+fails, Lantern stops. When a request needs several new assignments, Lantern
+groups them under a parent. A row showing `3/5` means three of its five
+children are closed. Lantern closes the parent when all are done.
+
+Use one local Kata daemon, with a separate desktop state directory on each
+machine. Replicas and other execution policies cannot deliver wakes.
 
 The helper must report `idle` to Herdr between turns. Lantern installs a
 Stop hook for Claude Code in monitor mode. Other helpers need their own
