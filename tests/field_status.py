@@ -862,6 +862,104 @@ class MonitorTests(unittest.TestCase):
         self.real_run = subprocess.run
         stack.enter_context(patch.object(subprocess, "run", self.command))
 
+    def fake_inbox(self):
+        self.inbox_calls = []
+        self.inbox_script = "import sys; sys.stdout.buffer.write(open(sys.argv[1], 'rb').read())"
+        self.reply = self.state / "inbox.json"
+        self.request = {"ref": "ab12", "title": "Review", "from": "Mira", "message": "Approve"}
+        self.snapshot = dict(kata_api_version=1, recipient="team/me", requests=[self.request])
+        status.write_json(self.reply, self.snapshot)
+        popen = subprocess.Popen
+
+        def spawn(argv, **kwargs):
+            if argv[0] == "kata":
+                self.inbox_calls.append(argv)
+                argv = [sys.executable, "-c", self.inbox_script, str(self.reply)]
+            return popen(argv, **kwargs)
+
+        fake = patch.object(subprocess, "Popen", spawn)
+        fake.start()
+        self.addCleanup(fake.stop)
+
+    def test_inbox_after_local_note_is_clipped_read_only_and_opt_in(self):
+        self.fake_inbox()
+        reader = str(self.desktop.READER)
+        feed = status.InboxFeed(self.state, reader, 5, lambda: self.now)
+        notes = self.state / "field-status-notes.json"
+        status.write_json(notes, dict(needs_you={"ab12": "Local ab12"}))
+        original = notes.read_bytes()
+        record = self.config.read_bytes()
+        address = b'HELPER_KATA_INBOX="team/me"\n'
+        for config in (record, record + b'HELPER_KATA_INBOX=""\n', b'HELPER_KATA_PROJECT="sample"\n' + address):
+            self.config.write_bytes(config)
+            with patch.dict(os.environ, dict(HELPER_KATA_INBOX="inherited")):
+                feed.update()
+            self.assertIsNone(feed.rows)
+        self.assertFalse(self.inbox_calls)
+        self.config.write_bytes(record + address)
+        self.request.update(message="Approve\x1b\nnow\u202e " + "界" * 80)
+        self.snapshot["requests"].extend(dict(self.request, ref=f"abc{i}") for i in range(6))
+        status.write_json(self.reply, self.snapshot)
+        self.now += 60
+        feed.poll()
+        feed.worker.join(3)
+        world = self.desktop.World({}, dict(tabs=[], agents=[], workspaces=[]), {})
+        with patch.object(self.desktop, "read_world", return_value=world), \
+                patch.object(shutil, "get_terminal_size", return_value=os.terminal_size((40, 24))):
+            output = status.refresh(self.state, reader, 5, NOW, False, inbox=feed.poll())
+        self.assertEqual(self.inbox_calls, [["kata", "--project=sample", "inbox", "--for", "team/me", "--json"]])
+        rows = output.split("NEEDS YOU\n")[1].split("\n\n")[0].splitlines()
+        self.assertEqual(rows[0], "• Local ab12")
+        self.assertEqual(rows[1], "• Kata ab12 · Mira · Approve now " + "界" * 3)
+        self.assertEqual(len(rows), 7)
+        self.assertEqual(rows[-1], "• +2 more")
+        self.assertEqual(notes.read_bytes(), original)
+        schedules = status.ScheduleFeed(None)
+        schedules.inbox = feed
+        self.config.write_bytes(record)
+        status.kata_schedules(self.state, reader, 5, schedules)
+        self.assertIsNone(feed.poll())
+
+    def test_timeout_ages_inbox_then_bad_or_oversized_replies_show_unknown(self):
+        self.fake_inbox()
+        self.config.write_bytes(self.config.read_bytes() + b'HELPER_KATA_INBOX="team/me"\n')
+        feed = status.InboxFeed(self.state, str(self.desktop.READER), 5, lambda: self.now)
+        feed.update()
+        self.now += 60
+        script = self.inbox_script
+        self.inbox_script = "import time; time.sleep(5)"
+        feed.timeout = 0.2
+        feed.poll()
+        feed.worker.join(3)
+        self.assertFalse(feed.worker.is_alive())
+        self.assertIn("1m ago", feed.rows[0])
+        self.assertIn("Approve", feed.rows[1])
+        feed.timeout = 5
+        self.inbox_script = script
+        for reply in (dict(self.snapshot, recipient="team"), dict(self.snapshot, requests=[self.request, {}]),
+                      dict(self.snapshot, requests=[dict(self.request, teammate=3)]),
+                      dict(self.snapshot, padding="x" * (1024 * 1024))):
+            self.now += 60
+            status.write_json(self.reply, reply)
+            feed.update()
+            self.assertIn("unknown", feed.rows[0])
+            self.assertNotIn("Approve", str(feed.rows))
+
+    def test_failed_inbox_read_after_project_or_address_switch_drops_previous_rows(self):
+        self.fake_inbox()
+        feed = status.InboxFeed(self.state, str(self.desktop.READER), 5)
+        record = self.config.read_bytes() + b'HELPER_KATA_INBOX="team/me"\n'
+        for changed in (record.replace(b"sample", b"new"), record.replace(b"team/me", b"team")):
+            self.config.write_bytes(record)
+            status.write_json(self.reply, self.snapshot)
+            feed.update()
+            self.assertIn("Approve", str(feed.rows))
+            self.config.write_bytes(changed)
+            self.reply.write_bytes(b"{")
+            feed.update()
+            self.assertIn("unknown", feed.rows[0])
+            self.assertNotIn("Approve", str(feed.rows))
+
     def test_project_without_seats(self):
         reader = str(self.desktop.READER)
         calls = []

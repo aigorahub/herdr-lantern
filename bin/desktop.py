@@ -388,10 +388,10 @@ def read_config(path: Path) -> dict[str, str]:
         return {}
     keys = ["HELPER_AGENT", "HELPER_MODEL", "HELPER_PROVIDER", "HELPER_EFFORT", "HELPER_CWD",
             "HELPER_SPAWN_KIND", "HELPER_SPAWN_MODEL", "HELPER_SPAWN_EFFORT", "HELPER_PERMISSION", "HELPER_EXTRA_ARGS",
-            "HELPER_KATA_PROJECT", "HELPER_KATA_RUNTIME"]
+            "HELPER_KATA_PROJECT", "HELPER_KATA_RUNTIME", "HELPER_KATA_INBOX"]
     # The legacy parser is the configuration contract for both backends.
     # Preserve the old project fallback for observers only. Writes need both keys in this file.
-    script = ('project=$HELPER_KATA_PROJECT; unset HELPER_KATA_RUNTIME HELPER_KATA_PROJECT; '
+    script = ('project=$HELPER_KATA_PROJECT; unset HELPER_KATA_RUNTIME HELPER_KATA_PROJECT HELPER_KATA_INBOX; '
               '. "$1"; helper_parse_conf "$2" || exit 1; '
               '[ -n "$HELPER_KATA_RUNTIME" ] || HELPER_KATA_PROJECT=${HELPER_KATA_PROJECT-$project}; '
               'printf "%s\\0" ' + " ".join('"$' + key + '"' for key in keys))
@@ -459,6 +459,11 @@ def kata_print(message):
         print(message.encode("ascii", "backslashreplace").decode("ascii"))
 
 
+def valid_inbox(address):
+    return (bool(address) and address.isprintable() and address == address.strip() and len(address.encode()) <= 128
+            and not any(c in address for c in "$`;|&<>(){}\"'"))
+
+
 def kata_command(args):
     from kata_runtime import Kata
     from onboard_apply import edit_config
@@ -481,25 +486,36 @@ def kata_command(args):
             except (OSError, ValueError, subprocess.SubprocessError):
                 pass
         kata_print(f"mode: {label}\nproject: {field.clean(project) or '-'}\nKata version: {version}")
+        if config.get("HELPER_KATA_INBOX"):
+            address = config["HELPER_KATA_INBOX"]
+            kata_print("inbox: " + (address if valid_inbox(address) else "invalid"))
         print("chat:", kata_chat_status(config))
         return
     if args == ["off"]:
         if conf.exists():
-            edit_config(conf, {"HELPER_KATA_PROJECT": "", "HELPER_KATA_RUNTIME": ""})
+            edit_config(conf, {"HELPER_KATA_PROJECT": "", "HELPER_KATA_RUNTIME": "", "HELPER_KATA_INBOX": ""})
         kata_print("mode: off · project: - · start a new Lantern chat")
         return
+    options = args[3:]
+    replace = options[:1] == ["--replace-monitor"] or options[-1:] == ["--replace-monitor"]
+    if replace:
+        options.remove("--replace-monitor")
     if (args[:2] != ["on", "--project"] or len(args) < 3 or not args[2].strip()
-            or args[3:] not in ([], ["--replace-monitor"])):
-        raise RuntimeError("Usage: lantern-app kata on --project P [--replace-monitor] | off | status")
+            or (options and (len(options) != 2 or options[0] != "--inbox" or options[1].startswith("--")))):
+        raise RuntimeError("Usage: lantern-app kata on --project P [--inbox ADDRESS] [--replace-monitor] | off | status")
+    address = options[1] if options else ""
+    if options and not valid_inbox(address):
+        raise RuntimeError("Use a printable inbox address safe for helper.conf (1 to 128 UTF-8 bytes)")
     name = active_project(args[2])
 
     def guard(path):
         settings = kata_settings(read_config(path))
-        if settings["project"].strip() and not settings["runtime"] and not args[3:]:
+        if settings["project"].strip() and not settings["runtime"] and not replace:
             raise RuntimeError("Stop the herdr-kata job first, then use --replace-monitor to replace its monitor")
 
-    edit_config(conf, {"HELPER_KATA_PROJECT": name, "HELPER_KATA_RUNTIME": "lantern"}, guard)
-    if args[3:]:
+    edit_config(conf, {"HELPER_KATA_PROJECT": name, "HELPER_KATA_RUNTIME": "lantern",
+                       "HELPER_KATA_INBOX": address}, guard)
+    if replace:
         print("Stop any existing herdr-kata job. Lantern cannot stop it for you.")
     kata_print(f"mode: Kata record · project: {name} · start a new Lantern chat")
 
@@ -586,7 +602,8 @@ def chat() -> int | None:
     record_start(state, "chat", config)
     work = runtime.private_dir(state / "workdir")
     prompt = (ROOT / "desktop-prompt.md").read_text(encoding="utf-8")
-    prompt += "\nSaved settings: " + json.dumps({k: v for k, v in config.items() if k not in {"HELPER_EXTRA_ARGS", "HELPER_KATA_PROJECT", "HELPER_KATA_RUNTIME"}})
+    prompt += "\nSaved settings: " + json.dumps({k: v for k, v in config.items()
+                                               if k != "HELPER_EXTRA_ARGS" and not k.startswith("HELPER_KATA_")})
     prompt += f"\nModel routing: {ROOT / 'bin/model-route'}\nPreflight: {ROOT / 'bin/model-preflight'}\n"
     prompt += f"\nLantern config directory (LANTERN_CONFIG_DIR): {preferences}\n"
     prompt += f"\nSaved Codex reset helper: {ROOT / 'bin/codex_resets.py'}\n"

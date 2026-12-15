@@ -57,3 +57,7 @@ HELPER_KATA_PROJECT=""
 # Ask for locally confirmed one-time, daily, weekday or interval jobs (60s minimum).
 # Use a dedicated project. Named zones on Windows need Python tzdata.
 HELPER_KATA_RUNTIME=""
+
+# In Kata record mode, show requests for this exact actor or actor/teammate
+# under NEEDS YOU. Leave empty to skip inbox reads.
+HELPER_KATA_INBOX=""

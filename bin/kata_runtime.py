@@ -7,6 +7,7 @@ import os
 import re
 import secrets
 import subprocess
+import threading
 import time
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -296,6 +297,47 @@ def project_rows(project, timeout):
     header = (f"PROJECT {field.clean(project)} · {count} open · {len(ready)} ready · "
               f"{blocked}{plus} blocked · {attention}{plus} needs you")
     return [header, *(row[-1] for row in sorted(rows)[:8])]
+
+
+def inbox_rows(project, address, timeout):
+    if not project or not desktop.valid_inbox(address):
+        raise ValueError("Missing project or invalid Kata inbox")
+    argv = ["kata", "--project=" + project, "inbox", "--for", address, "--json"]
+    # Kata has no inbox limit. Warnings about skipped requests also invalidate the snapshot.
+    limit = 1024 * 1024
+    with subprocess.Popen(desktop.native_command(argv), stdin=subprocess.DEVNULL,
+                          stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
+        timer = threading.Timer(timeout, proc.kill)
+        timer.start()
+        try:
+            output = proc.stdout.read(limit + 1)
+            if len(output) > limit:
+                proc.kill()
+                raise ValueError("Kata inbox too large")
+            if proc.wait():
+                raise ValueError("Kata inbox unavailable")
+        finally:
+            timer.cancel()
+    data = json.loads(output)
+    if (not isinstance(data, dict) or type(data.get("kata_api_version")) is not int or data["kata_api_version"] != 1
+            or data.get("recipient") != address or data.get("all_projects") or not isinstance(data.get("requests"), list)):
+        raise ValueError("Invalid Kata inbox")
+    rows = []
+    for request in data["requests"]:
+        if (not isinstance(request, dict)
+                or not all(isinstance(request.get(k), str) for k in ("ref", "title", "from", "message"))
+                or not all(isinstance(request.get(k, ""), str) for k in ("teammate", "re", "kind"))
+                or not isinstance(request.get("broadcast", False), bool)):
+            raise ValueError("Invalid Kata request")
+        ref, sender, message = (field.clean("".join(c if c.isprintable() else " " for c in request[k]))
+                                for k in ("ref", "from", "message"))
+        if not ref or not sender or not message:
+            raise ValueError("Incomplete Kata request")
+        if len(rows) < 5:
+            rows.append(f"Kata {ref} · {sender} · {message}")
+    if len(data["requests"]) > 5:
+        rows.append(f"+{len(data['requests']) - 5} more")
+    return rows
 
 
 def stamp():
@@ -704,8 +746,8 @@ def deliver(kata, state, data, target, feed):
     # Kata accepts observations even after a pause or a definition change.
     try:
         config = desktop.read_config(Path(field.read_json(state / "home.json", {})["config"]) / "helper.conf")
-        if feed.projects:
-            feed.projects.observe(config.get("HELPER_KATA_PROJECT"), config.get("HELPER_KATA_RUNTIME") == "lantern")
+        feed.observe(config.get("HELPER_KATA_PROJECT"), config.get("HELPER_KATA_RUNTIME") == "lantern",
+                     config.get("HELPER_KATA_INBOX", ""))
         data.update(kata.catalog())
         update_last_run(data, run)
         fresh, current, reasons, block = schedules(state, data, target, project_uid, legacy)

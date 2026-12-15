@@ -388,6 +388,34 @@ class DesktopTests(unittest.TestCase):
                     if args[0] != "off":
                         self.assertEqual(desktop.read_config(conf)["HELPER_KATA_PROJECT"], "東京")
 
+    def test_kata_inbox_is_explicit_and_cannot_replace_a_monitor(self):
+        real_run = subprocess.run
+
+        def run(argv, **kwargs):
+            if argv[0] != "kata":
+                return real_run(argv, **kwargs)
+            data = dict(kata_api_version=1, project=dict(name="acme", uid="p", active=True), version="v0.27.0")
+            return subprocess.CompletedProcess(argv, 0, json.dumps(data))
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, dict(
+                LANTERN_CONFIG_DIR=tmp, LANTERN_DESKTOP_STATE_DIR=tmp, HELPER_KATA_INBOX="inherited")), \
+                patch.object(subprocess, "run", run), patch.object(shutil, "which", return_value="kata"):
+            conf = Path(tmp) / "helper.conf"
+            original = b'HELPER_KATA_PROJECT="monitor"\r\n'
+            conf.write_bytes(original)
+            self.assertNotIn("inherited", self.kata("status"))
+            args = ["on", "--project", "acme", "--inbox"]
+            self.assertIn("--replace-monitor", self.kata(*args, "team/me", code=1))
+            self.kata(*args, "--replace-monitor", "team/me", code=1)
+            for address in ("", " ", "a\tb", "a\u202eb", "a$b", "界" * 43):
+                self.kata(*args, address, "--replace-monitor", code=1)
+            self.assertEqual(conf.read_bytes(), original)
+            self.kata(*args, "team/me", "--replace-monitor")
+            self.assertIn(b'HELPER_KATA_INBOX="team/me"\r\n', conf.read_bytes())
+            self.assertIn("inbox: team/me", self.kata("status"))
+            self.kata("off")
+            self.assertEqual(desktop.read_config(conf)["HELPER_KATA_INBOX"], "")
+
     def test_kata_status(self):
         real_run = subprocess.run
         calls = []
