@@ -132,12 +132,12 @@ def parse_processes(data: str) -> dict[int, Process]:
 
 def agent_roots() -> dict[int, str]:
     roots = {}
-    for terminal in desktop.core("terminal.list")["terminals"]:
+    for terminal in desktop.terminal_index(desktop.core("terminal.list")).values():
         status = terminal.get("status") or {}
         app = status.get("app")
         pid = terminal.get("pid")
         if (terminal.get("state") == "live" and not terminal.get("machine") and app
-                and type(pid) is int and pid > 0):
+                and type(pid) is int and pid > 0 and not desktop.is_attachment(terminal)):
             where = clean((terminal.get("labels") or {}).get("where"), None)
             if where:
                 roots[pid] = where

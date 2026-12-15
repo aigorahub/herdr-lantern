@@ -33,8 +33,9 @@ the blocker and send no keys during startup.
 Escalate login, account or credential-source choice, plan, payment, and
 actions outside scope. For a usage limit, apply the saved fallback rule
 below or report the block. Escalate deployment, publication or financial
-actions unless the current request authorizes them. A merge of a pull
-request whose reviewers and required checks are green needs no escalation.
+actions unless the current request authorizes them. An authorized merge
+needs no escalation once reviewers and required checks are green. Always
+respect a request to stop before merge.
 Escalate permission-mode increases, permanent broad access and unknown
 screens.
 The saved yolo setting authorizes only the verified launch flag below.

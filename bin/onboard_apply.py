@@ -7,15 +7,12 @@ import sys
 import tempfile
 from pathlib import Path
 
-from model_catalog import gemini_route_info
 from usage_runtime import FileLock
 
 ROOT = Path(__file__).resolve().parent.parent
 
 
 def apply(conf: Path, kind: str, model: str, effort: str) -> None:
-    if kind == "gemini":
-        gemini_route_info(f"{model} {effort}".strip())
     lock = FileLock(conf.parent / ".lantern" / "apply.lock")
     try:
         if not lock.acquire():
@@ -25,12 +22,16 @@ def apply(conf: Path, kind: str, model: str, effort: str) -> None:
         with tempfile.TemporaryDirectory(dir=conf.parent) as directory:
             draft = Path(directory) / "helper.conf"
             shutil.copyfile(conf if conf.exists() else ROOT / "helper.conf.example", draft)
-            script = '. "$1" && helper_parse_conf "$2" || exit 1; shift; '
+            script = 'HELPER_SPAWN_KIND=; . "$1" && helper_parse_conf "$2" || exit 1; shift; '
             if kind:
-                script += 'helper_conf_set_keys "$@"'
-            subprocess.run(["sh", "-c", script, "onboard", (ROOT / "lib.sh").as_posix(),
-                            draft.as_posix(), "HELPER_SPAWN_KIND", kind, "HELPER_SPAWN_MODEL",
-                            model, "HELPER_SPAWN_EFFORT", effort], check=True)
+                script += 'helper_conf_set_keys "$@" || exit 1; '
+            # Check the resulting default under the same lock, including --keep.
+            script += 'printf "%s" "$HELPER_SPAWN_KIND"'
+            selected = subprocess.check_output([
+                "sh", "-c", script, "onboard", (ROOT / "lib.sh").as_posix(), draft.as_posix(),
+                "HELPER_SPAWN_KIND", kind, "HELPER_SPAWN_MODEL", model, "HELPER_SPAWN_EFFORT", effort])
+            if selected.lower() == b"gemini":
+                raise ValueError("Gemini seats are unsupported on Desktop. Choose a different spawn kind.")
             if kind or not conf.exists():
                 draft.replace(conf)
     finally:

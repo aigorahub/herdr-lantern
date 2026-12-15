@@ -83,9 +83,10 @@ def lock(path: Path):
 
 def terminal(world: desktop.World, address: str) -> tuple[dict, dict]:
     rows = [row for row in world.view["panes"] if row["terminal_id"] == address]
-    if len(rows) != 1 or not world.server.get("lifetime"):
+    term = world.terminals.get(address)
+    if len(rows) != 1 or not world.server.get("lifetime") or not term or desktop.is_attachment(term):
         raise Refusal("Seat is not a live native Herdr terminal")
-    return rows[0], world.terminals[address]
+    return rows[0], term
 
 
 def owns(term: dict) -> bool:
@@ -134,7 +135,8 @@ def register(args, world: desktop.World, root: Path) -> dict:
     # can spend within it but cannot register a new context to clear a cap.
     home = read_record(desktop.state_dir() / "home.json", {})
     term = world.terminals.get(home.get("terminal"), {})
-    if (term.get("state") != "live" or term.get("labels", {}).get("lantern.desktop") != "home"
+    if (term.get("state") != "live" or desktop.is_attachment(term)
+            or term.get("labels", {}).get("lantern.desktop") != "home"
             or home.get("instance") != desktop.instance_id(desktop.state_dir()) or not owns(term)):
         raise Refusal("Only the Lantern home can register a team")
     if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_. -]*", args.team):

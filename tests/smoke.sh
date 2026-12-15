@@ -58,6 +58,15 @@ if helper_conf_set "$tmp" EVIL 1 2>/dev/null; then
     fail "conf set accepted an unknown key"
 fi
 
+printf '%s\r\n' '# Windows config' '' 'HELPER_AGENT="pi"' 'HELPER_SPAWN_KIND="claude"' >"$tmp"
+helper_parse_conf "$tmp" || fail "parse CRLF config"
+helper_conf_set_keys "$tmp" HELPER_SPAWN_KIND codex || fail "update CRLF config"
+[ "$HELPER_AGENT" = pi ] && [ "$HELPER_SPAWN_KIND" = codex ] || fail "preserve CRLF settings"
+printf 'HELPER_MODEL="bad\rvalue"\r\n' >"$tmp"
+if helper_parse_conf "$tmp" 2>/dev/null; then
+    fail "accepted an embedded carriage return"
+fi
+
 printf '%s\n' 'HELPER_AGENT="devin; rm -rf /"' >"$tmp"
 if helper_parse_conf "$tmp" 2>/dev/null; then
     fail "accepted unsafe value"
@@ -159,6 +168,9 @@ $model_test_python "$root/tests/gemini_models.py" || fail "Gemini model regressi
 $model_test_python "$root/tests/codex_jobs.py" || fail "headless Codex job tests"
 $model_test_python "$root/tests/field_status.py" || fail "Field Status tests"
 $model_test_python "$root/tests/teams.py" || fail "Team transport tests"
+for suite in agent_switch handoff floors tab_copy; do
+    $model_test_python "$root/tests/$suite.py" || fail "Desktop $suite tests"
+done
 $model_test_python "$root/tests/desktop.py" DesktopTests.test_desktop_prompt_includes_manager_rules_with_or_without_kata ||
     fail "desktop launch did not include the shipped manager rules"
 if $model_test_python "$root/bin/desktop.py" unknown-desktop-command >"$tmp" 2>"$err"; then

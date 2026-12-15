@@ -9,6 +9,10 @@ All notable changes to Lantern, by Elves are documented here.
 - Right-click a Herdr desktop tab to copy its terminal ID. On macOS,
   Command-click copies it without switching tabs. Lantern uses copies
   of the layout and its mods. The tab-copy command restores the original.
+- Use `lantern-app switch` to move an explicitly chosen task to a new local
+  provider tab while preserving the source. Save a daily note with
+  `lantern-app handoff` and request goals or Elves reports with
+  `lantern-app floors`. See the [migration guide](README.md#moving-from-the-terminal-plugin).
 
 ### Fixed
 
@@ -16,8 +20,12 @@ All notable changes to Lantern, by Elves are documented here.
   `Copy terminal ID` inline without defining `function tabAddress(`, and
   support braced `case "tab"` blocks with preamble statements when patching
   unpatched personal menu mods.
-- Guard `herdr-app ls` pane iteration when a pane has a `null` terminal (mod
-  panes).
+- Bind generated menu actions to the item displayed when the menu opened.
+- Accept mod panes with a null terminal. Reject incomplete inventories and
+  exclude legacy attachments from native inventory and session actions.
+- Use Desktop directories for standalone onboarding and native paths for
+  team callbacks. Keep saved Gemini defaults readable while blocking
+  unsupported launches, including `apply --keep` and preflight.
 
 ### Removed
 
@@ -25,10 +33,12 @@ All notable changes to Lantern, by Elves are documented here.
   `install.sh`, `open.sh`, `launch.sh`, `evening.sh`, `hsh`, `prompt.md`,
   `herd-workflows.md`, `bin/herdr`, `bin/lantern_session.py`, `bin/goals-floor`,
   `bin/elves-floor`, `bin/launch_guard.py`, `bin/agent-switch`,
-  `bin/agent_switch.py`, `bin/team_observer.py`, `bin/gemini-start-check.py`,
+  `bin/team_observer.py`, `bin/gemini-start-check.py`,
   bridged legacy pane support in `bin/desktop.py`, and legacy 3-pane layout
   setup in `bin/lantern_views.py`). Lantern now targets the Herdr desktop app
   (`herdr-app` and `hc`) directly.
+- Desktop has no automatic evening shutdown, history deletion or event
+  observer. Review cleanup by pane. Team reports use mailbox checkpoints.
 
 ## [0.21.0] - 2026-12-12
 

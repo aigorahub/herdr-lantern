@@ -400,13 +400,13 @@ def fugu_models() -> dict[str, set[str]]:
 
 def check(kind: str, model: str, effort: str) -> int:
     if kind == "gemini":
-        try:
-            payload = model_catalog.gemini_route_info(model + (" " + effort if effort else ""))
-        except (ValueError, OSError) as error:
-            return report_unavailable(kind, model, str(error), None)
-        payload.update(available=None, launchable=True, substitute=None, quota="unknown")
+        # Catalog validation is available in model-route. There is no guarded
+        # Desktop launch path, so even a successful capability probe cannot help.
+        payload = {"kind": kind, "model": model, "available": False, "launchable": False,
+                   "reason": "Gemini seats are unsupported on Desktop", "substitute": None,
+                   "quota": "unknown", "entitlement": "unknown", "inference": "untested"}
         print(json.dumps(payload, separators=(",", ":")))
-        return 0
+        return 3
     if kind == "fugu":
         models = fugu_models()
         if model not in models:

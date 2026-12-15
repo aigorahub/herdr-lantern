@@ -1,6 +1,5 @@
 #!/bin/sh
-# First-run and later spawn-default helper. The lantern chat interviews;
-# this command inventories, writes helper.conf, and marks onboarding done.
+# Only apply writes helper.conf or marks onboarding done.
 #
 #   onboard plan
 #   onboard show
@@ -16,7 +15,7 @@ plugin_root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 plugin_root=$(helper_posix_path "$plugin_root")
 
 usage() {
-    printf '%s\n' "usage: onboard plan|show|apply|doctor" \
+    printf '%s\n' "usage: onboard [--config-dir PATH] [--state-dir PATH] plan|show|apply|doctor" \
         "  apply --kind <kind> [--model <phrase>] [--effort <effort>]" \
         "  apply --keep" \
         "  Grok Build is --kind grok with no --model" >&2
@@ -28,12 +27,12 @@ state_dir=${LANTERN_DESKTOP_STATE_DIR:-${LANTERN_HERD_STATE_DIR:-}}
 while [ $# -gt 0 ]; do
     case $1 in
     --config-dir)
-        [ $# -ge 2 ] || usage
+        [ $# -ge 2 ] && [ -n "$2" ] || usage
         config_dir=$2
         shift 2
         ;;
     --state-dir)
-        [ $# -ge 2 ] || usage
+        [ $# -ge 2 ] && [ -n "$2" ] || usage
         state_dir=$2
         shift 2
         ;;
@@ -43,15 +42,18 @@ while [ $# -gt 0 ]; do
     esac
 done
 
-[ -n "$config_dir" ] || {
-    printf '%s\n' "onboard: set LANTERN_CONFIG_DIR or pass --config-dir" >&2
-    exit 2
-}
-config_dir=$(helper_posix_path "$config_dir")
-if [ -n "$state_dir" ]; then
-    state_dir=$(helper_posix_path "$state_dir")
+# Match desktop.py's Path.home() on native Windows even with a custom Git Bash HOME.
+if [ -z "$config_dir" ] || [ -z "$state_dir" ]; then
+    desktop_home=${HOME:-}
+    if command -v cygpath >/dev/null 2>&1 && [ -n "${USERPROFILE:-}" ]; then
+        desktop_home=$USERPROFILE
+    fi
+    [ -n "$desktop_home" ] || { printf '%s\n' 'onboard: set HOME or pass both directories' >&2; exit 2; }
+    config_dir=${config_dir:-$desktop_home/.config/herdr/plugins/config/aigora.lantern}
+    state_dir=${state_dir:-$desktop_home/.local/state/herdr/plugins/aigora.lantern/desktop}
 fi
-state_dir=${state_dir:-$config_dir/state}
+config_dir=$(helper_posix_path "$config_dir")
+state_dir=$(helper_posix_path "$state_dir")
 conf=$config_dir/helper.conf
 
 load_conf() {
@@ -166,9 +168,6 @@ cmd_apply() {
     fi
     python_cmd=$(helper_detect_python) || { printf '%s\n' "onboard: Python 3 required" >&2; exit 1; }
     $python_cmd "$plugin_root/bin/onboard_apply.py" "$conf" "$kind" "$model" "$effort" || exit 1
-    if [ "$kind" = gemini ]; then
-        printf '%s\n' 'Gemini: requested ID only; CLI may remap. Target pane launcher still needs owner verification.' >&2
-    fi
     helper_onboard_mark "$state_dir" || exit 1
     load_conf || exit 1
     cmd_show
@@ -201,13 +200,17 @@ cmd_doctor() {
         printf '%s\n' "helper.conf: $conf"
         load_conf || failed=1
         printf '%s\n' "spawn: $(helper_spawn_summary)"
+        if [ "$(helper_normalize_spawn_kind "$HELPER_SPAWN_KIND")" = gemini ]; then
+            printf '%s\n' "Gemini seats are unsupported on Desktop. Choose another default with onboard apply --kind."
+            failed=1
+        fi
     else
-        printf '%s\n' "helper.conf: will be seeded on first open"
+        printf '%s\n' "helper.conf: absent. Use onboard apply to save a default."
     fi
     if [ -f "$state_dir/onboarded" ]; then
         printf '%s\n' "onboarded: yes"
     else
-        printf '%s\n' "onboarded: no — first open will ask for a spawn default"
+        printf '%s\n' "onboarded: no"
     fi
     return "$failed"
 }

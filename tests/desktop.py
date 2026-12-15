@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager, redirect_stdout
+from datetime import datetime, timezone
 from itertools import count
 from pathlib import Path
 from types import SimpleNamespace
@@ -60,7 +61,7 @@ class ReadoutHome:
         self.state = state
         self.record = {"terminal": "t1", "instance": "instance", "layout_ready": True}
         self.panes = {"p1": "t1"}
-        self.terminals = {}
+        self.terminals = {"t1": {"address": "t1", "state": "live"}}
         self.starts = {}
         self.live_argv = {}
         self.get_replies = {}
@@ -208,6 +209,99 @@ class DesktopTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             desktop.snapshot(self.inventory(), {})
 
+    def test_ambiguous_mount_and_malformed_core_rows_are_not_safe_inventories(self):
+        for other in ({"pane": "p1", "terminal": None, "mod": "files"},
+                      {"pane": "p3", "terminal": "t1"}):
+            inventory = self.inventory()
+            inventory["spaces"][0]["tabs"].append({"id": "tab2", "name": "other", "terminals": [other]})
+            with self.subTest(other=other), self.assertRaises(RuntimeError):
+                desktop.snapshot(inventory, self.terminals())
+        for status in ([], False, "", 0, {}, {"state": []}, {"app": [], "state": "done"}):
+            terminals = self.terminals()
+            terminals["t1"]["status"] = status
+            with self.subTest(status=status), self.assertRaises(RuntimeError):
+                desktop.snapshot(self.inventory(), terminals)
+        with self.assertRaises(RuntimeError):
+            desktop.terminal_index({"terminals": [{"address": "t3", "parent": "t1", "state": None}]})
+
+    def test_repair_refuses_attached_home_and_saved_or_recovered_readouts_before_mutation(self):
+        for target in ("home", "saved", "recovered"):
+            with self.subTest(target=target), self.readout_home() as home:
+                terminal = home.terminals["t1" if target == "home" else "t2"]
+                terminal["foreground"] = {"argv": ["herdr", "terminal", "attach", "other"]}
+                if target == "saved":
+                    del home.panes["p2"]
+                if target == "recovered":
+                    del home.record["field"]
+                    terminal["labels"] = {"lantern.instance": "instance", "herdr.tab": "tab1",
+                                          "lantern.desktop": "field"}
+                with self.assertRaisesRegex(RuntimeError, "attached"):
+                    desktop.ensure_views(home.record, home.state)
+                self.assertFalse(home.actions)
+
+    def test_malformed_terminal_does_not_clear_pending_review(self):
+        inventory = self.inventory()
+        panes = inventory["spaces"][0]["tabs"][0]["terminals"]
+        with tempfile.TemporaryDirectory() as tmp, patch.object(self, "inventory", return_value=inventory), \
+                patch.object(desktop.subprocess, "run", side_effect=self.core_replies()):
+            state = Path(tmp)
+            now = datetime.now(timezone.utc)
+            prior = desktop.field.live_field(state, str(desktop.READER), 5, now)
+            self.assertEqual([row["pane_id"] for row in desktop.field.pending_rows(prior.rows)], ["p1"])
+            path = state / "field-status-rows.json"
+            saved = path.read_bytes()
+            for fields in ({}, {"terminal": None}, {"terminal": None, "mod": ""},
+                           {"terminal": False}, {"terminal": 0}, {"terminal": ""}, {"terminal": " "},
+                           {"terminal": "t1", "pane": None}):
+                panes[0] = {"pane": "p1", **fields}
+                with self.subTest(fields=fields):
+                    with self.assertRaises(RuntimeError):
+                        desktop.field.live_field(state, str(desktop.READER), 5, now)
+                    self.assertEqual(path.read_bytes(), saved)
+            inventory["spaces"][0]["tabs"][0]["terminals"] = {}
+            with self.assertRaises(RuntimeError):
+                desktop.field.live_field(state, str(desktop.READER), 5, now)
+            self.assertEqual(path.read_bytes(), saved)
+
+    def test_attachments_and_parked_children_are_not_native_seats(self):
+        import codex_resets
+
+        terminals = self.terminals()
+        terminals["t1"].update(pid=100, foreground={
+            "name": "codex", "argv": ["/old/herdr", "terminal", "attach", "old"]})
+        terminals["t2"].update(pid=200, status={"app": "claude", "state": "working"})
+        terminals["t3"] = dict(terminals["t1"], pid=300, parent="t2",
+                               foreground={"argv": [r"C:\Herdr\herdr.exe", "terminal", "attach", "other"]})
+        terminals["t4"] = dict(terminals["t2"], pid=400, parent="t1")
+        terminals["t5"] = dict(terminals["t2"], pid=500, parent="t3")
+        view = desktop.snapshot(self.inventory(), terminals)
+        self.assertEqual([pane["terminal_id"] for pane in view["panes"]], ["t2"])
+        self.assertEqual([agent["terminal_id"] for agent in view["agents"]], ["t2"])
+        self.assertEqual(view["sub_agents"], [])
+        stale = desktop.snapshot(self.inventory(), self.terminals())
+        world = desktop.World({"lifetime": "one"}, stale, terminals)
+        with self.assertRaises(codex_resets.Refusal):
+            codex_resets.terminal(world, "t1")
+        listing = [dict(terminals[t], address=t) for t in ("t1", "t2", "t3")]
+        with patch.object(desktop, "core", return_value={"terminals": listing}):
+            self.assertEqual(set(system_resources.agent_roots()), {200})
+
+    def test_open_does_not_adopt_or_relabel_an_attached_or_ambiguous_home(self):
+        home = {"address": "t1", "state": "live", "foreground": {"name": "codex"}}
+        attached = dict(home, argv=["/bin/sh", "-ic", '"$@"; exec "$0" -i', "/bin/sh",
+                                    "herdr", "terminal", "attach", "old"])
+        for listing in ([attached], [home, home], {}):
+            with self.subTest(listing=listing), tempfile.TemporaryDirectory() as tmp, \
+                    patch.dict(os.environ, LANTERN_DESKTOP_STATE_DIR=tmp, LANTERN_CONFIG_DIR=tmp), \
+                    patch.object(desktop, "run", return_value='{"spaces": []}') as invoke, \
+                    patch.object(desktop, "core", return_value={"terminals": listing}), \
+                    patch.object(desktop, "app", side_effect=AssertionError("unexpected app action")), \
+                    patch.object(desktop, "ensure_views", side_effect=AssertionError("unexpected layout change")):
+                (Path(tmp) / "home.json").write_text(json.dumps({"terminal": "t1", "helper_binary": "codex"}))
+                with self.assertRaises(RuntimeError):
+                    desktop.open_home()
+                invoke.assert_called_once_with([desktop.APP, "ls"])
+
     def core_replies(self, *responses):
         def run(argv, **kwargs):
             if argv[1:] == ["ls"]:
@@ -225,6 +319,18 @@ class DesktopTests(unittest.TestCase):
             world = desktop.read_world()
             self.assertEqual(world.server, desktop.server_identity(2))
         self.assertEqual([agent["pane_id"] for agent in world.view["agents"]], ["p1"])
+
+    def test_desktop_reads_utf8_paths_when_system_encoding_is_ansi(self):
+        path = "C:/Users/Renée/🔥"
+
+        def reply(argv, **kwargs):
+            output = path if argv[1:] == ["ls"] else json.dumps({"id": 1, "result": {"cwd": path}}, ensure_ascii=False)
+            decoded = output.encode("utf-8").decode(kwargs.get("encoding") or "cp1252")
+            return subprocess.CompletedProcess(argv, 0, decoded, "")
+
+        with patch.object(desktop.subprocess, "run", side_effect=reply):
+            self.assertEqual(desktop.run([desktop.APP, "ls"]), path)
+            self.assertEqual(desktop.core("terminal.get", terminal="t1")["cwd"], path)
 
     def test_finished_pane_is_left_out_and_an_unknown_terminal_still_fails_the_read(self):
         inventory = self.inventory()
@@ -267,6 +373,12 @@ class DesktopTests(unittest.TestCase):
         with patch.object(desktop.subprocess, "run", side_effect=no_pid), \
                 self.assertRaisesRegex(RuntimeError, "identity unavailable"):
             desktop.server_identity(2)
+        valid = '{"id":1,"result":{}}'
+        for line in ("", "not json", "[]", '{"id":"1","result":{}}', '{"id":true,"result":{}}',
+                     '{"id":1,"result":null}', '{"id":1,"error":null}', valid + "\n" + valid):
+            with self.subTest(line=line), patch.object(desktop.subprocess, "run", side_effect=self.core_replies(line)), \
+                    self.assertRaises(RuntimeError):
+                desktop.core("server.status")
 
     def test_desktop_tools_are_found_when_path_lacks_the_user_folders(self):
         with tempfile.TemporaryDirectory() as home:

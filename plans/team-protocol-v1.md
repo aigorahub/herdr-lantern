@@ -102,10 +102,9 @@ Capture subprocess output, use closed stdin and a timeout. Do not retry an
 ambiguous post with a new message ID. No executable or callback configuration
 from a worker report can overwrite driver configuration.
 
-Herdr observation is separate: `team-mailbox observe --socket PATH --pane ID
---seconds 10`. It uses only `events.subscribe` and `session.snapshot`. It returns
-bounded event hints and a snapshot for reconciliation. It never wakes a model.
-An unsupported socket platform or failed socket connection returns an explicit
-error so the existing CLI monitor remains available. The code can be
-`socket_platform_unsupported` or `observer_connect_failed`, depending on the
-Python runtime and transport. Neither error grants automatic wake support.
+Check the commands listed by `team-mailbox capabilities` before using an optional
+operation. Desktop uses checkpoint delivery. For older clients, the retired
+`observe --socket PATH --pane ID --seconds 10` request returns a nonzero exit and
+`{"error":"socket_platform_unsupported","protocol":1}` without opening a socket.
+Use `lantern-app snapshot` for local status and continue pulling messages at
+checkpoints. A status change alone cannot acknowledge a message or wake an agent.

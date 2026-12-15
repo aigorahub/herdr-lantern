@@ -92,7 +92,7 @@ def native_command(argv: list[str]) -> list[str] | str:
 
 
 def run(argv: list[str], timeout: float = 15) -> str:
-    result = subprocess.run(native_command(argv), capture_output=True, text=True, timeout=timeout, check=False)
+    result = subprocess.run(native_command(argv), capture_output=True, encoding="utf-8", timeout=timeout, check=False)
     if result.returncode:
         raise RuntimeError(field.clean(result.stderr or result.stdout or f"{argv[0]} failed", 400))
     return result.stdout
@@ -103,21 +103,29 @@ def core_calls(calls: list[tuple[str, dict]], timeout: float = 10) -> list[dict]
     requests = [{"jsonrpc": "2.0", "id": index, "method": method, "params": params}
                 for index, (method, params) in enumerate(calls, 1)]
     proc = subprocess.run(native_command([HC, "connect"]), input="".join(json.dumps(r) + "\n" for r in requests),
-                          capture_output=True, text=True, timeout=timeout, check=False)
+                          capture_output=True, encoding="utf-8", timeout=timeout, check=False)
     if proc.returncode:
-        raise RuntimeError(field.clean(proc.stderr, 300))
-    responses = {}
-    for line in proc.stdout.splitlines():
-        if line.strip():
+        raise RuntimeError(field.clean(proc.stderr or "hc connect failed", 300))
+
+    def decode() -> list[dict]:
+        responses = {}
+        for line in proc.stdout.split("\n"):
+            if not line.strip():
+                continue
             response = json.loads(line)
-            responses[response.get("id")] = response
-    results = []
-    for index in range(1, len(calls) + 1):
-        response = responses[index]
-        if "error" in response:
-            raise CoreError(response["error"])
-        results.append(response["result"])
-    return results
+            index = response.get("id")
+            if type(index) is not int or not 1 <= index <= len(calls) or index in responses:
+                raise RuntimeError("Herdr core returned an unexpected reply ID")
+            if "error" in response:
+                if "result" in response or not isinstance(response["error"], dict):
+                    raise RuntimeError("Herdr core returned an unexpected reply")
+                raise CoreError(response["error"])
+            if not isinstance(response.get("result"), dict):
+                raise RuntimeError("Herdr core returned an unexpected reply")
+            responses[index] = response["result"]
+        return [responses[index] for index in range(1, len(calls) + 1)]
+
+    return boundary_errors(decode)
 
 
 def core(method: str, **params) -> dict:
@@ -168,6 +176,99 @@ def server_identity(timeout: float) -> dict:
     return boundary_errors(lambda: core_identity(core_calls([("server.status", {})], timeout)[0]))
 
 
+def inventory_id(row: dict, key: str) -> str:
+    value = row.get(key) if isinstance(row, dict) else None
+    if not isinstance(value, str) or not value or not value.isprintable() or any(c.isspace() for c in value):
+        raise RuntimeError(f"Invalid desktop {key} identity")
+    return value
+
+
+def inventory_rows(parent: dict, key: str) -> list[dict]:
+    # Even an empty object iterates like an empty list. A partial read must
+    # never erase a pending review or count as proof of closure.
+    rows = parent.get(key) if isinstance(parent, dict) else None
+    if not isinstance(rows, list):
+        raise RuntimeError(f"Invalid desktop {key} inventory")
+    for row in rows:
+        inventory_id(row, "pane" if key == "terminals" else "id")
+    return rows
+
+
+def pane_terminal(pane: dict) -> str | None:
+    mod = pane.get("mod")
+    if "terminal" in pane and pane["terminal"] is None and isinstance(mod, str) and mod.strip():
+        return None
+    return inventory_id(pane, "terminal")
+
+
+def inventory_spaces(inventory: dict) -> list[dict]:
+    # Actions address a pane or tab directly. A matching terminal alone
+    # cannot disambiguate two mounts claiming the same target ID.
+    spaces = inventory_rows(inventory, "spaces")
+    seen = set()
+
+    def unique(kind: str, identity: str) -> None:
+        if (kind, identity) in seen:
+            raise RuntimeError(f"Ambiguous desktop {kind} identity")
+        seen.add((kind, identity))
+
+    for space in spaces:
+        unique("space", space["id"])
+        for tab in inventory_rows(space, "tabs"):
+            unique("tab", tab["id"])
+            for pane in inventory_rows(tab, "terminals"):
+                unique("pane", pane["pane"])
+                address = pane_terminal(pane)
+                if address is not None:
+                    unique("terminal", address)
+    return spaces
+
+
+def terminal_status(terminal: dict) -> dict:
+    status = terminal.get("status")
+    if status is None:
+        return {}
+    # An identified agent without a state stays visible as unknown.
+    if (not isinstance(status, dict) or not isinstance(status.get("app", ""), str)
+            or not (status.get("app") or status.get("state"))
+            or ("state" in status and (not isinstance(status["state"], str) or not status["state"]))):
+        raise RuntimeError("Unsupported core status format")
+    return status
+
+
+def terminal_index(listing: dict) -> dict[str, dict]:
+    rows = listing.get("terminals")
+    if not isinstance(rows, list):
+        raise RuntimeError("Invalid core terminal inventory")
+    terminals = {inventory_id(t, "address"): t for t in rows}
+    if len(terminals) != len(rows):
+        raise RuntimeError("Ambiguous core terminal identity")
+    for terminal in rows:
+        if terminal.get("state") not in ("live", "finished"):
+            raise RuntimeError("Invalid core terminal state")
+        if terminal.get("parent") is not None:
+            inventory_id(terminal, "parent")
+        terminal_status(terminal)
+    return terminals
+
+
+def is_attachment(terminal: dict) -> bool:
+    # An attached terminal can relay an agent's status, even its program name.
+    # Neither the connection nor its client process identifies a native seat.
+    foreground = terminal.get("foreground")
+    for source in (foreground, terminal):
+        argv = source.get("argv") if isinstance(source, dict) else None
+        if not isinstance(argv, list) or not argv:
+            continue
+        argv = wrapped_argv(argv) or argv
+        if not isinstance(argv[0], str):
+            continue
+        program = argv[0].replace("\\", "/").rsplit("/", 1)[-1].casefold()
+        if program in ("herdr", "herdr.exe") and ("terminal", "attach") in zip(argv[1:], argv[2:]):
+            return True
+    return False
+
+
 def read_world(seconds: float = READ_SECONDS) -> World:
     """Read the app's layout and core's terminals within one deadline."""
     end = time.monotonic() + seconds
@@ -181,12 +282,12 @@ def read_world(seconds: float = READ_SECONDS) -> World:
     def read() -> World:
         inventory = json.loads(run([APP, "ls"], left()))
         status, listing = core_calls([("server.status", {}), ("terminal.list", {})], left())
-        terminals = {t["address"]: t for t in listing["terminals"]}
+        terminals = terminal_index(listing)
         # The live list leaves out finished terminals, which pile up. Ask only about the
         # ones a pane still shows; one core does not know stays missing and fails the read.
-        missing = [pane["terminal"] for space in inventory["spaces"] if not space.get("machine")
+        missing = [address for space in inventory_spaces(inventory) if not space.get("machine")
                    for tab in space["tabs"] for pane in tab["terminals"]
-                   if pane.get("terminal") and pane["terminal"] not in terminals]
+                   if (address := pane["terminal"]) is not None and address not in terminals]
         if missing:
             try:
                 found = core_calls([("terminal.get", {"terminal": address}) for address in missing], left())
@@ -194,7 +295,10 @@ def read_world(seconds: float = READ_SECONDS) -> World:
                 if exc.kind != "not_found":
                     raise
                 found = []
-            terminals.update((terminal["address"], terminal) for terminal in found)
+            for address, terminal in zip(missing, found):
+                if inventory_id(terminal, "address") != address:
+                    raise RuntimeError("Core returned a different terminal")
+                terminals[address] = terminal
         return World(core_identity(status), snapshot(inventory, terminals), terminals)
     return boundary_errors(read)
 
@@ -203,10 +307,12 @@ def sub_agent_parent_tab(address: str, parent: object, terminals: dict[str, dict
                          pane_tabs: dict[str, tuple[str, str]]) -> tuple[str, str] | None:
     visited = {address}
     while isinstance(parent, str) and parent and "/" not in parent and parent not in visited:
+        terminal = terminals.get(parent)
+        if isinstance(terminal, dict) and is_attachment(terminal):
+            return None
         if parent in pane_tabs:
             return pane_tabs[parent]
         visited.add(parent)
-        terminal = terminals.get(parent)
         parent = terminal.get("parent") if isinstance(terminal, dict) else None
     return None
 
@@ -216,7 +322,7 @@ def sub_agent_rows(terminals: dict[str, dict], pane_tabs: dict[str, tuple[str, s
     for address, terminal in terminals.items():
         if not isinstance(address, str) or not address or "/" in address or address in pane_tabs:
             continue
-        if not isinstance(terminal, dict) or terminal.get("state") != "live":
+        if not isinstance(terminal, dict) or terminal.get("state") != "live" or is_attachment(terminal):
             continue
         status = terminal.get("status")
         app = status.get("app") if isinstance(status, dict) else None
@@ -246,7 +352,7 @@ def sub_agent_rows(terminals: dict[str, dict], pane_tabs: dict[str, tuple[str, s
 def snapshot(inventory: dict, terminals: dict[str, dict]) -> dict:
     result = {"workspaces": [], "tabs": [], "agents": [], "panes": []}
     pane_tabs = {}
-    for space in inventory["spaces"]:
+    for space in inventory_spaces(inventory):
         if space.get("machine"):
             continue
         label = "Lantern" if space["name"].lower() in {"lantern", "🔥 lantern"} else space["name"]
@@ -254,8 +360,8 @@ def snapshot(inventory: dict, terminals: dict[str, dict]) -> dict:
         for tab in space["tabs"]:
             result["tabs"].append({"tab_id": tab["id"], "workspace_id": space["id"], "label": tab["name"]})
             for pane in tab["terminals"]:
-                address = pane.get("terminal")
-                if not address:
+                address = pane["terminal"]
+                if address is None:
                     continue
                 pane_tabs[address] = (tab["id"], space["id"])
                 terminal = terminals.get(address)
@@ -263,9 +369,9 @@ def snapshot(inventory: dict, terminals: dict[str, dict]) -> dict:
                     continue  # Its program ended, so the pane holds no agent until it is closed.
                 if not terminal or terminal.get("state") != "live":
                     raise RuntimeError(f"Terminal {address} changed during the read; retry")
-                status = terminal.get("status") or {}
-                if not isinstance(status, dict):
-                    raise RuntimeError("Unsupported core status format")
+                if is_attachment(terminal):
+                    continue
+                status = terminal_status(terminal)
                 row = {"pane_id": pane["pane"], "terminal_id": address, "tab_id": tab["id"],
                        "workspace_id": space["id"], "agent_status": status.get("state") or "unknown",
                        "cwd": terminal["cwd"], "name": terminal.get("name"),
@@ -304,6 +410,8 @@ def wrapped_child(parent: object, argv: list[str]) -> int | None:
 
 
 def native_process(terminal: dict) -> dict:
+    if is_attachment(terminal):
+        return {}
     fg = dict(terminal.get("foreground") or {})
     if not fg:
         return fg
@@ -355,7 +463,6 @@ def read_config(path: Path) -> dict[str, str]:
     keys = ["HELPER_AGENT", "HELPER_MODEL", "HELPER_PROVIDER", "HELPER_EFFORT", "HELPER_CWD",
             "HELPER_SPAWN_KIND", "HELPER_SPAWN_MODEL", "HELPER_SPAWN_EFFORT", "HELPER_PERMISSION", "HELPER_EXTRA_ARGS",
             "HELPER_KATA_PROJECT"]
-    # The legacy parser is the configuration contract for both backends.
     script = '. "$1"; helper_parse_conf "$2" || exit 1; printf "%s\\0" ' + " ".join('"$' + key + '"' for key in keys)
     values = run(["sh", "-c", script, "lantern-config", str(ROOT / "lib.sh"), str(path)]).split("\0")
     return dict(zip(keys, values))
@@ -473,10 +580,10 @@ def chat() -> int | None:
 
 
 def locate(inventory: dict, address: str) -> tuple[dict, dict, dict] | None:
-    for space in inventory["spaces"]:
+    for space in inventory_spaces(inventory):
         for tab in space["tabs"]:
             for pane in tab["terminals"]:
-                if pane.get("terminal") == address:
+                if pane["terminal"] is not None and pane["terminal"] == address:
                     return space, tab, pane
     return None
 
@@ -760,15 +867,13 @@ def view_layout(tab_id: str) -> tuple[dict, dict, list[dict]]:
 
 
 def ensure_views(record: dict, state: Path) -> list[str]:
-    terminals = {t["address"]: t for t in core("terminal.list")["terminals"]}
+    terminals = terminal_index(core("terminal.list"))
     inventory = json.loads(run([APP, "ls"]))
     location = locate(inventory, record["terminal"])
-    if not location:
-        raise RuntimeError("The saved Lantern terminal has no app pane")
+    if (not location or location[0].get("machine")
+            or terminals.get(record["terminal"], {}).get("state") != "live"):
+        raise RuntimeError("The saved Lantern terminal has no live local app pane")
     space, tab, pane = location
-    record.update(space=space["id"], tab=tab["id"], pane=pane["pane"])
-    field.write_json(state / "home.json", record)
-    field.write_json(state / "views.json", {"home_pane_id": pane["pane"]})
 
     def focus_home() -> None:
         app("space.move", id=record["space"], index=1)
@@ -780,6 +885,11 @@ def ensure_views(record: dict, state: Path) -> list[str]:
              and labels.get("lantern.desktop") in DESKTOP_VIEWS]
     known = {record["terminal"], *(t["address"] for t, _ in owned)}
     known.update(record[role]["terminal"] for role in DESKTOP_VIEWS if record.get(role))
+    if any(is_attachment(terminals[address]) for address in known if address in terminals):
+        raise RuntimeError("Lantern home or readout is an attached terminal. Leave its layout unchanged.")
+    record.update(space=space["id"], tab=tab["id"], pane=pane["pane"])
+    field.write_json(state / "home.json", record)
+    field.write_json(state / "views.json", {"home_pane_id": pane["pane"]})
     _, _, blocks = view_layout(tab["id"])
     mounted_ids = {node.get("content", {}).get("terminal") for node in blocks}
     if len(mounted_ids) != len(blocks) or not mounted_ids <= known:
@@ -897,8 +1007,8 @@ def open_home() -> dict:
     try:
         config = read_config(config_dir() / "helper.conf")
         instance = instance_id(state)
-        inventory = json.loads(run([APP, "ls"]))
-        terminals = core("terminal.list")["terminals"]
+        spaces = inventory_spaces(json.loads(run([APP, "ls"])))
+        terminals = terminal_index(core("terminal.list")).values()
         record = field.read_json(state / "home.json", {})
         if record.get("instance") not in (None, instance):
             raise RuntimeError("This state directory belongs to another configuration; select a separate desktop state directory")
@@ -910,6 +1020,8 @@ def open_home() -> dict:
             if len(candidates) > 1:
                 raise RuntimeError("Multiple Lantern homes match this instance; preserve them")
             home = candidates[0] if candidates else None
+        if home and is_attachment(home):
+            raise RuntimeError("The saved Lantern home is an attached terminal. Select a separate desktop state directory")
         binary = record.get("helper_binary") or (home or {}).get("labels", {}).get("lantern.helper")
         if home and (active_helper(home, config, binary) or starting(home, state)):
             if record.get("terminal") != home["address"]:
@@ -928,7 +1040,7 @@ def open_home() -> dict:
                 labels.append("herdr-kata.agent=")
             run(labels)
         argv = desktop_launch("chat", str(state), str(config_dir()))
-        space = next((s for s in inventory["spaces"] if s["name"].lower() in {"lantern", "🔥 lantern"}
+        space = next((s for s in spaces if s["name"].lower() in {"lantern", "🔥 lantern"}
                       and not s.get("machine")), None)
         if space:
             made = app("tab.new", space=space["id"], name="Lantern", folder=str(state), argv=argv)
@@ -1019,6 +1131,15 @@ def main() -> int:
             install_launchers()
         elif command == "tab-copy":
             print(json.dumps(tab_copy_command(args)))
+        elif command == "switch":
+            import agent_switch
+            return agent_switch.main(args)
+        elif command == "handoff":
+            import handoff
+            return handoff.main(args)
+        elif command == "floors":
+            import floors
+            return floors.main(args)
         elif command == "snapshot":
             print(json.dumps(read_world().view))
         elif command == "open":
@@ -1038,7 +1159,7 @@ def main() -> int:
                 os.environ["HERDR_PANE_ID"] = record["pane"]
             watch_readout(watcher_args(command, state_dir(), sys.executable))
         else:
-            raise RuntimeError("Usage: lantern-app [open|install|tab-copy|snapshot|chat|field|system|usage|read-model]")
+            raise RuntimeError("Usage: lantern-app [open|install|tab-copy|snapshot|switch|handoff|floors|chat|field|system|usage|read-model]")
         return 0
     except (RuntimeError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         print("lantern-app: " + field.clean(exc, 400), file=sys.stderr)

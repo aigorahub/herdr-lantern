@@ -123,7 +123,7 @@ def attempt(action):
 
 
 def confirm_on(second: desktop.World, first: desktop.World, pane: str, checked: dict) -> dict:
-    """Confirm a desktop check on a fresh read of the same pane, terminal, and legacy bridge."""
+    """Confirm a desktop check on a fresh read of the same pane and terminal."""
     def read_after() -> dict:
         if desktop.pane_route(second, pane) != desktop.pane_route(first, pane):
             raise RuntimeError("The pane's terminal changed during the scan")

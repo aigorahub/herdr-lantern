@@ -342,11 +342,22 @@ class Mailbox:
             return {"actor_id": actor["actor_id"], "status": "retired"}
 
 
+class MailboxParser(argparse.ArgumentParser):
+    def error(self, message):
+        # Protocol clients parse stdout on failures too. Never echo arguments.
+        raise MailboxError("invalid_arguments")
+
+
 def parser():
-    p = argparse.ArgumentParser(description=__doc__)
+    p = MailboxParser(description=__doc__)
     p.add_argument("--state-dir", default=os.environ.get("LANTERN_HERD_STATE_DIR"))
     commands = p.add_subparsers(dest="command", required=True)
     commands.add_parser("capabilities")
+    # Older protocol-1 monitors expect a JSON fallback, even without a state dir.
+    observe = commands.add_parser("observe", help="retired on Desktop, returns a protocol error")
+    observe.add_argument("--socket")
+    observe.add_argument("--pane", action="append")
+    observe.add_argument("--seconds")
     reg = commands.add_parser("register")
     reg.add_argument("--input", required=True)
     reg.add_argument("--output", required=True)
@@ -367,9 +378,11 @@ def parser():
 
 
 def main(argv=None):
-    args = parser().parse_args(argv)
     box = None
     try:
+        args = parser().parse_args(argv)
+        if args.command == "observe":
+            raise MailboxError("socket_platform_unsupported")
         if args.command == "capabilities":
             result = {"protocol": PROTOCOL, "delivery": "checkpoint", "automatic_wake": False,
                       "max_message_bytes": MAX_BYTES, "max_claimed_bytes": MAX_REPLY_BYTES,

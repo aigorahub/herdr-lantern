@@ -51,7 +51,10 @@ helper_parse_conf() {
     # values fail. Does not source the file.
     _helper_conf=$1
     _helper_line=
+    _helper_cr=$(printf '\r')
     while IFS= read -r _helper_line || [ -n "$_helper_line" ]; do
+        # Accept Windows line endings without allowing CR inside a value.
+        _helper_line=${_helper_line%"$_helper_cr"}
         case $_helper_line in
         '' | \#*) continue ;;
         esac
@@ -217,7 +220,7 @@ helper_list_helpers() {
     # Prints the helper CLIs on PATH, space-separated, or nothing.
     _helper_list=
     _helper_cand=
-    for _helper_cand in agent devin claude codex grok pi gemini; do
+    for _helper_cand in agent devin claude codex grok pi; do
         if command -v "$_helper_cand" >/dev/null 2>&1; then
             if [ -n "$_helper_list" ]; then
                 _helper_list="$_helper_list $_helper_cand"

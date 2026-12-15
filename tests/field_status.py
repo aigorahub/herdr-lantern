@@ -654,13 +654,17 @@ class ReapTests(unittest.TestCase):
                             return '{"spaces": null}'
                         if scenario == "missing-tab":
                             del layout["spaces"][0]["tabs"][0]["id"]
+                        if scenario == "ambiguous-pane":
+                            layout["spaces"][0]["tabs"][1]["terminals"][0]["pane"] = "target"
                         if scenario == "moved":
                             layout["spaces"][0]["tabs"][0]["id"] = "moved-tab"
+                    elif scenario == "malformed-after-close":
+                        del layout["spaces"][0]["tabs"][0]["terminals"][0]["terminal"]
                     return json.dumps(layout)
                 if argv[:3] == [desktop.APP, "do", "pane.close"]:
                     pane = json.loads(argv[3])["pane"]
                     closes.append(pane)
-                    if scenario != "pending":
+                    if scenario not in ("pending", "malformed-after-close"):
                         del panes[pane]
                     return "null" if scenario == "null-close" and pane == "target" else "{}"
                 raise AssertionError(argv)
@@ -671,6 +675,8 @@ class ReapTests(unittest.TestCase):
                     world_reads += 1
                     if scenario == "changed" and world_reads > 1 and not closes:
                         terminals["t1"]["status_ms"] = 2
+                    if scenario == "attached" and world_reads > 1:
+                        terminals["t1"]["foreground"]["argv"] = [str(state / "herdr"), "terminal", "attach", "old"]
                 return desktop.World({}, desktop.snapshot(inventory(), terminals), terminals)
 
             def run(*args):
@@ -742,11 +748,14 @@ class ReapTests(unittest.TestCase):
             ("cursor", 0, ["target"], "closed target "),
             ("other-program", 0, [], "foreground is not the agent"),
             ("changed", 0, [], "changed since listing"),
+            ("attached", 0, [], "changed since listing"),
             ("moved", 0, [], "changed since listing"),
             ("missing-spaces", 1, ["next"], "failed target "),
             ("null-spaces", 1, ["next"], "failed target "),
             ("missing-tab", 1, ["next"], "failed target "),
+            ("ambiguous-pane", 1, [], "failed target "),
             ("null-close", 1, ["target", "next"], "failed target "),
+            ("malformed-after-close", 1, ["target"], "failed target "),
             ("pending", 1, ["target"], "close still pending"),
         )
         for scenario, code, expected_closes, phrase in cases:

@@ -589,7 +589,7 @@ def running_children(terminals: dict[str, dict]) -> dict[str, str]:
     return children
 
 
-def reap_skip_reason(row: dict, agent: dict, field: Field, keep: dict, children: dict[str, str]) -> str:
+def reap_skip_reason(row: dict, field: Field, keep: dict, children: dict[str, str]) -> str:
     pane, terminal_id = row["pane_id"], row["terminal_id"]
     terminal = field.world.terminals.get(terminal_id, {}) if field.world is not None else {}
     labels = terminal.get("labels")
@@ -614,12 +614,11 @@ def reap_skip_reason(row: dict, agent: dict, field: Field, keep: dict, children:
 
 
 def reap_plan(field: Field, keep: dict) -> list[tuple[dict, str, str]]:
-    agents = {clean(agent.get("pane_id")): agent for agent in field.agents}
     children = running_children(field.world.terminals) if field.world is not None else {}
     plan = []
     for row in field.rows:
         if row["has_agent"]:
-            reason = reap_skip_reason(row, agents.get(row["pane_id"], {}), field, keep, children)
+            reason = reap_skip_reason(row, field, keep, children)
             plan.append((row, "skip" if reason else "close", reason))
     return plan
 

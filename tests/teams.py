@@ -8,7 +8,6 @@ import os
 from pathlib import Path
 import sqlite3
 import shutil
-import socket
 import stat
 import subprocess
 import sys
@@ -83,27 +82,53 @@ class Mailbox(unittest.TestCase):
     def receive(self, credential):
         return self.invoke("receive", "--actor", credential, "--limit", "20")
 
-    @unittest.skipUnless(os.name == "nt", "Windows native callback path contract")
-    def test_windows_callback_paths_round_trip_through_shell(self):
-        # Exercise the same path conversion used by desktop wrappers before persisting JSON.
-        # PATH can name the WSL bash stub when tests start from PowerShell.
-        git = Path(shutil.which("git")).resolve()
-        shells = [parent / "bin" / "bash.exe" for parent in git.parents]
-        bash = next((path for path in shells if path.is_file()), None)
-        self.assertIsNotNone(bash, "Git for Windows bash is required")
-        for target in (CLI, self.state):
-            posix = subprocess.run([str(bash), "-lc", 'cygpath -u "$1"', "path", str(target)],
-                                   capture_output=True, text=True, check=True).stdout.strip()
-            native = subprocess.run([str(bash), "-lc", '. "$1"; helper_native_path "$2"',
-                                     "path", str(ROOT / "lib.sh"), posix],
-                                    capture_output=True, text=True, check=True).stdout.strip()
-            persisted = json.loads(json.dumps({"path": native}))["path"]
-            self.assertTrue(Path(persisted).is_absolute())
-            self.assertEqual(Path(persisted).resolve(), target.resolve())
-            if target == CLI:
-                result = subprocess.run([sys.executable, persisted, "capabilities"],
-                                        capture_output=True, text=True, check=True)
-                self.assertEqual(json.loads(result.stdout)["protocol"], 1)
+    def test_desktop_exports_native_callback_paths_through_shell(self):
+        # Run the chat entry point with a local helper that only reports its
+        # callback paths. A Windows child must be able to reopen those paths.
+        binary = self.root / "helper"
+        binary.mkdir()
+        probe = binary / "report.py"
+        probe.write_text("import json, os\nprint(json.dumps([os.environ['LANTERN_TEAM_MAILBOX'], "
+                         "os.environ['LANTERN_TEAM_STATE_DIR']]))\n", encoding="utf-8")
+        if os.name == "nt":
+            git = Path(shutil.which("git")).resolve()
+            shell = next(parent / "bin/bash.exe" for parent in git.parents if (parent / "bin/bash.exe").is_file())
+            helper = binary / "pi.cmd"
+            helper.write_text('@echo off\n"%REPORT_PYTHON%" "%REPORT_SCRIPT%"\n')
+        else:
+            shell = Path("/bin/sh")
+            helper = binary / "pi"
+            helper.write_text('#!/bin/sh\nexec "$REPORT_PYTHON" "$REPORT_SCRIPT"\n')
+            helper.chmod(0o700)
+        config = self.root / "chat config"
+        config.mkdir()
+        (config / "helper.conf").write_text('HELPER_AGENT="pi"\n')
+        state = self.root / "chat state"
+        env = dict(os.environ, REPORT_PYTHON=sys.executable, REPORT_SCRIPT=str(probe),
+                   PATH=os.pathsep.join((str(binary), str(shell.parent), os.environ["PATH"])))
+        self.assertEqual(Path(shutil.which("pi", path=env["PATH"])), helper)
+        # Git Bash hands the POSIX state path to native Python, just like a wrapper.
+        command = ('state="$3"; if command -v cygpath >/dev/null; then state=$(cygpath -u "$3"); fi; '
+                   'exec "$1" "$2" chat "$state" "$4"')
+        result = subprocess.run([str(shell), "-c", command, "check", sys.executable,
+                                 str(ROOT / "bin/desktop.py"), str(state), str(config)],
+                                cwd=self.root, env=env, capture_output=True, text=True, timeout=20)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        mailbox, private = json.loads(result.stdout)
+        for native, target in ((mailbox, CLI), (private, state)):
+            self.assertTrue(Path(native).is_absolute())
+            self.assertEqual(Path(native).resolve(), target.resolve())
+        self.assertTrue((Path(private) / "workdir" / "AGENTS.md").is_file())
+        result = subprocess.run([sys.executable, mailbox, "capabilities"],
+                                capture_output=True, text=True, check=True)
+        self.assertEqual(json.loads(result.stdout)["protocol"], 1)
+
+    def test_retired_observer_returns_protocol_fallback_without_opening_state(self):
+        result = self.invoke("observe", "--socket", "old", "--pane", "p1", "--seconds", "10",
+                             state=False, ok=False)
+        self.assertEqual(result, {"protocol": 1, "error": "socket_platform_unsupported"})
+        self.assertNotIn("observe", self.invoke("capabilities", state=False)["commands"])
+        self.assertFalse(self.state.exists())
 
     def test_capabilities_do_not_need_state(self):
         value = self.invoke("capabilities", state=False)

@@ -122,14 +122,15 @@ class GeminiModels(unittest.TestCase):
             with self.subTest(phrase=phrase), self.assertRaises(route.RouteError):
                 route.gemini_route(phrase)
 
-    def test_preflight_does_not_claim_available_or_substitute(self):
+    def test_preflight_refuses_even_a_validated_gemini_route_on_desktop(self):
         out = io.StringIO()
         with redirect_stdout(out):
             code = preflight.check('gemini', 'gemini-3.8-flash', '')
-        self.assertEqual(code, 0)
+        self.assertEqual(code, 3)
         result = json.loads(out.getvalue())
-        self.assertIsNone(result['available'])
-        self.assertTrue(result['launchable'])
+        self.assertIs(result['available'], False)
+        self.assertIs(result['launchable'], False)
+        self.assertIn('desktop', result['reason'].lower())
         self.assertIsNone(result['substitute'])
         self.assertEqual(result['entitlement'], 'unknown')
 
@@ -173,18 +174,63 @@ class GeminiModels(unittest.TestCase):
         self.assertEqual(applied.returncode, 0, applied.stderr)
         self.assertTrue((state / "onboarded").exists())
 
-    def test_onboard_requires_explicit_validated_gemini(self):
+    def test_standalone_onboard_uses_desktop_paths_without_seeding_on_read(self):
+        home = self.root / 'new user'
+        home.mkdir()
+        env = dict(os.environ, HOME=str(home), USERPROFILE=str(home))
+        for key in ('LANTERN_CONFIG_DIR', 'LANTERN_DESKTOP_STATE_DIR', 'LANTERN_HERD_STATE_DIR'):
+            env.pop(key, None)
+        conf = home / '.config/herdr/plugins/config/aigora.lantern/helper.conf'
+        marker = home / '.local/state/herdr/plugins/aigora.lantern/desktop/onboarded'
+        cli = ['sh', str(ROOT / 'bin/onboard')]
+        show = subprocess.run([*cli, 'show'], env=env, capture_output=True, text=True)
+        self.assertEqual(show.returncode, 0, show.stderr)
+        self.assertIn('onboarded: no', show.stdout)
+        doctor = subprocess.run([*cli, 'doctor'], env=env, capture_output=True, text=True)
+        self.assertIn('onboarded: no', doctor.stdout)
+        self.assertNotIn('gemini', next(line for line in doctor.stdout.splitlines() if line.startswith('helpers:')))
+        self.assertFalse(conf.exists())
+        self.assertFalse(marker.exists())
+        saved = subprocess.run([*cli, 'apply', '--kind', 'codex'], env=env, capture_output=True, text=True)
+        self.assertEqual(saved.returncode, 0, saved.stderr)
+        self.assertIn('HELPER_SPAWN_KIND="codex"', conf.read_text())
+        self.assertTrue(marker.is_file())
+
+    def test_onboard_refuses_gemini_without_changing_saved_default_or_state(self):
         conf = self.root / 'conf'
-        env = dict(os.environ, LANTERN_CONFIG_DIR=str(conf))
-        bad = subprocess.run(['sh', str(ROOT / 'bin/onboard'), 'apply', '--kind', 'gemini'], env=env, capture_output=True, text=True)
-        self.assertNotEqual(bad.returncode, 0)
-        inventory = subprocess.run(['sh', str(ROOT / 'bin/onboard'), 'apply', '--kind', 'gemini',
-                                    '--model', 'list'], env=env, capture_output=True, text=True)
-        self.assertNotEqual(inventory.returncode, 0)
-        self.assertFalse((conf / "state/onboarded").exists())
-        good = subprocess.run(['sh', str(ROOT / 'bin/onboard'), 'apply', '--kind', 'gemini', '--model', 'gemini-3.8-flash'], env=env, capture_output=True, text=True)
-        self.assertEqual(good.returncode, 0, good.stderr)
-        self.assertIn('gemini-3.8-flash', (conf / 'helper.conf').read_text())
+        conf.mkdir()
+        state = self.root / 'state'
+        inherited = self.root / 'other-state'
+        env = dict(os.environ, LANTERN_CONFIG_DIR=str(conf), LANTERN_DESKTOP_STATE_DIR=str(state),
+                   LANTERN_HERD_STATE_DIR=str(inherited))
+        saved = conf / 'helper.conf'
+        original = 'HELPER_SPAWN_KIND="codex"\n'
+        saved.write_text(original)
+        cli = ['sh', str(ROOT / 'bin/onboard')]
+        for model_args in ([], ['--model', 'list'], ['--model', 'gemini-3.8-flash']):
+            with self.subTest(model_args=model_args):
+                result = subprocess.run([*cli, 'apply', '--kind', 'gemini', *model_args],
+                                        env=env, capture_output=True, text=True)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertIn('desktop', result.stderr.lower())
+                self.assertEqual(saved.read_text(), original)
+                self.assertFalse((state / 'onboarded').exists())
+                self.assertFalse((inherited / 'onboarded').exists())
+
+        saved.write_text('HELPER_SPAWN_KIND="gemini"\n')
+        shown = subprocess.run([*cli, 'show'], env=env, capture_output=True, text=True)
+        self.assertEqual(shown.returncode, 0, shown.stderr)
+        self.assertIn('kind: gemini', shown.stdout)
+        doctor = subprocess.run([*cli, 'doctor'], env=env, capture_output=True, text=True)
+        self.assertEqual(doctor.returncode, 1)
+        self.assertIn('unsupported', doctor.stdout.lower())
+        keep = subprocess.run([*cli, 'apply', '--keep'], env=env, capture_output=True, text=True)
+        self.assertNotEqual(keep.returncode, 0)
+        self.assertFalse((state / 'onboarded').exists())
+        updated = subprocess.run([*cli, 'apply', '--kind', 'codex'], env=env, capture_output=True, text=True)
+        self.assertEqual(updated.returncode, 0, updated.stderr)
+        self.assertTrue((state / 'onboarded').is_file())
+        self.assertFalse((inherited / 'onboarded').exists())
 
     def test_invalid_package_not_catalog(self):
         (self.root / 'package.json').write_text('{"name":"other","version":"0.65.0"}')

@@ -162,7 +162,9 @@ def ensure_herdr_imports(js: str, required: tuple[str, ...]) -> tuple[str, str]:
 
 
 def insert_tab_address(js: str) -> str:
-    if "function tabAddress(" in js:
+    if re.search(r"\bfunction\s+tabAddress\s*\(", _code(js)):
+        if not _known_tab_helper(_code(js)):
+            raise TabCopyUnsupported("Unrecognized existing tabAddress helper")
         return js
     match = HERDR_IMPORT_RE.search(js)
     if not match:
@@ -171,34 +173,123 @@ def insert_tab_address(js: str) -> str:
     return js[:insert_at] + "\n\n" + TAB_ADDRESS_FN + js[insert_at:]
 
 
-TAB_CASE_BLOCK_RE = re.compile(
-    r'case\s+["\']tab["\']\s*:([\s\S]*?)(?=\n[ \t]*(?:case\s+|default\s*:)|\n[ \t]*\}\s*$)',
-)
-COPY_LABEL_RE = re.compile(r'["\']Copy terminal ID["\']')
+# Restrict edits to the menu and event-handler shapes Herdr ships. Ignore
+# delimiters in comments and string contents, preserving source offsets.
+_LITERALS = re.compile(r"""//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`""", re.S)
 
 
-def _tab_case_block(menu_js: str) -> str:
-    match = TAB_CASE_BLOCK_RE.search(menu_js)
-    return match.group(1) if match else ""
+def _code(js: str) -> str:
+    def mask(match):
+        token = match.group()
+        if token[1:-1] in ("tab", "left", "copy", "Copy terminal ID"):
+            return token
+        return " " * len(token)
+
+    return _LITERALS.sub(mask, js)
+
+
+def _end(code: str, start: int) -> int:
+    opening = code[start]
+    closing = {"{": "}", "[": "]"}[opening]
+    depth = 0
+    for i in range(start, len(code)):
+        if code[i] == opening:
+            depth += 1
+        elif code[i] == closing:
+            depth -= 1
+            if not depth:
+                return i
+    raise TabCopyUnsupported("Unrecognized Desktop mod block")
+
+
+def _tab_menu(code: str) -> tuple[int, int, int]:
+    cases = list(re.finditer(r"""\bcase\s+["']tab["']\s*:\s*""", code))
+    if len(cases) == 1:
+        start = cases[0].end()
+        if code.startswith("{", start):
+            stop = _end(code, start)
+            for m in re.finditer(r"\breturn[ \t]*\[", code[start:stop]):
+                # A return inside a guard or nested helper doesn't end the case.
+                array = start + m.end() - 1
+                end = _end(code, array)
+                if (end < stop and code[end + 1:stop].strip() in ("", ";")
+                        and code[start:start + m.start()].rstrip().endswith(("{", ";", "}"))):
+                    return start, array, end
+        elif match := re.match(r"return[ \t]*\[", code[start:]):
+            array = start + match.end() - 1
+            return start, array, _end(code, array)
+    raise TabCopyUnsupported('Menu mod has an unrecognized `case "tab"` block')
+
+
+def _body(code: str, pattern: str) -> str:
+    match = re.search(pattern + r"\s*\{", code)
+    return code[match.end():_end(code, match.end() - 1)] if match else ""
+
+
+def _known_tab_helper(code: str) -> bool:
+    return "".join(TAB_ADDRESS_FN.split()) in "".join(code.split())
+
+
+def _terminal_lookup(code: str, target: str, script: str, name: str = "address") -> bool:
+    # A separate lookup in the same handler can refer to the active tab.
+    # Only follow the collection used to compute the copied address.
+    predicate = (rf"\(\s*\(?(?P<pane>\w+)\)?\s*=>\s*(?P=pane)\.tab\s*===\s*{re.escape(target)}"
+                 r"(?:\s*&&\s*(?P=pane)\.terminal)?\s*\)")
+    filtered = re.compile(r"\b(?:const|let)\s+(?P<list>\w+)\s*=\s*panes\(\)\.filter"
+                          + predicate)
+    values = re.findall(rf"\b(?:const|let)\s+{re.escape(name)}\s*=\s*([^;]+)", code)
+    for value in values:
+        value = value.strip()
+        if value == f"tabAddress({target})" and _known_tab_helper(script):
+            return True
+        if re.fullmatch(r"panes\(\)\.find" + predicate + r"\??\.terminal", value):
+            return True
+        for collection in filtered.finditer(code):
+            items = re.escape(collection["list"])
+            if re.fullmatch(rf"\({items}\.find\(\(?(\w+)\)?\s*=>\s*\1\.focused\)\s*"
+                            rf"\?\?\s*{items}\[0\]\)\?\.terminal(?:\s*\?\?\s*null)?", value):
+                return True
+    return False
 
 
 def is_menu_mod_patched(menu_js: str) -> bool:
-    if "write_to_clipboard" not in menu_js:
+    code = _code(menu_js)
+    try:
+        start, array, end = _tab_menu(code)
+        choose = _body(code, r"\bchoose\s*\([^)]*\)")
+        action = _body(choose, r"""if\s*\(\s*it\[1\]\s*===\s*["']copy["']\s*\)""")
+    except TabCopyUnsupported:
         return False
-    tab_case = _tab_case_block(menu_js)
-    if not COPY_LABEL_RE.search(tab_case):
-        return False
-    return "function tabAddress(" in menu_js or ".terminal" in tab_case
+    return bool(re.search(r"""\[\s*["']Copy terminal ID["']\s*,\s*["']copy["']\s*,\s*\{\s*address\s*\}""",
+                          code[array:end])
+                and _terminal_lookup(code[start:end], "tg.id", code)
+                and re.search(r"\.write_to_clipboard\(\s*(?:it\[2\]\.)?address\s*\)", action))
+
+
+def _copies_terminal(code: str, gesture: str, target: str, script: str) -> bool:
+    write = re.search(r"\.write_to_clipboard\(\s*([\w$]+)\s*\)", gesture)
+    return bool(write and _terminal_lookup(code, target, script, write.group(1)))
 
 
 def is_tab_copy_gesture_present(tab_js: str) -> bool:
-    has_address = "function tabAddress(" in tab_js or ("panes(" in tab_js and ".terminal" in tab_js)
-    return (
-        has_address
-        and "modifiers" in tab_js
-        and "platform" in tab_js
-        and "write_to_clipboard" in tab_js
-    )
+    code = _code(tab_js)
+    left = r"""\.on_mouse_down\(\s*["']left["']\s*,\s*\(\s*e\s*,\s*cx\s*\)\s*=>\s*\{"""
+    modifier = r"e\.modifiers\??\.platform"
+    try:
+        for m in re.finditer(left, code):
+            handler = code[m.end():_end(code, m.end() - 1)]
+            gesture = _body(handler, rf"if\s*\(\s*{modifier}\s*\)")
+            if re.search(rf"this\.copyPress\s*=[^;]*{modifier}[^;]*;", handler):
+                gesture = _body(handler, r"if\s*\(\s*this\.copyPress\s*\)")
+            if _copies_terminal(handler, gesture, "c.id", code):
+                return True
+            if re.search(r"copyAddress\(\s*c\.id\s*,\s*cx\s*\)", gesture):
+                helper = _body(code, r"function\s+copyAddress\(\s*tabId\s*,\s*cx\s*\)")
+                if _copies_terminal(helper, helper, "tabId", code):
+                    return True
+    except TabCopyUnsupported:
+        return False
+    return False
 
 
 def is_tab_mod_patched(tab_js: str, menu_mod: str) -> bool:
@@ -213,29 +304,19 @@ def is_tab_mod_patched(tab_js: str, menu_mod: str) -> bool:
 def patch_menu_js(source: str) -> str:
     source = source.replace("\r\n", "\n")
     if is_menu_mod_patched(source):
-        return source
+        return _bind_menu_choice(source)
     js, win_fn = ensure_herdr_imports(source, ("panes", "notify", "window"))
     js = insert_tab_address(js)
-
-    tab_case_re = re.compile(
-        r'(case\s+["\']tab["\']\s*:\s*)(\{\s*((?:(?!\bcase\s+|\bdefault\s*:)[\s\S])*?))?(return\s*\[\s*\n)([\s\S]*?\n[ \t]*\];)',
-    )
-    tab_match = tab_case_re.search(js)
-    if not tab_match:
-        raise TabCopyUnsupported('Menu mod has an unrecognized `case "tab"` block')
-    already_braced = bool(tab_match.group(2))
-    preamble = (tab_match.group(3) or "").strip()
-    preamble_block = f"      {preamble}\n" if preamble else ""
-    replacement = (
-        'case "tab": {\n'
-        + preamble_block
-        + '      const address = tabAddress(tg.id);\n'
-        + '      return [\n'
-        + '        ...(address ? [["Copy terminal ID", "copy", { address }]] : []),\n'
-        + tab_match.group(5)
-        + ("" if already_braced else "\n    }")
-    )
-    js = js[:tab_match.start()] + replacement + js[tab_match.end():]
+    code = _code(js)
+    start, array, end = _tab_menu(code)
+    if "Copy terminal ID" in code[start:end]:
+        raise TabCopyUnsupported("Unrecognized existing terminal copy action")
+    # Keep the new binding local to the item, even if the case uses "address".
+    js = js[:array + 1] + """
+        ...(() => {
+          const address = tabAddress(tg.id);
+          return address ? [["Copy terminal ID", "copy", { address }]] : [];
+        })(),""" + js[array + 1:]
 
     shortcut_re = re.compile(r"(function\s+shortcut\s*\(\s*name\s*,\s*args\s*\)\s*\{)")
     if 'name === "copy"' not in js:
@@ -247,18 +328,7 @@ def patch_menu_js(source: str) -> str:
         if count != 1:
             raise TabCopyUnsupported("Menu mod has an unrecognized `shortcut` function")
 
-    choose_index_re = re.compile(
-        r"choose\s*\(\s*i\s*,\s*cx\s*\)\s*\{\s*const\s+it\s*=\s*items\(\s*props\(\)\s*,\s*this\.git\s*\)\s*\[\s*i\s*\]\s*;",
-    )
-    if choose_index_re.search(js):
-        js = choose_index_re.sub(
-            "choose(itemOrIndex, cx) {\n    const it = Array.isArray(itemOrIndex) ? itemOrIndex : items(props(), this.git)[itemOrIndex];",
-            js,
-            count=1,
-        )
-        js = js.replace("this.choose(this.at, cx)", "this.choose(list[this.at], cx)")
-        js = js.replace("this.choose(i, cx)", "this.choose(it, cx)")
-
+    js = _bind_menu_choice(js)
     close_re = re.compile(r"(closeOverlay\(\s*props\(\)\??\.overlay\s*\)\s*;)")
     copy_branch = (
         '\n    if (it[1] === "copy") {\n'
@@ -268,16 +338,35 @@ def patch_menu_js(source: str) -> str:
         "      return;\n"
         "    }"
     )
-    choose_pos = js.find("choose(")
-    if choose_pos < 0:
-        raise TabCopyUnsupported("Menu mod has no `choose` handler")
-    close_match = close_re.search(js, choose_pos)
+    code = _code(js)
+    choose = re.search(r"\bchoose\s*\(\s*it\s*,\s*cx\s*\)\s*\{", code)
+    if not choose:
+        raise TabCopyUnsupported("Menu mod has an unrecognized `choose` handler")
+    close_match = close_re.search(code, choose.end(), _end(code, choose.end() - 1))
     if not close_match:
         raise TabCopyUnsupported("Menu mod `choose` handler has no `closeOverlay` call")
     js = js[:close_match.end()] + copy_branch + js[close_match.end():]
 
     if not is_menu_mod_patched(js):
         raise TabCopyUnsupported("Patched menu mod failed self-verification")
+    return js
+
+
+def _bind_menu_choice(js: str) -> str:
+    # An optional first row can disappear between rendering and selection.
+    # Recomputing by index could turn New tab into Close.
+    choose = re.compile(
+        r"choose\s*\(\s*i\s*,\s*cx\s*\)\s*\{\s*const\s+it\s*=\s*items\(\s*props\(\)\s*,\s*this\.git\s*\)\s*\[\s*i\s*\]\s*;",
+    )
+    code = _code(js)
+    if match := choose.search(code):
+        js = js[:match.start()] + "choose(it, cx) {" + js[match.end():]
+        if re.search(r"\blist\s*=\s*items\(", code):
+            js = re.sub(r"this\.choose\(\s*this\.at\s*,\s*cx\s*\)", "this.choose(list[this.at], cx)", js)
+        if re.search(r"\.map\(\s*\(\s*it\s*,\s*i\s*\)", code):
+            js = re.sub(r"this\.choose\(\s*i\s*,\s*cx\s*\)", "this.choose(it, cx)", js)
+        if re.search(r"this\.choose\((?!\s*(?:it|list\[this\.at\])\s*,)", _code(js)):
+            raise TabCopyUnsupported("Unrecognized menu selection handler")
     return js
 
 
