@@ -31,6 +31,9 @@ All notable changes to Lantern, by Elves are documented here.
   parent, even while Lantern is closed. SCHEDULES shows the next due time,
   pending count and newest child when Kata reports them.
 
+- Add `--inbox ADDRESS` to `lantern-app kata on --project acme` to see Kata
+  requests after local notes under NEEDS YOU. Viewing a request leaves it open.
+
 ### Fixed
 
 - Lantern now reads `helper.conf` files with Windows line endings.

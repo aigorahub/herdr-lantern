@@ -170,8 +170,17 @@ project. Lantern checks the project and saves its name in
 use herdr-kata, stop its job first and add `--replace-monitor` to the command.
 Start a new Lantern chat after switching. Run `lantern-app kata status` to
 check the mode, project, Kata version and whether the chat needs a restart.
-`lantern-app kata off` clears both settings and leaves Kata issues and jobs
+`lantern-app kata off` clears the Kata settings and leaves issues and jobs
 in place. Close the old chat and start a new one to apply the change.
+
+To see requests addressed to you, run
+`lantern-app kata on --project acme --inbox team/me`. Use your exact address.
+`team` and `team/me` have separate inboxes. Field Status checks once a minute
+and shows up to five requests after local notes under NEEDS YOU. If a read
+fails, it shows the age of the last good result. After two minutes without
+a good read, it shows `unknown`. Viewing a request never clears it. Ask
+Lantern to reply or clear it. Run the same command without `--inbox` to
+stop checking.
 
 Field Status shows PROJECT even with no agents seated. Every minute it
 counts open, ready and blocked issues and those that need you. A `+` means
@@ -222,7 +231,7 @@ and shows the state, next due time (ET), pending count and newest child’s
 full issue ID. A `+` means there may be more pending. You can see these
 details even with only `HELPER_KATA_PROJECT` set.
 
-With both settings enabled, the chat finds or creates a Kata issue per
+In Kata record mode, the chat finds or creates a Kata issue per
 assignment. Desktop Field Status shows its short ID beside stopped
 work, or a temporary work key if registration failed. Kata receives the
 title, work key, repo name, goal, PR link, remaining work and close evidence.
@@ -322,6 +331,7 @@ HELPER_PERMISSION="smart"
 HELPER_EXTRA_ARGS=""
 HELPER_KATA_PROJECT=""
 HELPER_KATA_RUNTIME=""
+HELPER_KATA_INBOX=""
 ```
 
 `launch.sh` reads one `KEY=value` per line. Start a comment with `#` in the
