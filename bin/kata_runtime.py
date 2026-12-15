@@ -115,6 +115,16 @@ class Conflict(ValueError):
     pass
 
 
+class RequestFailed(ValueError):
+    def __init__(self, result):
+        super().__init__("Kata request failed")
+        try:
+            self.code = json.loads(result.stderr)["error"].get("code")
+        except (ValueError, TypeError, KeyError, AttributeError):
+            self.code = None
+        self.exit_code = result.returncode
+
+
 def valid_last_run(run, uid):
     if (not isinstance(run, dict) or run.get("job_uid") != uid
             or not isinstance(run.get("uid"), str) or not run["uid"].strip()
@@ -169,9 +179,10 @@ class Kata:
         options = {"stdin": subprocess.DEVNULL} if body is None else {"input": json.dumps(body).encode()}
         result = subprocess.run(desktop.native_command(argv), capture_output=True, timeout=self.remaining(), **options)
         if result.returncode:
-            if body and result.stderr and json.loads(result.stderr).get("error", {}).get("code") == "cron_conflict":
+            failure = RequestFailed(result)
+            if body and failure.code == "cron_conflict":
                 raise Conflict("Run already recorded or settled")
-            raise ValueError("Kata request failed")
+            raise failure
         return json.loads(result.stdout)
 
     def catalog(self):
@@ -215,7 +226,10 @@ class Kata:
         return latest[uid]
 
     def authority(self):
-        data = self("capabilities")
+        return self.parse_authority(self("capabilities"))
+
+    @staticmethod
+    def parse_authority(data):
         policy = data.get("execution")
         if (type(data.get("kata_api_version")) is not int or data["kata_api_version"] != 1
                 or policy != {"replica": False, "mode": "all", "source": "local"}
@@ -570,10 +584,14 @@ def candidate(kata, data, monitor, specs, project_uid, target, feed):
     return min(choices)[-3:] if choices else (None, None, None)
 
 
-def runs(kata, statuses, target):
+def runs(kata, statuses, target, *, diagnostic=False):
     cursor = []
     for _ in range(10):
-        page = kata("run", "list", "--status=" + statuses, "--executor-label=" + target, "--limit=100", *cursor)
+        if diagnostic:
+            page = kata.read("cron", "run", "list", "--status=" + statuses, "--limit=100",
+                             "--executor-label=" + target, *cursor)
+        else:
+            page = kata("run", "list", "--status=" + statuses, "--executor-label=" + target, "--limit=100", *cursor)
         filters = page.get("filters")
         if filters is not None and (filters.get("executor_label") != [target]
                                     or filters.get("status") != statuses.split(",")):

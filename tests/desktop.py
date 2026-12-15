@@ -452,6 +452,122 @@ class DesktopTests(unittest.TestCase):
             desktop.field.write_json(state / "chat-start.json", dict(terminal="t1"))
             self.assertIn("chat: unknown", self.kata("status"))
 
+    def test_kata_doctor_read_only_probes_and_issue_blockers(self):
+        real_run, calls = subprocess.run, []
+        policy = dict(replica=False, mode="all", source="local")
+        grants = dict(define=True, observe=True)
+        caps = dict(project_uid="p", event_features=["cron_v1"], execution=policy, access=grants, project_pause=None)
+        target = "lantern-" + "a" * 32
+        project = dict(project=dict(name="acme", uid="p", active=True))
+        health = dict(ok=True, selected=dict(kind="local", state="ready", endpoint="SECRET"))
+        running = []
+        issue = dict(short_id="ab12", status="open", labels=[], owner="SECRET", assignment_expires_on="2099-01-01T00:00:00Z")
+        show = dict(issue=issue, children=[dict(status="open")], verification=dict(required=True, confirmed=[]))
+        replies = {
+            "version --json": dict(version="v0.27.0"), "health --json": health,
+            "projects show --json -- acme": project,
+            "--project=acme list --status open --limit 1 --json": dict(issues=[]),
+            "--project=acme ready --limit 1 --json": dict(issues=[]),
+            "--project=acme cron capabilities --json": caps,
+            "--project=acme cron job list --json": dict(jobs=[], project_pause=None),
+            f"--project=acme cron run list --status=running --limit=100 --executor-label={target} --json": dict(runs=running),
+            "--project=acme show ab12 --json": show,
+        }
+
+        def run(argv, **kwargs):
+            if argv[0] == "sh" and argv[3] == "lantern-config":
+                return real_run(argv, **kwargs)
+            calls.append(argv)
+            if argv[0] == desktop.HC:
+                self.assertEqual(argv[1:3], ["get", "--json"])
+                return subprocess.CompletedProcess(argv, 0, json.dumps(home.terminals[argv[3]]))
+            self.assertEqual(argv[0], "kata")
+            self.assertNotIn("input", kwargs)
+            key = " ".join(argv[1:])
+            self.assertIn(key, replies)
+            data = replies[key]
+            if data == "timeout":
+                raise subprocess.TimeoutExpired(argv, 2, stderr="SECRET")
+            if isinstance(data, str):
+                error = dict(kind="not_found") if data == "not_found" else dict(code=data)
+                return subprocess.CompletedProcess(argv, 4 if data == "not_found" else 1, "",
+                                                   json.dumps(dict(error=dict(error, message="SECRET"))))
+            return subprocess.CompletedProcess(argv, 0, json.dumps(dict(data, kata_api_version=1)))
+
+        def check(*parts, ref=False):
+            calls.clear()
+            output = self.kata("doctor", *(["ab12"] if ref else []))
+            self.assertNotIn("SECRET", output)
+            for part in parts:
+                self.assertIn(part, output)
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, dict(
+                LANTERN_CONFIG_DIR=tmp, LANTERN_DESKTOP_STATE_DIR=tmp)), \
+                patch.object(subprocess, "run", side_effect=run), patch.object(shutil, "which") as which:
+            state = Path(tmp)
+            conf = state / "helper.conf"
+            conf.write_bytes(b'HELPER_KATA_PROJECT=""\r\nHELPER_KATA_RUNTIME=""\r\n')
+            with self.subTest("off"):
+                check("Kata is off")
+                self.assertFalse(calls)
+            conf.write_bytes(b'HELPER_KATA_PROJECT="acme"\r\nHELPER_KATA_RUNTIME="lantern"\r\n')
+            which.return_value = None
+            with self.subTest("missing CLI"):
+                check("Install Kata", "skipped")
+                self.assertFalse(calls)
+            which.return_value = "kata"
+            health["ok"] = False
+            with self.subTest("unhealthy daemon"):
+                check("daemon: not ready", "skipped")
+                self.assertEqual(calls, [["kata", "version", "--json"], ["kata", "health", "--json"]])
+            health["ok"] = True
+            for error, part in [("not_found", "project: not found"), ("forbidden", "project: access denied"),
+                                ("timeout", "project: timed out")]:
+                replies["projects show --json -- acme"] = error
+                with self.subTest(error):
+                    check(part, "skipped")
+                    self.assertFalse(any("--project=acme" in call for call in calls))
+            replies["projects show --json -- acme"] = project
+            home = ReadoutHome(state, ["field"], "posix")
+            instance = desktop.instance_id(state)
+            desktop.field.write_json(state / "home.json", dict(home.record, instance=instance, config=tmp))
+            desktop.field.write_json(state / "kata-target.json", dict(target=target))
+            desktop.field.write_json(state / "chat-start.json", dict(terminal="t1", project="acme", target=target,
+                                     created_ms=1, kata=dict(project="acme", runtime="lantern")))
+            chat = home.terminals["t1"] = dict(address="t1", state="live", created_ms=1, reported=True,
+                labels={"lantern.desktop": "home", "lantern.instance": instance}, status=dict(state="idle"))
+            with self.subTest("healthy"):
+                check("daemon: ready", "open issues: empty", "ready issues: empty", "authority: local",
+                      "define: allowed", "observe: allowed", "Field Status: running", "chat: idle", "runs: none")
+            caps["access"] = {"define": False}
+            with self.subTest("missing observe information"):
+                check("define: denied", "observe: unknown")
+            caps["access"] = grants
+            grants["observe"] = False
+            home.terminals["t2"]["state"] = "exited"
+            chat["reported"] = False
+            running.append(dict(actor="lantern", executor_label=target, status="running", started_at="2020-01-01T00:00:00Z"))
+            with self.subTest("denied grant and missed wake"):
+                check("observe: denied", "Field Status: missing", "report idle", "15 minutes")
+            policy.update(replica=True, source="replica_default")
+            with self.subTest("replica"):
+                check("authority: replica", "owned", "expires", "missing lantern-task", "open children",
+                      "confirmation required", ref=True)
+            policy.update(replica=False, source="project")
+            with self.subTest("non-local policy"):
+                check("authority: unsupported")
+                self.assertFalse(any("job" in call for call in calls))
+            issue.update(status="closed", closed_reason="done", labels=["lantern-task"], closed_at="2026-12-15T00:00:00Z")
+            show.update(children=[], close_evidence=[dict(type="test", command="SECRET")])
+            with self.subTest("proof"):
+                check("proof: available", ref=True)
+            desktop.field.write_json(state / "field-status-outcomes.json", dict(
+                tasks=dict(p1=dict(id="ab12", project="acme", registered_at="2026-12-14T00:00:00Z")),
+                outcomes=dict(p1=dict(closed_at=issue["closed_at"]))))
+            show["close_evidence"] = [dict(type="test"), dict(type="external", account="SECRET")]
+            with self.subTest("previous close and no usable proof"):
+                check("stale close", "proof: unavailable", ref=True)
+
     def test_desktop_prompt_includes_manager_rules_with_or_without_kata(self):
         with tempfile.TemporaryDirectory() as tmp:
             home, state = Path(tmp) / "home", Path(tmp) / "state"

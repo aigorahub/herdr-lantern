@@ -66,8 +66,12 @@ class CoreError(RuntimeError):
 
 
 def state_dir() -> Path:
-    return runtime.private_dir(Path(os.environ.get(
-        "LANTERN_DESKTOP_STATE_DIR", str(Path.home() / ".local/state/herdr/plugins/aigora.lantern/desktop"))))
+    return runtime.private_dir(state_path())
+
+
+def state_path() -> Path:
+    return Path(os.environ.get(
+        "LANTERN_DESKTOP_STATE_DIR", str(Path.home() / ".local/state/herdr/plugins/aigora.lantern/desktop")))
 
 
 def config_dir() -> Path:
@@ -469,6 +473,10 @@ def kata_command(args):
     from onboard_apply import edit_config
 
     conf = config_dir() / "helper.conf"
+    if args[:1] == ["doctor"] and len(args) <= 2:
+        from kata_doctor import diagnose
+        diagnose(conf, state_path(), args[1] if len(args) == 2 else None)
+        return
     if args == ["status"]:
         config = read_config(conf)
         settings = kata_settings(config)
@@ -502,7 +510,7 @@ def kata_command(args):
         options.remove("--replace-monitor")
     if (args[:2] != ["on", "--project"] or len(args) < 3 or not args[2].strip()
             or (options and (len(options) != 2 or options[0] != "--inbox" or options[1].startswith("--")))):
-        raise RuntimeError("Usage: lantern-app kata on --project P [--inbox ADDRESS] [--replace-monitor] | off | status")
+        raise RuntimeError("Usage: lantern-app kata on --project P [--inbox ADDRESS] [--replace-monitor] | off | status | doctor [REF]")
     address = options[1] if options else ""
     if options and not valid_inbox(address):
         raise RuntimeError("Use a printable inbox address safe for helper.conf (1 to 128 UTF-8 bytes)")
