@@ -934,6 +934,13 @@ class MonitorTests(unittest.TestCase):
         self.assertFalse(feed.worker.is_alive())
         self.assertIn("1m ago", feed.rows[0])
         self.assertIn("Approve", feed.rows[1])
+        self.now += 59
+        self.assertIn("Approve", feed.poll()[1])
+        self.now += 1
+        pending = feed.poll()
+        feed.worker.join(3)
+        self.assertIn("unknown", pending[0])
+        self.assertNotIn("Approve", str(pending))
         feed.timeout = 5
         self.inbox_script = script
         for reply in (dict(self.snapshot, recipient="team"), dict(self.snapshot, requests=[self.request, {}]),
@@ -959,6 +966,24 @@ class MonitorTests(unittest.TestCase):
             feed.update()
             self.assertIn("unknown", feed.rows[0])
             self.assertNotIn("Approve", str(feed.rows))
+
+    def test_desktop_refresh_reads_configured_inbox_and_reports_failure(self):
+        self.fake_inbox()
+        world = self.desktop.World({}, dict(tabs=[], agents=[], workspaces=[]), {})
+        argv = ["field", "--state-dir", str(self.state), "--herdr", str(self.desktop.READER), "--plain", "refresh"]
+        record = self.config.read_bytes()
+        configured = record + b'HELPER_KATA_INBOX="team/me"\n'
+        for config, expected in ((record, "• None"), (configured, "• Kata ab12 · Mira · Approve"),
+                                 (configured, "• Kata inbox · unknown")):
+            self.config.write_bytes(config)
+            with patch.object(sys, "argv", argv), patch.object(self.desktop, "read_world", return_value=world), \
+                    redirect_stdout(io.StringIO()) as output:
+                self.assertEqual(status.main(), 0)
+                self.assertIn("NEEDS YOU\n" + expected, output.getvalue())
+            if config == record:
+                self.assertFalse(self.inbox_calls)
+            else:
+                self.reply.write_bytes(b"{")
 
     def test_project_without_seats(self):
         reader = str(self.desktop.READER)

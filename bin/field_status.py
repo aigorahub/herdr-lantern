@@ -844,9 +844,9 @@ class ScopedFeed(MinuteFeed):
                 self.generation += 1
             return self.generation, scope
 
-    def update(self):
+    def update(self, display=None):
         try:
-            generation, scope = self.observe(*kata_display(self.state, self.binary))
+            generation, scope = self.observe(*(display or kata_display(self.state, self.binary)))
             if not scope:
                 return
             try:
@@ -885,6 +885,17 @@ class ProjectFeed(ScopedFeed):
 
 
 class InboxFeed(ScopedFeed):
+    max_age = 120
+
+    def poll(self):
+        super().poll()
+        with self.lock:
+            # A slow or delayed poll can cross the cutoff before the worker publishes.
+            if self.good and self.now() - self.good[0] >= self.max_age:
+                self.good = None
+                self.rows = self.stale(self.scope)
+            return self.rows
+
     def key(self, project, address):
         return (project, address) if address else None
 
@@ -895,9 +906,9 @@ class InboxFeed(ScopedFeed):
     def stale(self, scope):
         if self.good:
             timestamp, previous = self.good
-            age = int((self.now() - timestamp) // 60)
-            if age < 2:
-                return [f"Kata inbox · last read {age}m ago", *previous]
+            age = self.now() - timestamp
+            if age < self.max_age:
+                return [f"Kata inbox · last read {int(age // 60)}m ago", *previous]
         return ["Kata inbox · unknown"]
 
 
@@ -1347,8 +1358,14 @@ def main() -> int:
                         old_body = signature
                     screen.wait(args.interval)
         else:
-            _, tasks, _ = kata_display(state_dir, binary)
-            print(refresh(state_dir, binary, args.timeout, datetime.now(timezone.utc), not args.plain, tasks=tasks), end="")
+            project, tasks, address = kata_display(state_dir, binary)
+            inbox = None
+            if tasks and address:
+                feed = InboxFeed(state_dir, binary, args.timeout)
+                feed.update((project, tasks, address))
+                inbox = feed.rows
+            print(refresh(state_dir, binary, args.timeout, datetime.now(timezone.utc), not args.plain,
+                          tasks=tasks, inbox=inbox), end="")
             rows = read_json(state_dir / "field-status-rows.json", {"rows": []})["rows"]
             home = clean(read_json(state_dir / "views.json", {}).get("home_pane_id"))
             if pending_rows(rows, home):
