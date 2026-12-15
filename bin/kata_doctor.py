@@ -101,7 +101,7 @@ def diagnose(conf, state, ref):
         return
     if local:
         probe("jobs", lambda: job_checks(kata, state, target, uid))
-    probe("runs", lambda: run_checks(kata, target))
+    run_checks(kata, target)
 
 
 def authority_checks(kata, uid):
@@ -174,19 +174,26 @@ def job_checks(kata, state, target, uid):
 
 
 def run_checks(kata, target):
+    waiting = probe("runs", lambda: pending_reports(kata, target))
+    missed = probe("run history", lambda: runtime.missed_wake(kata, target, diagnostic=True) is not None)
+    if missed:
+        print("runs: a recent wake got no report. Check the chat and Field Status.")
+    elif waiting is False and missed is False:
+        print("runs: none awaiting a report")
+
+
+def pending_reports(kata, target):
     waiting = False
     for run in runtime.runs(kata, "running", target, diagnostic=True):
         if run.get("actor") != "lantern" or run.get("executor_label") != target or run["status"] != "running":
             continue
         if time.time() - field.parse_schedule_time(run["started_at"]).timestamp() >= runtime.WAIT:
             print("runs: no report for at least 15 minutes. Check the chat and Field Status.")
-            return
+            return True
         waiting = True
-    if runtime.missed_wake(kata, target, diagnostic=True):
-        print("runs: a recent wake got no report. Check the chat and Field Status.")
-        if not waiting:
-            return
-    print("runs:", "waiting for a report" if waiting else "none awaiting a report")
+    if waiting:
+        print("runs: waiting for a report")
+    return waiting
 
 
 def issue_checks(kata, ref, state):

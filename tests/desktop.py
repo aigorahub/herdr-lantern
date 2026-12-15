@@ -462,6 +462,8 @@ class DesktopTests(unittest.TestCase):
         project = dict(project=dict(name="acme", uid="p", active=True))
         health = dict(ok=True, selected=dict(kind="local", state="ready", endpoint="SECRET"))
         running, settled, jobs = [], [], []
+        active = f"--project=acme cron run list --status=running --limit=100 --executor-label={target} --json"
+        history = f"--project=acme cron run list --status=failed,succeeded --limit=100 --executor-label={target} --json"
         issue = dict(short_id="ab12", status="open", labels=[], owner="SECRET", assignment_expires_on="2099-01-01T00:00:00Z")
         show = dict(issue=issue, children=[dict(status="open")], verification=dict(required=True, confirmed=[]))
         replies = {
@@ -471,9 +473,8 @@ class DesktopTests(unittest.TestCase):
             "--project=acme ready --limit 1 --json": dict(issues=[]),
             "--project=acme cron capabilities --json": caps,
             "--project=acme cron job list --json": dict(jobs=jobs, project_pause=None),
-            f"--project=acme cron run list --status=running --limit=100 --executor-label={target} --json": dict(runs=running),
-            f"--project=acme cron run list --status=failed,succeeded --limit=100 --executor-label={target} --json":
-                dict(runs=settled),
+            active: dict(runs=running),
+            history: dict(runs=settled),
             "--project=acme show ab12 --json": show,
         }
 
@@ -554,13 +555,34 @@ class DesktopTests(unittest.TestCase):
                                 summary=dict(version=1, message="reason: no_result")))
             with self.subTest("missed wake after Field Status settles it"):
                 self.assertNotIn("runs: none", check("no report"))
+            with self.subTest("missed wake survives a running query timeout"), patch.dict(replies, {active: "timeout"}):
+                self.assertNotIn("none awaiting", check("runs: timed out", "no report"))
             running.append(dict(actor="lantern", executor_label=target, status="running", started_at=now))
+            with self.subTest("pending report survives a history timeout"), patch.dict(replies, {history: "timeout"}):
+                output = check("waiting for a report", "run history: timed out")
+                self.assertLess(output.index("waiting for a report"), output.index("run history:"))
+            with self.subTest("deadline expires before history"), patch.object(
+                    time, "monotonic", side_effect=lambda: 30 if any("--status=running" in a for a in calls) else 0):
+                check("waiting for a report", "run history: skipped", "deadline")
             with self.subTest("new running wake does not hide a settled missed wake"):
                 check("no report", "waiting for a report")
                 settled.insert(0, dict(actor="lantern", executor_label=target, status="succeeded"))
                 self.assertNotIn("no report", check("waiting for a report"))
             running.clear()
             settled.clear()
+            with self.subTest("native recurring jobs sharing the executor are not Lantern wakes"):
+                jobs.append(dict(uid="native", definition=dict(version=1, enabled=True, action=dict(kind="notify"),
+                                                               issue=dict(kind="per-run"))))
+                native = dict(actor="lantern", executor_label=target, job_uid="native")
+                running.append(dict(native, status="running", started_at=now))
+                settled.append(dict(native, status="failed", ended_at=now, created_at=now,
+                                    summary=dict(version=1, message="reason: no_result")))
+                check("runs: none awaiting a report")
+            jobs.clear()
+            running.clear()
+            settled.clear()
+            with self.subTest("invalid history with no running wakes"), patch.dict(replies, {history: dict(runs=None)}):
+                self.assertNotIn("none awaiting", check("run history: invalid data"))
             definition = dict(version=1, kind="job", enabled=True, catchup="skip", overlap="forbid",
                               options=dict(adapter="lantern", executor=target),
                               action=dict(kind="execute", prompt="Check outstanding work"),
