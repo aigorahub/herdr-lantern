@@ -201,6 +201,8 @@ helper_parse_conf "$root/helper.conf.example" ||
     fail "helper.conf.example should parse"
 
 for guide in README.md howto.html docs/index.html; do
+    grep -qE 'lantern-app kata doctor(<|`)' "$root/$guide" || fail "missing Kata doctor example in $guide"
+    grep -qF 'lantern-app kata doctor ab12' "$root/$guide" || fail "missing Kata issue check in $guide"
     sed -n '/^\([[:space:]]*<pre>\)\{0,1\}HELPER_AGENT="agent"/,/^HELPER_KATA_PROJECT=/ {
         s/^.*<pre>//
         s|</pre>.*$||
