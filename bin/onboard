@@ -10,7 +10,7 @@
 #   onboard doctor
 set -eu
 
-plugin_root=${HERDR_PLUGIN_ROOT:-$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)}
+plugin_root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 # shellcheck disable=SC1091
 . "$plugin_root/lib.sh"
 plugin_root=$(helper_posix_path "$plugin_root")
@@ -23,15 +23,8 @@ usage() {
     exit 2
 }
 
-config_dir=${HERDR_PLUGIN_CONFIG_DIR:-}
-state_dir=${HERDR_PLUGIN_STATE_DIR:-}
-desktop=no
-if [ -z "${HERDR_PLUGIN_ROOT:-}${HERDR_PLUGIN_CONFIG_DIR:-}${HERDR_PLUGIN_STATE_DIR:-}" ] &&
-    [ -n "${LANTERN_CONFIG_DIR:-}${LANTERN_DESKTOP_STATE_DIR:-}" ]; then
-    desktop=yes
-    config_dir=${LANTERN_CONFIG_DIR:-}
-    state_dir=${LANTERN_DESKTOP_STATE_DIR:-${LANTERN_HERD_STATE_DIR:-}}
-fi
+config_dir=${LANTERN_CONFIG_DIR:-}
+state_dir=${LANTERN_DESKTOP_STATE_DIR:-${LANTERN_HERD_STATE_DIR:-}}
 while [ $# -gt 0 ]; do
     case $1 in
     --config-dir)
@@ -51,14 +44,12 @@ while [ $# -gt 0 ]; do
 done
 
 [ -n "$config_dir" ] || {
-    printf '%s\n' "onboard: set HERDR_PLUGIN_CONFIG_DIR or LANTERN_CONFIG_DIR" >&2
+    printf '%s\n' "onboard: set LANTERN_CONFIG_DIR or pass --config-dir" >&2
     exit 2
 }
-if [ "$desktop" = yes ]; then
-    config_dir=$(helper_posix_path "$config_dir")
-    if [ -n "$state_dir" ]; then
-        state_dir=$(helper_posix_path "$state_dir")
-    fi
+config_dir=$(helper_posix_path "$config_dir")
+if [ -n "$state_dir" ]; then
+    state_dir=$(helper_posix_path "$state_dir")
 fi
 state_dir=${state_dir:-$config_dir/state}
 conf=$config_dir/helper.conf
@@ -80,11 +71,7 @@ load_conf() {
 }
 
 backend_tools() {
-    if [ "$desktop" = yes ]; then
-        printf '%s\n' hc herdr-app
-    else
-        printf '%s\n' herdr
-    fi
+    printf '%s\n' hc herdr-app
 }
 
 cmd_plan() {

@@ -1,4 +1,4 @@
-"""Run Lantern in Herdr's desktop app without changing the legacy plugin."""
+"""Run Lantern in Herdr's desktop app."""
 from __future__ import annotations
 
 import ctypes
@@ -131,14 +131,6 @@ def app(command: str, **args) -> dict:
     return result
 
 
-def bridge(terminal: dict) -> tuple[str, str] | None:
-    argv = (terminal.get("foreground") or {}).get("argv") or []
-    if (len(argv) >= 4 and Path(argv[0]).name in {"herdr", "herdr.exe"}
-            and argv[1:3] == ["terminal", "attach"] and Path(argv[0]).is_absolute()):
-        return argv[0], argv[3]
-    return None
-
-
 def reads(binary: str) -> bool:
     """Whether a readout's Herdr command is this checkout's desktop reader."""
     try:
@@ -177,7 +169,7 @@ def server_identity(timeout: float) -> dict:
 
 
 def read_world(seconds: float = READ_SECONDS) -> World:
-    """Read the app's layout, core's terminals, and bridged legacy panes within one deadline."""
+    """Read the app's layout and core's terminals within one deadline."""
     end = time.monotonic() + seconds
 
     def left() -> float:
@@ -193,7 +185,8 @@ def read_world(seconds: float = READ_SECONDS) -> World:
         # The live list leaves out finished terminals, which pile up. Ask only about the
         # ones a pane still shows; one core does not know stays missing and fails the read.
         missing = [pane["terminal"] for space in inventory["spaces"] if not space.get("machine")
-                   for tab in space["tabs"] for pane in tab["terminals"] if pane["terminal"] not in terminals]
+                   for tab in space["tabs"] for pane in tab["terminals"]
+                   if pane.get("terminal") and pane["terminal"] not in terminals]
         if missing:
             try:
                 found = core_calls([("terminal.get", {"terminal": address}) for address in missing], left())
@@ -202,17 +195,7 @@ def read_world(seconds: float = READ_SECONDS) -> World:
                     raise
                 found = []
             terminals.update((terminal["address"], terminal) for terminal in found)
-        sources = {}
-        for binary in {b[0] for t in terminals.values() if (b := bridge(t))}:
-            data = json.loads(run([binary, "api", "snapshot"], min(5, left())))["result"]["snapshot"]
-            recognized = {agent["terminal_id"]: agent for agent in data["agents"]}
-            sources[binary] = {}
-            for pane in data["panes"]:
-                pane = dict(pane)
-                pane.pop("agent", None)
-                pane.update(recognized.get(pane["terminal_id"], {}))
-                sources[binary][pane["terminal_id"]] = pane
-        return World(core_identity(status), snapshot(inventory, terminals, sources), terminals)
+        return World(core_identity(status), snapshot(inventory, terminals), terminals)
     return boundary_errors(read)
 
 
@@ -239,12 +222,6 @@ def sub_agent_rows(terminals: dict[str, dict], pane_tabs: dict[str, tuple[str, s
         app = status.get("app") if isinstance(status, dict) else None
         if not isinstance(app, str) or not app:
             continue
-        try:
-            if bridge(terminal):
-                continue
-        except (AttributeError, KeyError, TypeError, ValueError):
-            # Malformed foreground metadata on a parked terminal cannot invalidate pane rows.
-            continue
         parent = terminal.get("parent")
         attribution = sub_agent_parent_tab(address, parent, terminals, pane_tabs)
         if attribution is None:
@@ -266,7 +243,7 @@ def sub_agent_rows(terminals: dict[str, dict], pane_tabs: dict[str, tuple[str, s
     return rows
 
 
-def snapshot(inventory: dict, terminals: dict[str, dict], sources: dict[str, dict]) -> dict:
+def snapshot(inventory: dict, terminals: dict[str, dict]) -> dict:
     result = {"workspaces": [], "tabs": [], "agents": [], "panes": []}
     pane_tabs = {}
     for space in inventory["spaces"]:
@@ -277,7 +254,9 @@ def snapshot(inventory: dict, terminals: dict[str, dict], sources: dict[str, dic
         for tab in space["tabs"]:
             result["tabs"].append({"tab_id": tab["id"], "workspace_id": space["id"], "label": tab["name"]})
             for pane in tab["terminals"]:
-                address = pane["terminal"]
+                address = pane.get("terminal")
+                if not address:
+                    continue
                 pane_tabs[address] = (tab["id"], space["id"])
                 terminal = terminals.get(address)
                 if terminal and terminal.get("state") == "finished":
@@ -291,16 +270,7 @@ def snapshot(inventory: dict, terminals: dict[str, dict], sources: dict[str, dic
                        "workspace_id": space["id"], "agent_status": status.get("state") or "unknown",
                        "cwd": terminal["cwd"], "name": terminal.get("name"),
                        "state_change_seq": terminal.get("status_ms")}
-                connection = bridge(terminal)
-                if connection:
-                    binary, target = connection
-                    original = sources[binary].get(target)
-                    if not original:
-                        raise RuntimeError(f"Legacy terminal {target} changed during the read; retry")
-                    row.update({k: original[k] for k in ("agent", "agent_status", "agent_session", "cwd",
-                                                        "name", "state_change_seq", "completion_seq") if k in original})
-                    row.update(legacy_binary=binary, legacy_pane_id=original["pane_id"])
-                elif status.get("app"):
+                if status.get("app"):
                     row["agent"] = APP_AGENT_NAMES.get(status["app"], status["app"])
                 if row.get("agent"):
                     result["agents"].append(row)
@@ -347,19 +317,17 @@ def native_process(terminal: dict) -> dict:
     return fg
 
 
-def pane_route(world: World, pane: str) -> tuple:
-    """The terminal, and any bridged legacy pane, behind an app pane."""
+def pane_route(world: World, pane: str) -> tuple[str]:
+    """The terminal behind an app pane."""
     for rows in (world.view["panes"], world.view.get("sub_agents", ())):
         for row in rows:
             if row["pane_id"] == pane:
-                return row["terminal_id"], row.get("legacy_binary"), row.get("legacy_pane_id")
+                return (row["terminal_id"],)
     raise RuntimeError("Pane no longer exists")
 
 
 def process_info(world: World, pane: str, timeout: float = 15) -> dict:
-    terminal_id, binary, legacy_pane = pane_route(world, pane)
-    if binary:
-        return field.control(binary, ["pane", "process-info", "--pane", legacy_pane], timeout).get("process_info", {})
+    terminal_id, = pane_route(world, pane)
     terminal = world.terminals[terminal_id]
     fg = native_process(terminal)
     return {"shell_pid": terminal["pid"], "foreground_processes": [fg] if fg else []}
@@ -508,7 +476,7 @@ def locate(inventory: dict, address: str) -> tuple[dict, dict, dict] | None:
     for space in inventory["spaces"]:
         for tab in space["tabs"]:
             for pane in tab["terminals"]:
-                if pane["terminal"] == address:
+                if pane.get("terminal") == address:
                     return space, tab, pane
     return None
 

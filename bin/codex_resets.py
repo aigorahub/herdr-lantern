@@ -83,7 +83,7 @@ def lock(path: Path):
 
 def terminal(world: desktop.World, address: str) -> tuple[dict, dict]:
     rows = [row for row in world.view["panes"] if row["terminal_id"] == address]
-    if len(rows) != 1 or rows[0].get("legacy_binary") or not world.server.get("lifetime"):
+    if len(rows) != 1 or not world.server.get("lifetime"):
         raise Refusal("Seat is not a live native Herdr terminal")
     return rows[0], world.terminals[address]
 

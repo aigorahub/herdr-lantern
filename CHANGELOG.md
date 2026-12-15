@@ -10,6 +10,26 @@ All notable changes to Lantern, by Elves are documented here.
   Command-click copies it without switching tabs. Lantern uses copies
   of the layout and its mods. The tab-copy command restores the original.
 
+### Fixed
+
+- Recognize personal Herdr desktop menu and tab mods that already implement
+  `Copy terminal ID` inline without defining `function tabAddress(`, and
+  support braced `case "tab"` blocks with preamble statements when patching
+  unpatched personal menu mods.
+- Guard `herdr-app ls` pane iteration when a pane has a `null` terminal (mod
+  panes).
+
+### Removed
+
+- Remove obsolete legacy Herdr CLI / plugin integration (`herdr-plugin.toml`,
+  `install.sh`, `open.sh`, `launch.sh`, `evening.sh`, `hsh`, `prompt.md`,
+  `herd-workflows.md`, `bin/herdr`, `bin/lantern_session.py`, `bin/goals-floor`,
+  `bin/elves-floor`, `bin/launch_guard.py`, `bin/agent-switch`,
+  `bin/agent_switch.py`, `bin/team_observer.py`, `bin/gemini-start-check.py`,
+  bridged legacy pane support in `bin/desktop.py`, and legacy 3-pane layout
+  setup in `bin/lantern_views.py`). Lantern now targets the Herdr desktop app
+  (`herdr-app` and `hc`) directly.
+
 ## [0.21.0] - 2026-12-12
 
 ### Added

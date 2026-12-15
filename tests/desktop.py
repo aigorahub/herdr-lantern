@@ -187,30 +187,26 @@ class DesktopTests(unittest.TestCase):
                 "t2": {"state": "live", "cwd": "/api", "status": None}}
 
     def test_native_blocked_status_is_preserved_and_readout_is_not_an_agent(self):
-        result = desktop.snapshot(self.inventory(), self.terminals(), {})
+        result = desktop.snapshot(self.inventory(), self.terminals())
         self.assertEqual(len(result["agents"]), 1)
         self.assertEqual(result["agents"][0]["agent_status"], "blocked")
         self.assertEqual(result["agents"][0]["pane_id"], "p1")
         terminals = self.terminals()
         terminals["t1"]["status"] = {"app": "grok-build", "state": "working"}
-        grok = desktop.snapshot(self.inventory(), terminals, {})["agents"][0]
+        grok = desktop.snapshot(self.inventory(), terminals)["agents"][0]
         self.assertEqual((grok["agent"], grok["agent_status"]), ("grok", "working"))
 
-    def test_bridged_legacy_agent_keeps_legacy_action_target_and_app_focus_target(self):
-        terminals = self.terminals()
-        binary = str(Path.cwd() / "herdr")
-        terminals["t1"]["foreground"] = {"argv": [binary, "terminal", "attach", "term_old"]}
-        result = desktop.snapshot(self.inventory(), terminals, {binary: {"term_old": {
-            "pane_id": "w2:p3", "agent": "claude", "agent_status": "working"}}})
-        agent = result["agents"][0]
-        self.assertEqual((agent["pane_id"], agent["legacy_pane_id"]), ("p1", "w2:p3"))
-        self.assertEqual((agent["agent"], agent["agent_status"]), ("claude", "working"))
-        with self.assertRaises(RuntimeError):
-            desktop.snapshot(self.inventory(), terminals, {binary: {}})
+    def test_mod_pane_with_null_terminal_is_ignored_safely(self):
+        inventory = self.inventory()
+        inventory["spaces"][0]["tabs"][0]["terminals"].append({"pane": "p-mod", "terminal": None, "mod": "changes"})
+        result = desktop.snapshot(inventory, self.terminals())
+        self.assertEqual([pane["pane_id"] for pane in result["panes"]], ["p1", "p2"])
+        self.assertIsNotNone(desktop.locate(inventory, "t1"))
+        self.assertIsNone(desktop.locate(inventory, "missing"))
 
     def test_terminal_disappearing_during_read_fails_instead_of_removing_rows(self):
         with self.assertRaises(RuntimeError):
-            desktop.snapshot(self.inventory(), {}, {})
+            desktop.snapshot(self.inventory(), {})
 
     def core_replies(self, *responses):
         def run(argv, **kwargs):
@@ -575,7 +571,7 @@ class DesktopTests(unittest.TestCase):
     def test_remote_space_does_not_remove_local_agents(self):
         inventory = self.inventory()
         inventory["spaces"].append({"id": "remote/s1", "name": "remote api", "machine": "remote", "tabs": []})
-        result = desktop.snapshot(inventory, self.terminals(), {})
+        result = desktop.snapshot(inventory, self.terminals())
         self.assertEqual([agent["pane_id"] for agent in result["agents"]], ["p1"])
 
     def test_exited_helper_does_not_reuse_the_initial_shell_grace(self):
@@ -610,7 +606,7 @@ class DesktopTests(unittest.TestCase):
                 terminals = self.terminals()
                 terminals["t1"].update(pid=100, cwd=cwd, status={"app": app, "state": "done"},
                                        foreground={"pid": 101, "argv": [app]})
-                view = desktop.snapshot(self.inventory(), terminals, {})
+                view = desktop.snapshot(self.inventory(), terminals)
                 self.assertEqual(view["agents"][0]["agent"], alias)
                 world = desktop.World({}, view, terminals)
                 field = desktop.field.Field([], view["agents"], "", "", world)
@@ -1196,6 +1192,131 @@ export default class TerminalsBar extends View {
             self.assertFalse((home / "mods/my-tabs").exists())
             self.assertFalse((home / "layouts/my-main.json").exists())
 
+    def test_tab_copy_recognizes_personal_inline_menu_mod_without_repatching(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home, state = root / "herdr-app", root / "state"
+            state.mkdir()
+            self.seed_herdr_app_home(home)
+            (home / "layouts/my-main.json").write_text(json.dumps({
+                "id": "root",
+                "cloned_from": {"name": "main", "version": "0.1.15"},
+                "type": "row",
+                "children": [
+                    {"id": "work", "type": "column", "children": [
+                        {"id": "tabs", "type": "block", "content": {"mod": "my-tabs"}},
+                    ]},
+                ],
+            }))
+            (home / "mods/my-tabs").mkdir()
+            (home / "mods/my-tabs/main.js").write_text("""import { View, div } from "gpui-kit";
+import { spaces, panes, run, openOverlay, window, notify } from "herdr";
+function tabAddress(tabId) {
+  const own = panes().filter(p => p.tab === tabId && p.terminal);
+  return (own.find(p => p.focused) ?? own[0])?.terminal ?? null;
+}
+function copyAddress(tabId, cx) {
+  const address = tabAddress(tabId);
+  if (!address) return;
+  cx.write_to_clipboard(address);
+  notify({ title: `Copied ${address}` });
+}
+export default class Tabs extends View {
+  render() {
+    const space = spaces()[0];
+    const item = (c) => div()
+      .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); if (e.modifiers.platform) { copyAddress(c.id, cx); return; } })
+      .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "my-menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: c.id, space: space.id } } }); });
+    return div().children((space?.tabs ?? []).map(item));
+  }
+}
+""", encoding="utf-8")
+            (home / "mods/my-menu").mkdir()
+            (home / "mods/my-menu/main.js").write_text("""import { View, div } from "gpui-kit";
+import { run, props, closeOverlay, panes, notify } from "herdr";
+function items(p, git) {
+  const tg = p?.target ?? {};
+  switch (p?.tab) {
+    case "tab": {
+      const own = panes().filter((pane) => pane.tab === tg.id && pane.terminal);
+      const address = (own.find((pane) => pane.focused) ?? own[0])?.terminal;
+      return [
+        ...(address ? [["Copy terminal ID", "copy", { address }]] : []),
+        ["Rename", "tab.rename", { id: tg.id }],
+        ["Close", "tab.close", { id: tg.id }],
+      ];
+    }
+    case "space":
+      return [];
+    default:
+      return [];
+  }
+}
+function shortcut(name, args) {
+  if (name === "copy") return "⌘ click";
+  return "";
+}
+export default class Menu extends View {
+  choose(i, cx) {
+    const it = items(props(), this.git)[i];
+    if (!it) return;
+    closeOverlay(props()?.overlay);
+    if (it[1] === "copy") { cx.write_to_clipboard(it[2].address); notify({ title: `Copied ${it[2].address}` }); }
+    else run(it[1], it[2]);
+  }
+}
+""", encoding="utf-8")
+            active = {"layout": "my-main", "errors": []}
+
+            def fake_run(argv, timeout=15):
+                if argv == [desktop.APP, "status"]:
+                    return json.dumps(active)
+                raise AssertionError(argv)
+
+            status = desktop.tab_copy.tab_copy_status(state, fake_run, desktop.APP, home=home)
+            self.assertTrue(status["enabled"])
+            self.assertEqual(status["original_layout"], "main")
+            self.assertEqual(status["revert_command"], "herdr-app do layout.switch --name main")
+            enabled = desktop.tab_copy.enable_tab_copy(state, fake_run, self.fail, desktop.APP, home=home)
+            self.assertEqual(enabled["status"], "already_enabled")
+            self.assertEqual(desktop.tab_copy.auto_enable_tab_copy(state, fake_run, self.fail, desktop.APP, home=home), [])
+
+    def test_tab_copy_patches_braced_tab_case_with_preamble(self):
+        source = """import { View, div } from "gpui-kit";
+import { run, props, closeOverlay, window, panes } from "herdr";
+function items(p, git) {
+  const tg = p?.target ?? {};
+  switch (p?.tab) {
+    case "tab": {
+      const canClose = Boolean(tg.id);
+      return [
+        ["Rename", "tab.rename", { id: tg.id }],
+        ...(canClose ? [["Close", "tab.close", { id: tg.id }]] : []),
+      ];
+    }
+    default:
+      return [];
+  }
+}
+function shortcut(name, args) {
+  return "";
+}
+export default class Menu extends View {
+  choose(i, cx) {
+    const it = items(props(), this.git)[i];
+    if (!it) return;
+    closeOverlay(props()?.overlay);
+    run(it[1], it[2]);
+  }
+}
+"""
+        patched = desktop.tab_copy.patch_menu_js(source)
+        self.assertTrue(desktop.tab_copy.is_menu_mod_patched(patched))
+        self.assertIn("const canClose = Boolean(tg.id);", patched)
+        self.assertIn("const address = tabAddress(tg.id);", patched)
+        self.assertIn('"Copy terminal ID"', patched)
+        self.assertEqual(desktop.tab_copy.patch_menu_js(patched), patched)
+
     def test_tab_copy_open_reports_a_desktop_timeout_as_a_notice(self):
         with tempfile.TemporaryDirectory() as tmp:
             home = Path(tmp)
@@ -1206,8 +1327,11 @@ export default class TerminalsBar extends View {
                                                             desktop.APP, home=home)
             self.assertEqual(len(notices), 1)
 
-    @unittest.skipUnless(shutil.which("herdr-app") and (Path.home() / ".config/herdr-app/mods/menu/main.js").is_file(),
-                         "Installed Herdr desktop mods required")
+    @unittest.skipUnless(
+        shutil.which("herdr-app") and (lambda p: p.is_file() if os.access(p, os.R_OK) else False)(
+            Path.home() / ".config/herdr-app/mods/menu/main.js"),
+        "Installed Herdr desktop mods required",
+    )
     def test_tab_copy_patched_mods_pass_real_herdr_app_check(self):
         real = Path.home() / ".config/herdr-app"
         binary = shutil.which("herdr-app")

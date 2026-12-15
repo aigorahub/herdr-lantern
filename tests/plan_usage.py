@@ -2466,14 +2466,14 @@ with Readout(horizontal=True) as r:
         with tempfile.TemporaryDirectory() as temporary, \
                 patch.object(sys, "argv", ["plan-usage", "--state-dir", temporary, "refresh"]), \
                 patch.object(usage.signal, "signal"), \
-                patch.object(runtime.subprocess, "run", side_effect=subprocess.TimeoutExpired(
-                    ["herdr", "private-command-text"], 2, output="private-output", stderr="private-stderr")), \
+                patch.object(usage.desktop.subprocess, "run", side_effect=subprocess.TimeoutExpired(
+                    ["hc", "private-command-text"], 2, output="private-output", stderr="private-stderr")), \
                 patch.object(sys, "stderr", new_callable=io.StringIO) as errors, \
                 patch.object(sys, "stdout", new_callable=io.StringIO) as output:
             result = usage.main()
         self.assertEqual(result, 1)
         self.assertEqual(output.getvalue(), "")
-        self.assertEqual(errors.getvalue(), "plan-usage: Herdr server status timed out\n")
+        self.assertEqual(errors.getvalue(), "plan-usage: Herdr desktop read timed out\n")
 
 
     def test_codex_stdio_handshake_notifications_and_timeout(self):
@@ -3649,12 +3649,6 @@ if __name__ == "sitecustomize":
             finally:
                 follower.close()
 
-    def test_field_tab_cli_has_full_setup_deadline(self):
-        with tempfile.TemporaryDirectory() as temporary, patch.object(sys, "argv", ["field-status", "--state-dir", temporary, "pane"]), \
-                patch.object(field, "open_pane", return_value=("pane", False)) as opened:
-            self.assertEqual(field.main(), 0)
-            self.assertEqual(opened.call_args.args[-1], 15)
-
 
 class HerdrTimeoutTests(unittest.TestCase):
     def setUp(self):
@@ -3800,13 +3794,11 @@ class HerdrTimeoutTests(unittest.TestCase):
 HERE = str(Path(__file__).resolve().parent)
 
 
-def desktop_world(agents=("codex",), argv=None, bridge=None, server=None):
+def desktop_world(agents=("codex",), argv=None, server=None):
     """One desktop read: tab t<i> holds agent pane p<i>, whose program is pid 100+i."""
     rows, terminals = [], {}
     for index, agent in enumerate(agents):
         row = {"agent": agent, "tab_id": f"t{index}", "pane_id": f"p{index}", "terminal_id": f"term{index}"}
-        if bridge:
-            row.update(legacy_binary=bridge[0], legacy_pane_id=bridge[1])
         rows.append(row)
         terminals[row["terminal_id"]] = {"pid": 10 + index, "cwd": HERE, "foreground": {
             "pid": 100 + index, "argv": list(argv or [agent]), "cwd": HERE}}
@@ -3832,7 +3824,7 @@ def outside_tab_world(*parked, parent_tab="tb1", parent_app="claude-code"):
     ]
     inventory = {"spaces": [{"id": "w1", "name": "Local", "tabs": tabs}]}
     terminals = {row["address"]: row for row in (core_terminal("t1", 101, parent_app), *parked)}
-    view = usage.desktop.snapshot(inventory, terminals, {})
+    view = usage.desktop.snapshot(inventory, terminals)
     return usage.desktop.World({"key": "core", "lifetime": "one"}, view, terminals)
 
 
@@ -3985,23 +3977,6 @@ class DesktopScanTests(unittest.TestCase):
                 self.assertIn("79%", draws[0])
                 self.assertNotIn("79%", draws[1])
                 self.assertEqual(draws[2], "Plan Usage\nHerdr desktop read timed out\n")
-
-    def test_bridged_pane_is_checked_on_its_legacy_pane_and_fails_closed_when_the_bridge_moves(self):
-        legacy = ("/opt/herdr/bin/herdr", "w1:p3")
-        for second, bound in ((legacy, True), (("/opt/herdr/bin/herdr", "w1:p9"), False), (None, False)):
-            calls = []
-
-            def control(binary, args, timeout):
-                calls.append((binary, args[-1]))
-                return {"process_info": {"shell_pid": 10, "foreground_processes": [
-                    {"pid": 100, "argv": ["codex"], "cwd": HERE}]}}
-            collector = self.collector()
-            with self.subTest(second=second), logins(), patch.object(field, "control", side_effect=control), \
-                    patch.object(usage.desktop, "read_world", side_effect=[
-                        desktop_world(bridge=legacy), desktop_world(bridge=second)]):
-                collector.scan()
-                self.assertEqual(bool(collector.bindings), bound)
-                self.assertEqual(calls, [legacy] * (2 if bound else 1))
 
     def scan_desktop_pair(self, collector, first, second):
         def raise_error():
@@ -4347,416 +4322,6 @@ class DesktopScanTests(unittest.TestCase):
                          if entry["scope"]["provider"] == "codex"}
                 self.assertEqual(codex, {"codex-102"})
                 self.assertFalse(any(provider == "codex" for provider, _ in collector.notices))
-
-
-class ViewTests(unittest.TestCase):
-    maxDiff = None
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.root = Path(self.temp.name)
-        self.state = self.root / "plugin-state/herd"
-        self.fixture = self.root / "fixture.json"
-        (self.root / "socket").touch()
-        self.fixture.write_text(json.dumps({"workspace": True,
-            "tabs": {"w9:t1": {"tab_id": "w9:t1", "workspace_id": "w9", "label": "home", "pane_count": 1}},
-            "panes": {"w9:p1": {"pane_id": "w9:p1", "tab_id": "w9:t1", "workspace_id": "w9", "label": "Lantern", "agent": "codex"}}}))
-        self.fake = self.root / "herdr"
-        self.fake.write_bytes(b'#!/bin/sh\nexec "$VIEWS_PYTHON" "$VIEWS_BACKEND" "$@"\n')
-        self.fake.chmod(0o700)
-        self.env = {"HERDR_ENV": "1", "HERDR_REAL": str(self.fake), "VIEWS_PYTHON": sys.executable,
-                    "VIEWS_BACKEND": str(ROOT / "tests/fixtures/views_herdr.py"), "VIEWS_FIXTURE": str(self.fixture),
-                    "VIEWS_ROOT": str(ROOT), "VIEWS_STATE": str(self.state), "HERDR_WORKSPACE_ID": "wrong",
-                    "HERDR_PANE_ID": "wrong:p1"}
-        self.environment = patch.dict(os.environ, self.env)
-        self.environment.start()
-
-    def tearDown(self):
-        self.environment.stop()
-        self.temp.cleanup()
-
-    def setup_views(self, view="both"):
-        return views.setup(self.state, ROOT, str(ROOT / "bin/herdr"), "w9", "w9:p1", str(self.root),
-                           view=view, timeout=45 if os.name == "nt" else 15)
-
-    def data(self):
-        return json.loads(self.fixture.read_text())
-
-    def save(self, data):
-        self.fixture.write_text(json.dumps(data))
-
-    def assert_layout(self):
-        data = self.data()
-        record = field.read_json(self.state / "views.json", {})
-        usage = data["rects"][record["views"]["usage"]["pane_id"]]
-        activity = data["rects"][record["views"]["field"]["pane_id"]]
-        chat = data["rects"]["w9:p1"]
-        self.assertEqual(usage["x"], activity["x"])
-        self.assertEqual(usage["x"], chat["x"] + chat["width"])
-        self.assertLess(activity["y"], usage["y"])
-        self.assertGreater(activity["height"], usage["height"])
-        self.assertAlmostEqual(activity["height"] / chat["height"], 2 / 3, delta=1 / chat["height"])
-        self.assertEqual(chat["height"], usage["height"] + activity["height"])
-        self.assertTrue(all(entry["tab_id"] == "w9:t1" for entry in record["views"].values()))
-        self.assertEqual(data.get("focused_pane", "w9:p1"), "w9:p1")
-        self.assertFalse(any(c[:2] == ["pane", "swap"] for c in data["calls"]))
-        self.assertTrue(all("--no-focus" in c for c in data["calls"] if c[:2] == ["pane", "move"]))
-
-    def test_closed_readout_restores_in_right_column(self):
-        for kind in ("usage", "field"):
-            self.assertEqual(self.setup_views()["errors"], [])
-            entry = field.read_json(self.state / "views.json", {})["views"][kind]
-            with patch.dict(os.environ, {"HERDR_HELPER_OK": "1"}):
-                field.control(str(ROOT / "bin/herdr"), ["pane", "close", entry["pane_id"]], 2)
-            self.assertEqual(self.setup_views()["errors"], [])
-            self.assert_layout()
-
-    def test_unowned_home_shell_prevents_duplicate_split_after_lost_response(self):
-        original = field.control
-        def uncertain(binary, args, timeout):
-            result = original(binary, args, timeout)
-            if args[:2] == ["pane", "split"]:
-                raise RuntimeError("response lost")
-            return result
-        with patch.object(field, "control", side_effect=uncertain):
-            self.assertTrue(self.setup_views("usage")["errors"])
-        self.assertIn("unowned", self.setup_views()["errors"][0])
-        self.assertEqual(sum(c[:2] == ["pane", "split"] for c in self.data()["calls"]), 1)
-        self.assertFalse(any(c[:2] == ["pane", "run"] for c in self.data()["calls"]))
-
-    def test_existing_pane_sizes_stay_unchanged_on_reopen(self):
-        self.assertEqual(self.setup_views()["errors"], [])
-        data = self.data()
-        entries = field.read_json(self.state / "views.json", {})["views"]
-        usage = data["rects"][entries["usage"]["pane_id"]]
-        activity = data["rects"][entries["field"]["pane_id"]]
-        activity["height"], usage["y"], usage["height"] = 18, 18, 22
-        self.save(data)
-        self.assertEqual(self.setup_views()["errors"], [])
-        self.assertEqual(self.data()["rects"], data["rects"])
-
-    def test_old_usage_above_field_layout_moves_without_restart(self):
-        self.assertEqual(self.setup_views()["errors"], [])
-        data = self.data()
-        entries = field.read_json(self.state / "views.json", {})["views"]
-        usage = data["rects"][entries["usage"]["pane_id"]]
-        activity = data["rects"][entries["field"]["pane_id"]]
-        usage.update(y=0, height=24)
-        activity.update(y=24, height=16)
-        self.save(data)
-        processes = data["processes"]
-        runs = sum(c[:2] == ["pane", "run"] for c in data["calls"])
-        splits = sum(c[:2] == ["pane", "split"] for c in data["calls"])
-        self.assertEqual(self.setup_views()["errors"], [])
-        self.assert_layout()
-        after = self.data()
-        self.assertEqual(after["processes"], processes)
-        self.assertEqual(sum(c[:2] == ["pane", "run"] for c in after["calls"]), runs)
-        self.assertEqual(sum(c[:2] == ["pane", "split"] for c in after["calls"]), splits)
-        self.assertEqual(sum(c[:2] == ["pane", "move"] for c in after["calls"]), 2)
-
-    def test_new_and_saved_shells_wait_before_layout_repair_and_start(self):
-        data = self.data()
-        data["starting_reads"] = 2
-        self.save(data)
-        self.assertEqual(self.setup_views("usage")["errors"], [])
-        self.assertEqual(self.setup_views()["errors"], [])
-        self.assert_layout()
-        data = self.data()
-        pane = field.read_json(self.state / "views.json", {})["views"]["field"]["pane_id"]
-        data["processes"][pane] = []
-        data["starting"][pane] = 2
-        self.save(data)
-        self.assertEqual(self.setup_views("field")["errors"], [])
-        self.assertEqual(self.data()["starting"][pane], 0)
-
-    def test_explicit_long_setup_budget_allows_slow_control_process(self):
-        data = self.data()
-        data["delay_once"] = {"command": ["pane", "process-info"], "seconds": 2.1}
-        self.save(data)
-        result = views.setup(self.state, ROOT, str(ROOT / "bin/herdr"), "w9", "w9:p1",
-                             str(self.root), timeout=45)
-        self.assertEqual(result["errors"], [])
-        self.assert_layout()
-
-    def test_lost_layout_move_response_recovers_without_new_panes(self):
-        for lost_stage in (True, False):
-            self.assertEqual(self.setup_views("usage")["errors"], [])
-            entry = field.read_json(self.state / "views.json", {})["views"]["usage"]
-            data = self.data()
-            data["processes"][entry["pane_id"]] = []
-            self.save(data)
-            original = field.control
-            lost = []
-            def uncertain(binary, args, timeout):
-                result = original(binary, args, timeout)
-                if args[:2] == ["pane", "move"] and ("--new-tab" in args) == lost_stage and not lost:
-                    lost.append(True)
-                    raise RuntimeError("response lost")
-                return result
-            # Recreate Field Status so repair must move usage through a temporary tab.
-            old_field = field.read_json(self.state / "views.json", {}).get("views", {}).get("field")
-            if old_field:
-                with patch.dict(os.environ, {"HERDR_HELPER_OK": "1"}):
-                    field.control(str(ROOT / "bin/herdr"), ["pane", "close", old_field["pane_id"]], 2)
-            with patch.object(field, "control", side_effect=uncertain):
-                self.assertTrue(self.setup_views()["errors"])
-            self.assertTrue(lost)
-            self.assertEqual(self.setup_views()["errors"], [])
-            self.assert_layout()
-            self.assertEqual(len(self.data()["panes"]), 3)
-            self.assertEqual(len(self.data()["tabs"]), 1)
-
-    def test_usage_first_then_field_uses_upper_right(self):
-        self.assertEqual(self.setup_views("usage")["errors"], [])
-        self.assertEqual(self.setup_views()["errors"], [])
-        self.assert_layout()
-        self.assertEqual(sum(c[:2] == ["pane", "split"] for c in self.data()["calls"]), 2)
-
-    def test_exact_watchers_in_old_tabs_move_without_restart(self):
-        data = self.data()
-        for number, kind in enumerate(("field", "usage"), 2):
-            tab, pane = f"w9:t{number}", f"w9:p{number}"
-            data["tabs"][tab] = {"tab_id": tab, "workspace_id": "w9", "label": views.VIEWS[kind][0], "pane_count": 1}
-            data["panes"][pane] = {"pane_id": pane, "tab_id": tab, "workspace_id": "w9"}
-            data.setdefault("processes", {})[pane] = [{"pid": 200 + number, "argv": [sys.executable,
-                str(ROOT / "bin" / views.VIEWS[kind][1]), "--state-dir", str(self.state), "watch"]}]
-            field.write_json(runtime.private_dir(self.state) / f"{kind}-watcher.json",
-                             {"pid": 200 + number, "code": views.code_stamp(ROOT)})
-        self.save(data)
-        self.assertEqual(self.setup_views()["errors"], [])
-        self.assert_layout()
-        data = self.data()
-        self.assertEqual(len(data["tabs"]), 1)
-        self.assertEqual(sum(c[:2] == ["pane", "move"] for c in data["calls"]), 2)
-        self.assertFalse(any(c[:2] in (["pane", "run"], ["pane", "close"], ["pane", "split"]) for c in data["calls"]))
-
-    def test_outdated_watcher_is_replaced_in_its_pane_after_update(self):
-        self.assertEqual(self.setup_views()["errors"], [])
-        entry = field.read_json(self.state / "views.json", {})["views"]["usage"]
-        record = self.state / "usage-watcher.json"
-        for older in ({"pid": 200, "code": "older release"}, None):
-            with self.subTest(record=older):
-                if older:
-                    field.write_json(record, older)
-                else:
-                    record.unlink()  # Releases before watcher records wrote none.
-                start = len(self.data()["calls"])
-                self.assertEqual(self.setup_views("usage")["errors"], [])
-                calls = self.data()["calls"][start:]
-                runs = [c for c in calls if c[:2] == ["pane", "run"]]
-                self.assertEqual(runs, [["pane", "run", entry["pane_id"], entry["command"]]])
-                self.assertLess(calls.index(["pane", "send-keys", entry["pane_id"], "ctrl+c"]), calls.index(runs[0]))
-                self.assertFalse(any(c[:2] in (["pane", "split"], ["pane", "close"]) for c in calls))
-                self.assertEqual(field.read_json(record, {})["code"], views.code_stamp(ROOT))
-        start = len(self.data()["calls"])
-        self.assertEqual(self.setup_views()["errors"], [])
-        self.assertFalse(any(c[:2] in (["pane", "send-keys"], ["pane", "run"]) for c in self.data()["calls"][start:]))
-        self.assert_layout()
-
-    def test_outdated_watcher_that_stops_slowly_is_replaced(self):
-        self.assertEqual(self.setup_views()["errors"], [])
-        entry = field.read_json(self.state / "views.json", {})["views"]["usage"]
-        field.write_json(self.state / "usage-watcher.json", {"pid": 200, "code": "older release"})
-        data = self.data()
-        # Past the old 3s stop, and past the 7.5s slice of a 15s setup budget.
-        data["interrupt_delay"] = 8
-        self.save(data)
-        start = len(self.data()["calls"])
-        result = self.setup_views("usage")
-        self.assertEqual(result["errors"], [])
-        calls = self.data()["calls"][start:]
-        runs = [c for c in calls if c[:2] == ["pane", "run"]]
-        self.assertEqual(runs, [["pane", "run", entry["pane_id"], entry["command"]]])
-        self.assertLess(calls.index(["pane", "send-keys", entry["pane_id"], "ctrl+c"]), calls.index(runs[0]))
-        self.assertFalse(any(c[:2] in (["pane", "split"], ["pane", "close"]) for c in calls))
-
-    def test_outdated_watcher_that_keeps_running_gets_no_input(self):
-        self.assertEqual(self.setup_views()["errors"], [])
-        pane = field.read_json(self.state / "views.json", {})["views"]["usage"]["pane_id"]
-        field.write_json(self.state / "usage-watcher.json", {"pid": 200, "code": "older release"})
-        data = self.data()
-        data["ignores_interrupt"] = [pane]
-        self.save(data)
-        runs = sum(c[:2] == ["pane", "run"] for c in data["calls"])
-        self.assertIn("did not stop", self.setup_views("usage")["errors"][0])
-        self.assertEqual(sum(c[:2] == ["pane", "run"] for c in self.data()["calls"]), runs)
-
-    def test_command_that_replaces_outdated_watcher_gets_no_interrupt(self):
-        self.assertEqual(self.setup_views()["errors"], [])
-        pane = field.read_json(self.state / "views.json", {})["views"]["usage"]["pane_id"]
-        field.write_json(self.state / "usage-watcher.json", {"pid": 200, "code": "older release"})
-        runs = sum(c[:2] == ["pane", "run"] for c in self.data()["calls"])
-        original = field.control
-        def takeover(binary, args, timeout):
-            result = original(binary, args, timeout)
-            if args == ["pane", "get", pane]:
-                # The watcher exits and another command starts during the identity checks.
-                data = self.data()
-                data["processes"][pane] = [{"pid": 999, "argv": ["sleep", "300"]}]
-                self.save(data)
-            return result
-        with patch.object(field, "control", side_effect=takeover):
-            self.assertIn("identity changed", self.setup_views("usage")["errors"][0])
-        calls = self.data()["calls"]
-        self.assertFalse(any(c[:2] == ["pane", "send-keys"] for c in calls))
-        self.assertEqual(sum(c[:2] == ["pane", "run"] for c in calls), runs)
-
-    def test_outdated_watcher_with_a_short_lived_child_is_still_replaced(self):
-        self.assertEqual(self.setup_views()["errors"], [])
-        entry = field.read_json(self.state / "views.json", {})["views"]["usage"]
-        field.write_json(self.state / "usage-watcher.json", {"pid": 200, "code": "older release"})
-        original = field.control
-        added = []
-        def scan_child(binary, args, timeout):
-            result = original(binary, args, timeout)
-            if args == ["pane", "get", entry["pane_id"]] and not added:
-                # The watcher's own Herdr scan appears beside it in the foreground.
-                added.append(True)
-                data = self.data()
-                data["processes"][entry["pane_id"]].append(
-                    {"pid": 999, "argv": ["herdr", "pane", "process-info", "--pane", "other"]})
-                self.save(data)
-            return result
-        start = len(self.data()["calls"])
-        with patch.object(field, "control", side_effect=scan_child):
-            self.assertEqual(self.setup_views("usage")["errors"], [])
-        calls = self.data()["calls"][start:]
-        self.assertIn(["pane", "send-keys", entry["pane_id"], "ctrl+c"], calls)
-        self.assertEqual([c for c in calls if c[:2] == ["pane", "run"]],
-                         [["pane", "run", entry["pane_id"], entry["command"]]])
-
-    def test_setup_splits_home_once_and_real_wrapper_stays_gated(self):
-        result = self.setup_views()
-        self.assertEqual(result["errors"], [])
-        self.assertEqual(self.setup_views()["errors"], [])
-        calls = self.data()["calls"]
-        self.assertEqual(sum(c[:2] == ["pane", "split"] for c in calls), 2)
-        self.assertEqual(len(self.data()["tabs"]), 1)
-        self.assert_layout()
-        self.assertEqual(sum(c[:2] == ["pane", "run"] for c in calls), 2)
-        self.assertTrue(all("--no-focus" in c for c in calls if c[:2] == ["pane", "split"]))
-        self.assertFalse(any(c[:2] in (["tab", "create"], ["pane", "close"]) for c in calls))
-        env = dict(os.environ, HERDR_HELPER_OK="")
-        denied = subprocess.run(field.herdr_command(str(ROOT / "bin/herdr"), ["tab", "create"]), env=env, capture_output=True, text=True)
-        self.assertEqual(denied.returncode, 2)
-
-    def test_owned_stopped_view_restarts_but_occupied_view_gets_no_input(self):
-        self.setup_views()
-        data = self.data()
-        pid = field.read_json(self.state / "views.json", {})["views"]["field"]["pane_id"]
-        data["processes"][pid] = []
-        self.save(data)
-        self.assertEqual(self.setup_views("field")["errors"], [])
-        data = self.data()
-        data["processes"][pid] = [{"pid": 3, "argv": ["editor"]}]
-        runs = sum(c[:2] == ["pane", "run"] for c in data["calls"])
-        self.save(data)
-        self.assertIn("occupied", self.setup_views("field")["errors"][0])
-        self.assertEqual(sum(c[:2] == ["pane", "run"] for c in self.data()["calls"]), runs)
-
-    def test_unowned_label_and_old_split_do_not_receive_input(self):
-        data = self.data()
-        data["tabs"]["w9:t2"] = {"tab_id": "w9:t2", "workspace_id": "w9", "label": "Field Status", "pane_count": 1}
-        data["panes"]["w9:p2"] = {"tab_id": "w9:t2", "workspace_id": "w9", "pane_id": "w9:p2"}
-        self.save(data)
-        field.write_json(self.state / "field-status-pane.json", {"home_pane_id": "w9:p1", "pane_id": "w9:p2"})
-        self.assertIn("conflict", self.setup_views("field")["errors"][0])
-        self.assertFalse(any(c[:2] == ["pane", "run"] for c in self.data()["calls"]))
-
-    def test_running_exact_watcher_can_recover_ownership(self):
-        self.setup_views()
-        (self.state / "views.json").unlink()
-        self.assertEqual(self.setup_views()["errors"], [])
-        self.assertEqual(sum(c[:2] == ["pane", "split"] for c in self.data()["calls"]), 2)
-        self.assert_layout()
-
-    def test_uncertain_submission_rechecks_running_process_before_retry(self):
-        original = field.control
-        def uncertain(binary, args, timeout):
-            value = original(binary, args, timeout)
-            if args[:2] == ["pane", "run"]:
-                raise RuntimeError("response lost")
-            return value
-        with patch.object(field, "control", side_effect=uncertain):
-            self.assertTrue(self.setup_views("field")["errors"])
-        self.assertEqual(self.setup_views("field")["errors"], [])
-        self.assertEqual(sum(c[:2] == ["pane", "run"] for c in self.data()["calls"]), 1)
-
-    def test_setup_lock_and_invalid_home_prevent_mutations(self):
-        lock = runtime.FileLock(self.state / "view-setup.lock")
-        self.assertTrue(lock.acquire())
-        try:
-            result = views.setup(self.state, ROOT, str(ROOT / "bin/herdr"), "w9", "w9:p1", str(self.root), timeout=1.5)
-            self.assertTrue(result["busy"])
-        finally:
-            lock.close()
-        with self.assertRaisesRegex(RuntimeError, "identity changed"):
-            views.setup(self.state, ROOT, str(ROOT / "bin/herdr"), "wrong", "w9:p1", str(self.root))
-        self.assertFalse(any(c[:2] == ["tab", "create"] for c in self.data()["calls"]))
-
-    def test_busy_setup_reads_completed_owner_record(self):
-        self.assertEqual(self.setup_views()["errors"], [])
-        lock = runtime.FileLock(self.state / "view-setup.lock")
-        self.assertTrue(lock.acquire())
-        try:
-            result = views.setup(self.state, ROOT, str(ROOT / "bin/herdr"), "w9", "w9:p1", str(self.root), timeout=1.5)
-            self.assertEqual(result["errors"], [])
-            self.assertTrue(result["setup_complete"])
-        finally:
-            lock.close()
-
-    def test_windows_commands_quote_native_paths(self):
-        command = views.watcher_command(Path("C:/Program Files/O'Brien"), Path("C:/Users/O'Brien/state"), "usage", "powershell")
-        self.assertTrue(command.startswith("& '"))
-        self.assertIn("O''Brien", command)
-        self.assertIn("bin\\plan_usage.py", command)
-        self.assertNotIn("sh ", command)
-
-    def test_open_fresh_and_both_reuse_paths_restore_readouts(self):
-        sh = shutil.which("sh")
-        env = dict(os.environ, HERDR_PLUGIN_ROOT=str(ROOT), HERDR_PLUGIN_STATE_DIR=str(self.state.parent), HERDR_PLUGIN_CONFIG_DIR="")
-        data = self.data()
-        data.update(workspace=False, tabs={}, panes={})
-        self.save(data)
-        for mode in ("fresh", "remembered", "lost-record"):
-            if mode != "fresh":
-                data = self.data()
-                data["tabs"] = {k: v for k, v in data["tabs"].items() if k == "w9:t1"}
-                data["panes"] = {k: v for k, v in data["panes"].items() if k == "w9:p1"}
-                data["processes"] = {}
-                data["rects"] = {}
-                data["tabs"]["w9:t1"]["pane_count"] = 1
-                self.save(data)
-            if mode == "lost-record":
-                (self.state.parent / "pane.id").unlink()
-            completed = subprocess.run([sh, str(ROOT / "open.sh")], env=env, capture_output=True, text=True, timeout=20)
-            self.assertEqual(completed.returncode, 0, completed.stderr)
-            record = field.read_json(self.state / "views.json", {})
-            self.assertEqual(record.get("errors"), [], (mode, completed.stderr))
-            self.assertEqual(set(record["views"]), {"field", "usage"})
-            self.assertEqual(len(self.data()["tabs"]), 1)
-            self.assert_layout()
-
-    def test_direct_launch_opens_readouts_before_chat(self):
-        fake_bin = self.root / "bin"
-        fake_bin.mkdir()
-        agent = fake_bin / "codex"
-        agent.write_bytes(b'#!/bin/sh\nprintf "fixture chat started\\n"\n')
-        agent.chmod(0o700)
-        conf = self.root / "config"
-        conf.mkdir()
-        # Shell fixtures need LF endings on Windows as well as Unix.
-        (conf / "helper.conf").write_bytes(b'HELPER_AGENT=codex\nHELPER_MODEL=\nHELPER_PERMISSION=smart\n')
-        env = dict(os.environ, HERDR_PLUGIN_ROOT=str(ROOT), HERDR_PLUGIN_STATE_DIR=str(self.state.parent),
-                   HERDR_PLUGIN_CONFIG_DIR=str(conf), HERDR_WORKSPACE_ID="w9", HERDR_PANE_ID="w9:p1",
-                   HERDR_BIN_PATH=str(self.fake),
-                   PATH=os.pathsep.join([str(fake_bin), os.environ["PATH"]]))
-        completed = subprocess.run([shutil.which("sh"), str(ROOT / "launch.sh")], env=env, capture_output=True, text=True, timeout=30)
-        self.assertEqual(completed.returncode, 0, completed.stderr)
-        self.assertIn("fixture chat started", completed.stdout)
-        self.assertEqual(field.read_json(self.state / "views.json", {}).get("errors"), [], completed.stderr)
-        self.assertEqual(len(self.data()["tabs"]), 1)
-        self.assert_layout()
 
 
 if __name__ == "__main__":

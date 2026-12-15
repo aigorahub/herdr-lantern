@@ -8,9 +8,9 @@ on:
 
 jobs:
   smoke:
-    # The plugin claims linux, macos, and windows. Prove all three.
-    # On the Windows runner `shell: bash` is Git Bash, which is the same
-    # interpreter Herdr uses there for `sh open.sh` and `sh launch.sh`.
+    # Lantern claims linux, macos, and windows. Prove all three.
+    # On the Windows runner `shell: bash` is Git Bash, which runs the POSIX
+    # shell wrappers (`bin/lantern-app`, `bin/onboard`, etc.).
     strategy:
       fail-fast: false
       matrix:
@@ -32,12 +32,8 @@ jobs:
           python-version: '3.x'
       - name: Headless Codex job tests
         run: python tests/codex_jobs.py
-      - name: Lantern session cleanup tests
-        run: python tests/session_cleanup.py
       - name: Team transport tests
         run: python tests/teams.py
-      - name: Provider switch tests
-        run: python tests/agent_switch.py
       - name: Desktop protocol tests
         run: python tests/desktop.py
   oldest-python:
@@ -51,6 +47,6 @@ jobs:
           python-version: '3.9'
       - name: Python suites on 3.9
         run: |
-          for suite in models gemini_models codex_jobs field_status plan_usage session_cleanup teams desktop agent_switch; do
+          for suite in models gemini_models codex_jobs field_status plan_usage teams desktop; do
             python "tests/$suite.py" || exit 1
           done

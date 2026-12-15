@@ -379,7 +379,7 @@ class FieldStatusTests(unittest.TestCase):
             "t1": {"state": "live", "cwd": cwd, "status": {"app": "claude-code"}},
             "t2": {"state": "live", "cwd": cwd, "status": {"app": "codex"}, "parent": "t1"},
         }
-        view = desktop.snapshot(inventory, terminals, {})
+        view = desktop.snapshot(inventory, terminals)
         world = desktop.World({}, view, terminals)
         with patch.object(desktop, "read_world", return_value=world):
             rows = status.rows_for(*status.snapshot(str(desktop.READER), 2))
@@ -404,96 +404,9 @@ class FieldStatusTests(unittest.TestCase):
                 output = status.refresh(state_dir, "herdr", 1, NOW + timedelta(minutes=16), False)
                 self.assertNotIn("Plugin Update", output)
 
-    def test_pane_mutations_use_existing_herdr_gate(self):
-        seen = []
-
-        def fake_run(command, **kwargs):
-            seen.append((command, kwargs["env"].get("HERDR_HELPER_OK")))
-            return subprocess.CompletedProcess(command, 0, '{"result":{}}', "")
-
-        # smoke.sh may inherit the Herdr gate from an earlier shell fixture.
-        with patch.dict(status.os.environ, {"HERDR_HELPER_OK": ""}), \
-                patch.object(status.subprocess, "run", side_effect=fake_run):
-            status.control("herdr", ["pane", "list", "--workspace", "w1"], 1)
-            status.control("herdr", ["tab", "create", "--workspace", "w1"], 1)
-        self.assertNotEqual(seen[0][1], "1")
-        self.assertEqual(seen[1][1], "1")
-
-    def test_watcher_command_quotes_windows_user_path_for_sh(self):
-        path = Path("C:/Users/O'Brien/Lantern")
-        self.assertEqual(shlex.split(status.shell_quote(path)), [path.as_posix()])
-
-    def test_windows_watcher_command_is_powershell(self):
-        command = status.watcher_command(
-            Path("C:/Program Files/Lantern"),
-            Path("C:/Users/O'Brien/state"),
-            shell="powershell",
-            python=r"C:\Program Files\Python\python.exe",
-        )
-        self.assertTrue(command.startswith("& "))
-        self.assertIn("'C:\\Program Files\\Python\\python.exe'", command)
-        self.assertIn("'C:\\Program Files\\Lantern\\bin\\field_status.py'", command)
-        self.assertIn("'C:\\Users\\O''Brien\\state'", command)
-        self.assertNotIn("'\"'\"'", command)
-        self.assertNotIn(" sh ", command)
-
-    @unittest.skipUnless(os.name == "nt", "requires native Windows Python")
-    def test_native_windows_refresh_and_watch_use_launcher_wrapper(self):
-        with tempfile.TemporaryDirectory() as root:
-            root_path = Path(root)
-            fake_dir = root_path / "fake-bin"
-            fake_dir.mkdir()
-            fake_herdr = fake_dir / "herdr"
-            shutil.copyfile(Path(__file__).parent / "fixtures" / "field_status_herdr", fake_herdr)
-            fake_herdr.chmod(0o755)
-            env = os.environ.copy()
-            env.pop("HERDR_REAL", None)  # launch.sh removes this before entering the pane.
-            # Git Bash exports the launch.sh POSIX wrapper path in this native form.
-            env["HERDR_BIN_PATH"] = (BIN / "herdr").as_posix()
-            env["LANTERN_HERD_STATE_DIR"] = str(root_path / "state")
-            env["PATH"] = os.pathsep.join((str(BIN), str(fake_dir), env["PATH"]))
-            with patch.dict(os.environ, env, clear=True):
-                self.assertEqual(Path(status.resolve_herdr("")).resolve(),
-                                 (BIN / "herdr").resolve())
-            script = str(BIN / "field_status.py")
-            base = [sys.executable, script, "--plain"]
-            refreshed = subprocess.run([*base, "refresh"], env=env, capture_output=True,
-                                       text=True, timeout=15, check=False)
-            self.assertEqual(refreshed.returncode, 0, refreshed.stderr)
-            self.assertIn("Fixture Lantern Home", refreshed.stdout)
-            self.assertIn("IN MOTION", refreshed.stdout)
-            self.assertIn(" ET", refreshed.stdout)
-            watcher = subprocess.Popen([*base, "watch", "--interval", "0.1"],
-                                       env=env, stdout=subprocess.PIPE,
-                                       stderr=subprocess.PIPE, text=True)
-            lines = []
-            ready = threading.Event()
-
-            def collect() -> None:
-                assert watcher.stdout is not None
-                for line in watcher.stdout:
-                    lines.append(line)
-                    if "Fixture Lantern Home" in line:
-                        ready.set()
-
-            reader = threading.Thread(target=collect, daemon=True)
-            reader.start()
-            try:
-                self.assertTrue(ready.wait(20), f"watch produced no field frame: {lines}")
-                self.assertIsNone(watcher.poll(), "watch exited after its first refresh")
-            finally:
-                if watcher.poll() is None:
-                    watcher.terminate()
-                watcher.wait(timeout=5)
-                reader.join(timeout=5)
-                if watcher.stdout is not None:
-                    watcher.stdout.close()
-                if watcher.stderr is not None:
-                    watcher.stderr.close()
-            output = "".join(lines)
-            self.assertIn("Fixture Lantern Home", output)
-            self.assertIn("IN MOTION", output)
-            self.assertNotIn("unavailable", output)
+    def test_resolve_herdr_defaults_to_desktop_reader(self):
+        import desktop
+        self.assertEqual(Path(status.resolve_herdr("")).resolve(), desktop.READER.resolve())
 
     def test_note_cli_persists_and_clears_action_separately_from_important(self):
         with tempfile.TemporaryDirectory() as root:
@@ -674,18 +587,6 @@ class FieldStatusTests(unittest.TestCase):
 
 
 class ReapTests(unittest.TestCase):
-    eligible = ("w1:p1", "done", "complete")
-    protected = (
-        ("w1:p2", "done", None, "no Complete outcome"),
-        ("w1:p3", "done", "incomplete", "outcome incomplete"),
-        ("w1:p4", "working", None, "working"),
-        ("w1:p5", "blocked", None, "blocked"),
-        ("w1:p6", "error", None, "error"),
-        ("w1:p7", "idle", "complete", "idle"),
-        ("w1:p8", "done", "complete", "pinned keep"),
-        ("w1:p9", "done", "complete", "Lantern home"),
-    )
-
     def reviewed(self, run, state, pane, result):
         for args in (("task", pane, pane), ("refresh",)):
             reply = run(*args)
@@ -696,164 +597,30 @@ class ReapTests(unittest.TestCase):
                     "--evidence", "Reviewed the commit and checks", "--summary", "Verified result")
         self.assertEqual(reply.returncode, 0, reply.stderr)
 
-    def legacy(self, *cases):
-        temp = tempfile.TemporaryDirectory()
-        self.addCleanup(temp.cleanup)
-        root = Path(temp.name)
-        state = root / "state"
-        state.mkdir()
-        source = root / "source.json"
-        helper = root / "fake_herdr.py"
-        log = root / "closed"
-        reads = root / "agent-reads"
-        log.touch()
-        reads.write_text("0", encoding="utf-8")
-        helper.write_text(textwrap.dedent("""\
-            import json
-            import os
-            import sys
-            from pathlib import Path
-
-            root = Path(__file__).parent
-            data = json.loads((root / "source.json").read_text(encoding="utf-8"))
-            args = sys.argv[1:]
-            if args in (["tab", "list"], ["agent", "list"], ["workspace", "list"]):
-                key = args[0] + "s"
-                if key == "agents":
-                    counter = root / "agent-reads"
-                    count = int(counter.read_text(encoding="utf-8"))
-                    counter.write_text(str(count + 1), encoding="utf-8")
-                    if count and data.get("changed"):
-                        data["agents"][0]["completion_seq"] += 1
-                result = {key: data[key]}
-            elif args[:3] == ["pane", "process-info", "--pane"] and len(args) == 4:
-                pane = args[3]
-                result = {"process_info": {"pane_id": pane, "shell_pid": 10,
-                          "foreground_processes": data["foreground"][pane]}}
-            elif args[:2] == ["pane", "close"] and len(args) == 3:
-                if os.environ.get("HERDR_HELPER_OK") != "1":
-                    sys.exit("missing wrapper approval")
-                with (root / "closed").open("a", encoding="utf-8") as closed:
-                    print(args[2], file=closed)
-                if data.get("empty_close"):
-                    sys.exit(0)
-                result = {}
-            else:
-                sys.exit("unexpected Fake Herdr arguments: " + repr(args))
-            print(json.dumps({"result": result}))
-            """), encoding="utf-8")
-        fake = root / "herdr"
-        command = " ".join(shlex.quote(path.as_posix()) for path in (Path(sys.executable), helper))
-        fake.write_bytes(f'#!/bin/sh\nexec {command} "$@"\n'.encode("utf-8"))
-        fake.chmod(0o755)
-        base = [sys.executable, str(BIN / "field_status.py"), "--state-dir", str(state),
-                "--herdr", str(fake), "--plain"]
-        env = os.environ.copy()
-        env.pop("HERDR_HELPER_OK", None)
-
-        def run(*args):
-            return subprocess.run([*base, *args], capture_output=True, text=True, encoding="utf-8",
-                                  timeout=15, env=env)
-
-        data = {"tabs": [], "agents": [], "workspaces": [{"workspace_id": "w1", "label": "Local"}],
-                "foreground": {}}
-        for pane, lifecycle, _ in cases:
-            tab = pane.replace(":p", ":t")
-            data["tabs"].append({"tab_id": tab, "workspace_id": "w1", "label": f"Helper {pane}"})
-            data["agents"].append({"tab_id": tab, "pane_id": pane, "terminal_id": f"term-{pane}",
-                                   "agent": "codex", "name": "Sol Reviewer", "agent_status": lifecycle,
-                                   "state_change_seq": 1, "completion_seq": 1})
-            data["foreground"][pane] = [{"pid": 11, "name": "codex", "argv": ["codex"]}]
-
-        def update():
-            source.write_text(json.dumps(data), encoding="utf-8")
-            reads.write_text("0", encoding="utf-8")
-
-        update()
-        status.write_json(state / "views.json", {"home_pane_id": "w1:p9"})
-        for pane, _, outcome in cases:
-            if outcome:
-                self.reviewed(run, state, pane, outcome)
-        if any(pane == "w1:p8" for pane, _, _ in cases):
-            self.assertEqual(run("note", "keep", "set", "w1:p8", "Retain this helper").returncode, 0)
-        return run, data, update, log
-
-    def assert_protected(self, output):
-        lines = output.splitlines()
-        for pane, _, _, reason in self.protected:
-            with self.subTest(protected=pane):
-                self.assertTrue(any(line.startswith(f"skipped {pane} ") and line.endswith(f": {reason}")
-                                    for line in lines), output)
-
-    def test_reap_dry_run_closes_nothing(self):
-        run, _, _, closed = self.legacy(self.eligible, *(case[:3] for case in self.protected))
-        reply = run("reap")
-        self.assertEqual(reply.returncode, 0, reply.stderr)
-        self.assertIn("finished agents open: 5", reply.stdout)
-        offered = [line.split()[2] for line in reply.stdout.splitlines() if line.startswith("would close ")]
-        self.assertEqual(offered, ["w1:p1"])
-        self.assert_protected(reply.stdout)
-        self.assertEqual(closed.read_text(encoding="utf-8"), "")
-
-    def test_reap_yes_closes_only_done_complete_agents(self):
-        run, data, update, closed = self.legacy(self.eligible, *(case[:3] for case in self.protected))
-        data["empty_close"] = True
-        data["foreground"]["w1:p1"].append({"pid": 10, "argv": ["-zsh"]})
-        update()
-        reply = run("reap", "--yes")
-        self.assertEqual(reply.returncode, 0, reply.stderr)
-        self.assertIn("closed w1:p1 ", reply.stdout)
-        self.assert_protected(reply.stdout)
-        self.assertEqual(closed.read_text(encoding="utf-8").splitlines(), ["w1:p1"])
-
-    def test_reap_yes_with_pane_closes_only_the_named_helper(self):
-        run, _, _, closed = self.legacy(self.eligible, ("w1:p2", "done", "complete"),
-                                         ("w1:p3", "done", None))
-        reply = run("reap", "--pane", "w1:p1", "--pane", "w1:p3", "--pane", "missing", "--yes")
-        self.assertEqual(reply.returncode, 0, reply.stderr)
-        self.assertIn("would close w1:p2 ", reply.stdout)
-        self.assertIn("skipped w1:p3: no Complete outcome", reply.stdout)
-        self.assertIn("skipped missing: not found", reply.stdout)
-        self.assertEqual(closed.read_text(encoding="utf-8").splitlines(), ["w1:p1"])
-
-    def test_reap_yes_keeps_a_done_helper_whose_pane_runs_another_program(self):
-        run, data, update, closed = self.legacy(self.eligible)
-        for pid, name, argv in ((11, "vim", ["vim", "notes.md"]), (11, "codex-notes", ["codex-notes"]),
-                                (10, "sh", ["sh"]), (11, "node", ["node", "/repo/codex.js"])):
-            with self.subTest(program=name):
-                data["foreground"]["w1:p1"] = [{"pid": pid, "name": name, "argv": argv}]
-                update()
-                reply = run("reap", "--yes")
-                self.assertEqual(reply.returncode, 0, reply.stderr)
-                self.assertIn("foreground is not the agent", reply.stdout)
-                self.assertEqual(closed.read_text(encoding="utf-8"), "")
-
-    def test_reap_yes_skips_a_pane_that_changed_since_listing(self):
-        run, data, update, closed = self.legacy(self.eligible)
-        data["changed"] = True
-        update()
-        reply = run("reap", "--yes")
-        self.assertEqual(reply.returncode, 0, reply.stderr)
-        self.assertIn("skipped w1:p1 Sol Reviewer: changed since listing", reply.stdout)
-        self.assertEqual(closed.read_text(encoding="utf-8"), "")
-
     def desktop_reap(self, scenario, command):
         import desktop
 
         with tempfile.TemporaryDirectory() as tmp:
             state = Path(tmp)
             cwd = str(state.resolve())
-            panes = {"target": "t1", "parent": "t2", "bridge": "t3", "home": "t4", "other-home": "t5"}
-            if scenario in {"missing-spaces", "null-spaces", "missing-tab", "null-close"}:
+            panes = {"target": "t1", "parent": "t2", "home": "t4", "other-home": "t5"}
+            if scenario in {"missing-spaces", "null-spaces", "missing-tab", "null-close", "pane-select"}:
                 panes["next"] = "t7"
+            if scenario == "protected-states":
+                panes.update(unreviewed="t8", incomplete="t9", working="t10", blocked="t11",
+                             error="t12", idle="t13", pinned="t14")
             terminals = {}
             for pid, address in enumerate(panes.values(), 100):
                 terminals[address] = {"address": address, "pid": pid, "cwd": cwd, "state": "live",
                                       "status": {"app": "codex", "state": "done"}, "status_ms": 1,
                                       "foreground": {"pid": pid, "name": "codex", "argv": ["codex"]}}
-            terminals["t3"]["foreground"]["argv"] = [str(state.resolve() / "herdr"), "terminal", "attach", "legacy"]
             terminals["t5"]["labels"] = {"lantern.desktop": "home"}
             terminals["t6"] = {"address": "t6", "state": "live", "parent": "t2"}
+            if scenario == "protected-states":
+                terminals["t10"]["status"]["state"] = "working"
+                terminals["t11"]["status"]["state"] = "blocked"
+                terminals["t12"]["status"]["state"] = "error"
+                terminals["t13"]["status"]["state"] = "idle"
             if scenario == "wrapper":
                 terminals["t1"]["foreground"].update(
                     name="zsh", argv=["/bin/zsh", "-ic", '"$@"; exec "$0" -i', "/bin/zsh", "codex", "--no-daemon"])
@@ -861,8 +628,8 @@ class ReapTests(unittest.TestCase):
                 terminals["t1"]["status"]["app"] = "cursor"
                 terminals["t1"]["foreground"].update(
                     name="node", argv=[str(state / "agent"), "--use-system-ca", "/app/index.js"])
-            sources = {str(state.resolve() / "herdr"): {
-                "legacy": {"pane_id": "legacy-pane", "agent": "codex", "agent_status": "done"}}}
+            if scenario == "other-program":
+                terminals["t1"]["foreground"].update(name="vim", argv=["vim", "notes.md"])
             status.write_json(state / "home.json", {"terminal": "t4"})
 
             def inventory():
@@ -872,6 +639,8 @@ class ReapTests(unittest.TestCase):
 
             closes = []
             inventory_reads = 0
+            world_reads = 0
+            in_reap = False
 
             def external(argv, timeout=15):
                 nonlocal inventory_reads
@@ -897,7 +666,12 @@ class ReapTests(unittest.TestCase):
                 raise AssertionError(argv)
 
             def snapshot(_timeout):
-                return desktop.World({}, desktop.snapshot(inventory(), terminals, sources), terminals)
+                nonlocal world_reads
+                if in_reap:
+                    world_reads += 1
+                    if scenario == "changed" and world_reads > 1 and not closes:
+                        terminals["t1"]["status_ms"] = 2
+                return desktop.World({}, desktop.snapshot(inventory(), terminals), terminals)
 
             def run(*args):
                 argv = [str(BIN / "field_status.py"), "--state-dir", str(state), "--herdr", str(desktop.READER),
@@ -921,7 +695,17 @@ class ReapTests(unittest.TestCase):
                     processes.enter_context(patch.object(
                         desktop, "process_argv", side_effect=lambda pid: ["codex", "--no-daemon"] if pid == 200 else None))
                 for pane in panes:
+                    if scenario == "protected-states":
+                        if pane in ("unreviewed", "working", "blocked", "error"):
+                            continue
+                        if pane == "incomplete":
+                            self.reviewed(run, state, pane, "incomplete")
+                            continue
                     self.reviewed(run, state, pane, "complete")
+                if scenario == "protected-states":
+                    self.assertEqual(run("note", "keep", "set", "pinned", "Retain this helper").returncode, 0)
+                world_reads = 0
+                in_reap = True
                 if scenario == "pending":
                     with patch.object(status.time, "monotonic", side_effect=count(step=0.25)), \
                             patch.object(status.time, "sleep"):
@@ -930,11 +714,34 @@ class ReapTests(unittest.TestCase):
                     reply = run(*command)
             return reply, closes
 
-    def test_reap_desktop_closes_with_pane_close_and_protects_home_children_and_bridges(self):
+    def test_reap_dry_run_and_protected_states_close_nothing(self):
+        reply, closes = self.desktop_reap("protected-states", ("reap",))
+        self.assertEqual(reply.returncode, 0, reply.stderr)
+        self.assertEqual(closes, [])
+        offered = [line.split()[2] for line in reply.stdout.splitlines() if line.startswith("would close ")]
+        self.assertEqual(offered, ["target"])
+        for pane, reason in (("unreviewed", "no Complete outcome"), ("incomplete", "outcome incomplete"),
+                             ("working", "working"), ("blocked", "blocked"), ("error", "error"),
+                             ("idle", "idle"), ("pinned", "pinned keep"), ("home", "Lantern home"),
+                             ("other-home", "Lantern home"), ("parent", "running child t6")):
+            with self.subTest(protected=pane):
+                self.assertTrue(any(line.startswith(f"skipped {pane} ") and line.endswith(f": {reason}")
+                                    for line in reply.stdout.splitlines()), reply.stdout)
+
+    def test_reap_yes_with_pane_closes_only_the_named_helper(self):
+        reply, closes = self.desktop_reap("pane-select", ("reap", "--pane", "target", "--pane", "missing", "--yes"))
+        self.assertEqual(reply.returncode, 0, reply.stderr)
+        self.assertEqual(closes, ["target"])
+        self.assertIn("would close next ", reply.stdout)
+        self.assertIn("skipped missing: not found", reply.stdout)
+
+    def test_reap_desktop_closes_with_pane_close_and_protects_home_and_children(self):
         cases = (
             ("direct", 0, ["target"], "closed target "),
             ("wrapper", 0, ["target"], "closed target "),
             ("cursor", 0, ["target"], "closed target "),
+            ("other-program", 0, [], "foreground is not the agent"),
+            ("changed", 0, [], "changed since listing"),
             ("moved", 0, [], "changed since listing"),
             ("missing-spaces", 1, ["next"], "failed target "),
             ("null-spaces", 1, ["next"], "failed target "),
@@ -948,7 +755,7 @@ class ReapTests(unittest.TestCase):
                 self.assertEqual(reply.returncode, code, reply.stderr)
                 self.assertEqual(closes, expected_closes)
                 self.assertIn(phrase, reply.stdout)
-                for pane, reason in (("parent", "running child t6"), ("bridge", "bridged legacy pane"),
+                for pane, reason in (("parent", "running child t6"),
                                      ("home", "Lantern home"), ("other-home", "Lantern home")):
                     self.assertTrue(any(line.startswith(f"skipped {pane} ") and line.endswith(f": {reason}")
                                         for line in reply.stdout.splitlines()), reply.stdout)

@@ -363,10 +363,6 @@ def parser():
             sub.add_argument("--receipt", required=True)
         if name == "reconcile":
             sub.add_argument("--outcome", choices=["consumed", "retry"], required=True)
-    obs = commands.add_parser("observe")
-    obs.add_argument("--socket", required=True)
-    obs.add_argument("--pane", action="append", required=True)
-    obs.add_argument("--seconds", type=float, default=10)
     return p
 
 
@@ -377,10 +373,7 @@ def main(argv=None):
         if args.command == "capabilities":
             result = {"protocol": PROTOCOL, "delivery": "checkpoint", "automatic_wake": False,
                       "max_message_bytes": MAX_BYTES, "max_claimed_bytes": MAX_REPLY_BYTES,
-                      "commands": ["register", "post", "receive", "ack", "inspect", "reconcile", "retire", "observe"]}
-        elif args.command == "observe":
-            from team_observer import observe
-            result = observe(args.socket, args.pane, args.seconds)
+                      "commands": ["register", "post", "receive", "ack", "inspect", "reconcile", "retire"]}
         else:
             if not args.state_dir:
                 raise MailboxError("state_directory_required")

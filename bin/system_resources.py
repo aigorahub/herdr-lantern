@@ -137,7 +137,7 @@ def agent_roots() -> dict[int, str]:
         app = status.get("app")
         pid = terminal.get("pid")
         if (terminal.get("state") == "live" and not terminal.get("machine") and app
-                and type(pid) is int and pid > 0 and not desktop.bridge(terminal)):
+                and type(pid) is int and pid > 0):
             where = clean((terminal.get("labels") or {}).get("where"), None)
             if where:
                 roots[pid] = where

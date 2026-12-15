@@ -171,17 +171,30 @@ def insert_tab_address(js: str) -> str:
     return js[:insert_at] + "\n\n" + TAB_ADDRESS_FN + js[insert_at:]
 
 
+TAB_CASE_BLOCK_RE = re.compile(
+    r'case\s+["\']tab["\']\s*:([\s\S]*?)(?=\n[ \t]*(?:case\s+|default\s*:)|\n[ \t]*\}\s*$)',
+)
+COPY_LABEL_RE = re.compile(r'["\']Copy terminal ID["\']')
+
+
+def _tab_case_block(menu_js: str) -> str:
+    match = TAB_CASE_BLOCK_RE.search(menu_js)
+    return match.group(1) if match else ""
+
+
 def is_menu_mod_patched(menu_js: str) -> bool:
-    return (
-        "function tabAddress(" in menu_js
-        and '"Copy terminal ID"' in menu_js
-        and "write_to_clipboard" in menu_js
-    )
+    if "write_to_clipboard" not in menu_js:
+        return False
+    tab_case = _tab_case_block(menu_js)
+    if not COPY_LABEL_RE.search(tab_case):
+        return False
+    return "function tabAddress(" in menu_js or ".terminal" in tab_case
 
 
 def is_tab_copy_gesture_present(tab_js: str) -> bool:
+    has_address = "function tabAddress(" in tab_js or ("panes(" in tab_js and ".terminal" in tab_js)
     return (
-        "function tabAddress(" in tab_js
+        has_address
         and "modifiers" in tab_js
         and "platform" in tab_js
         and "write_to_clipboard" in tab_js
@@ -205,18 +218,21 @@ def patch_menu_js(source: str) -> str:
     js = insert_tab_address(js)
 
     tab_case_re = re.compile(
-        r'(case\s+"tab"\s*:\s*)(\{\s*)?(return\s*\[\s*\n)([\s\S]*?\n[ \t]*\];)',
+        r'(case\s+["\']tab["\']\s*:\s*)(\{\s*((?:(?!\bcase\s+|\bdefault\s*:)[\s\S])*?))?(return\s*\[\s*\n)([\s\S]*?\n[ \t]*\];)',
     )
     tab_match = tab_case_re.search(js)
     if not tab_match:
         raise TabCopyUnsupported('Menu mod has an unrecognized `case "tab"` block')
     already_braced = bool(tab_match.group(2))
+    preamble = (tab_match.group(3) or "").strip()
+    preamble_block = f"      {preamble}\n" if preamble else ""
     replacement = (
         'case "tab": {\n'
-        '      const address = tabAddress(tg.id);\n'
-        '      return [\n'
-        '        ...(address ? [["Copy terminal ID", "copy", { address }]] : []),\n'
-        + tab_match.group(4)
+        + preamble_block
+        + '      const address = tabAddress(tg.id);\n'
+        + '      return [\n'
+        + '        ...(address ? [["Copy terminal ID", "copy", { address }]] : []),\n'
+        + tab_match.group(5)
         + ("" if already_braced else "\n    }")
     )
     js = js[:tab_match.start()] + replacement + js[tab_match.end():]

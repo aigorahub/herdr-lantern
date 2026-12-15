@@ -1,4 +1,4 @@
-# Lantern configuration. launch.sh parses KEY=value lines only;
+# Lantern configuration. Lantern parses KEY=value lines only;
 # it does not source this file as shell.
 
 # Which agent CLI runs the helper chat. One of: agent, devin, claude, codex, grok, pi.
@@ -21,17 +21,15 @@ HELPER_PROVIDER=""
 #   devin / agent -> unused (pick a model id that already includes effort)
 HELPER_EFFORT=""
 
-# Search root mentioned to the helper. Process cwd is a plugin state workdir.
+# Search root mentioned to the helper. Process cwd is the desktop state workdir.
 HELPER_CWD="~"
 
 # Default seat when the user names a repo and no harness, model, or
-# setting. Kind is the herdr --kind (claude, cursor, grok, codex, …).
+# setting. Kind is the harness name (claude, cursor, grok, codex, …).
 # Model is a spoken phrase or catalog id; empty uses that kind’s live
 # default. Set these from the lantern chat ("make X my default spawn")
 # or with `bin/onboard apply`. Codex example: model "astra high".
 # Claude example: "fable high". Fable 5.1 resolves through the live CLI initialization catalog.
-# Gemini seats require an exact ID and explicit native-routing acknowledgement.
-# Thinking requires the managed launcher bridge; see docs/gemini-routing.md.
 # This affects seats only; Gemini is not a HELPER_AGENT option.
 HELPER_SPAWN_KIND="claude"
 HELPER_SPAWN_MODEL=""
@@ -41,13 +39,12 @@ HELPER_SPAWN_EFFORT=""
 #   devin: auto | accept-edits | smart (default) | dangerous
 #   agent:   smart/accept-edits -> --auto-review; dangerous -> --force
 #   pi: accepted and ignored — Pi has no permission flags; Lantern passes none
-# Mutating herdr still requires HERDR_HELPER_OK=1 after the user confirms.
 HELPER_PERMISSION="smart"
 
 # Extra CLI tokens appended before the prompt. Unquoted words only.
 HELPER_EXTRA_ARGS=""
 
-# Desktop app only: enable the Kata monitor for this project.
+# Optional: enable the Kata monitor for this project.
 # Enroll the project in herdr-kata with a default_checkout first.
 # Empty keeps the existing monitoring behavior.
 HELPER_KATA_PROJECT=""

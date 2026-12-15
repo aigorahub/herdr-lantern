@@ -85,7 +85,7 @@ class Mailbox(unittest.TestCase):
 
     @unittest.skipUnless(os.name == "nt", "Windows native callback path contract")
     def test_windows_callback_paths_round_trip_through_shell(self):
-        # Exercise the same conversion used by launch.sh before persisting JSON.
+        # Exercise the same path conversion used by desktop wrappers before persisting JSON.
         # PATH can name the WSL bash stub when tests start from PowerShell.
         git = Path(shutil.which("git")).resolve()
         shells = [parent / "bin" / "bash.exe" for parent in git.parents]
@@ -530,82 +530,6 @@ box.register(team_mailbox.read_json(sys.argv[3]), sys.argv[4])
         for message in received:
             box.ack(receiver, message["message_id"], message["receipt"])
         self.assertEqual(box.receive(receiver), {"messages": [], "unresolved": []})
-
-
-class Observer(unittest.TestCase):
-    @unittest.skipUnless(hasattr(socket, "AF_UNIX") and os.name != "nt",
-                         "Fake Unix socket server requires Unix")
-    def test_subscription_and_snapshot_use_separate_read_only_connections(self):
-        with tempfile.TemporaryDirectory(prefix="lantern-observe-") as directory:
-            path = str(Path(directory) / "s")
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as server:
-                server.bind(path)
-                server.listen(2)
-                server.settimeout(5)
-
-                def serve():
-                    requests = []
-                    with server.accept()[0] as subscriber:
-                        subscriber.settimeout(5)
-                        request = json.loads(subscriber.makefile("rb").readline())
-                        requests.append(request)
-                        subscriber.sendall((json.dumps({"id": request["id"],
-                            "result": {"type": "subscription_started"}}) + "\n").encode())
-                        # An event that arrives while the snapshot is requested must survive.
-                        event = {"type": "pane.agent_status_changed", "pane_id": "pane-a",
-                                 "status": "done"}
-                        subscriber.sendall((json.dumps(event) + "\n").encode())
-                        with server.accept()[0] as snapshot:
-                            snapshot.settimeout(5)
-                            request = json.loads(snapshot.makefile("rb").readline())
-                            requests.append(request)
-                            snapshot.sendall((json.dumps({"id": request["id"],
-                                "result": {"workspaces": [], "test_marker": "snapshot"}}) + "\n").encode())
-                    return requests
-
-                with ThreadPoolExecutor(max_workers=1) as pool:
-                    serving = pool.submit(serve)
-                    result = subprocess.run([sys.executable, str(CLI), "observe", "--socket", path,
-                                             "--pane", "pane-a", "--seconds", "1"],
-                                            stdin=subprocess.DEVNULL, capture_output=True,
-                                            text=True, timeout=10)
-                    requests = serving.result(timeout=6)
-                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
-                value = json.loads(result.stdout)
-                self.assertEqual([item["method"] for item in requests],
-                                 ["events.subscribe", "session.snapshot"])
-                self.assertEqual(requests[0]["params"]["subscriptions"],
-                                 [{"type": "pane.agent_status_changed", "pane_id": "pane-a"}])
-                self.assertEqual(value["snapshot"]["test_marker"], "snapshot")
-                self.assertEqual(len(value["events"]), 1)
-                self.assertEqual(value["events"][0]["pane_id"], "pane-a")
-                self.assertIs(value["automatic_wake"], False)
-                self.assertIs(value["reconcile_required"], True)
-                self.assertIs(value["disconnected"], True)
-
-    def test_observer_rejects_agent_control_before_writing_to_socket(self):
-        spec = importlib.util.spec_from_file_location("team_observer_test", ROOT / "bin/team_observer.py")
-        module = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(module)
-
-        class SocketThatMustNotWrite:
-            def sendall(self, _):
-                raise AssertionError("Observer attempted a forbidden socket write")
-
-        for method in ("agent.prompt", "agent.send_keys", "agent.start", "tab.close"):
-            with self.subTest(method=method):
-                with self.assertRaises(module.ObserverError):
-                    module.request(SocketThatMustNotWrite(), method, {}, "test")
-
-    def test_observer_failure_returns_json_for_monitor_fallback(self):
-        with tempfile.TemporaryDirectory(prefix="lantern-missing-socket-") as directory:
-            result = subprocess.run([sys.executable, str(CLI), "observe", "--socket",
-                                     str(Path(directory) / "missing"), "--pane", "pane-a",
-                                     "--seconds", "0.1"], stdin=subprocess.DEVNULL,
-                                    capture_output=True, text=True, timeout=5)
-        self.assertNotEqual(result.returncode, 0)
-        self.assertTrue(json.loads(result.stdout)["error"])
-        self.assertEqual(result.stderr, "")
 
 
 if __name__ == "__main__":

@@ -25,9 +25,7 @@ the blocker and send no keys during startup.
    files. A seat cannot reach a service its task does not need.
 3. Pick the narrowest visible option, preferably allow once. Recheck the
    screen and target before each key. Use `hc keys <terminal> <key>` for a
-   native desktop terminal. Use `HERDR_HELPER_OK=1 herdr agent send-keys
-   <target> <key>` for a legacy pane, including a bridged pane. Use only
-   verified controls.
+   native desktop terminal. Use only verified controls.
 4. Let the screen settle, then verify the same prompt cleared and the
    agent resumed. Stop sending keys if the prompt and selection stay
    unchanged.

@@ -2,7 +2,7 @@
 
 ![Lantern, illuminating your herd](assets/lantern-banner.jpeg)
 
-**v0.21.0** is a [Herdr](https://herdr.dev) plugin (`aigora.lantern`).
+**v0.21.0** runs with the [Herdr](https://herdr.dev) desktop app (`herdr-app` and `hc`).
 
 From the team that brought you [Elves](https://github.com/aigorahub/elves).
 
@@ -15,17 +15,17 @@ the field: who needs you, what they are working toward, jump to a pane,
 start a new agent. The sidebar already marks working, blocked, done, or
 idle. This plugin does not replace Herdr or wrap the agent CLIs.
 
-It opens as a chat tab in its own Herdr workspace and starts the helper CLI
-you already use (Cursor `agent`, Devin, Claude Code, Codex, or Grok). That
-CLI drives `herdr`.
+It opens as a chat tab in its own Herdr space and starts the helper CLI
+you already use (Cursor `agent`, Devin, Claude Code, Codex, Grok, or Pi). That
+CLI drives `herdr-app` and `hc`.
 
-Requires Herdr **0.7.5+** and Python 3.9 or newer on macOS, Linux, or
-Windows. Model routing accepts `python3`, `python`, or the Windows `py -3`
-launcher. Windows also needs Git for Windows. See [Windows](#windows).
+Requires the Herdr desktop app (`herdr-app` and `hc`) and Python 3.9 or newer
+on macOS, Linux, or Windows. Model routing accepts `python3`, `python`, or the
+Windows `py -3` launcher. Windows also needs Git for Windows.
 
 | Lantern needs | For | When it's missing |
 | --- | --- | --- |
-| Herdr 0.7.5+ | everything | The install stops. |
+| Herdr desktop (`herdr-app` & `hc`) | everything | `lantern-app open` cannot reach the desktop window or core. |
 | Python 3.9+ (3.11+ for two usage rows) | everything | Lantern's tools say Python 3 was not found. Below 3.11, the OpenAI and Fugu usage rows say they need Python 3.11, which reads Codex's settings files. |
 | The CLI you chat with | the chat tab | Lantern says the agent program is not on `PATH`. |
 | CodexBar CLI 0.74.0 | Grok usage on macOS and Linux | Plan Usage installs it once by itself. If that fails, the row says to ask Lantern to install it. |
@@ -42,9 +42,8 @@ for context. Use the current instructions below for setup.
 
 ## Herdr desktop app
 
-The desktop app uses `hc` and `herdr-app`. It has a separate Lantern entry
-point. The desktop app is supported on macOS and Linux. Windows desktop
-support is experimental. The legacy plugin stays supported on every platform.
+Lantern runs on the Herdr desktop app (`hc` and `herdr-app`). It is supported
+on macOS and Linux; Windows desktop support is experimental.
 
 From this checkout, with the app open:
 
@@ -95,23 +94,18 @@ automatic setup. Use `lantern-app tab-copy enable` to turn it back on.
 If you have changed layouts, use `lantern-app tab-copy revert --layout NAME`
 to choose the layout to restore.
 
-Lantern reads your existing `helper.conf` and spawn
-defaults. It keeps the old Lantern chat and all existing agents. New work
-uses the app's own spaces and terminals. Existing direct connections to old
-Herdr retain their legacy action targets and appear in the readouts.
+Lantern reads your existing `helper.conf` and spawn defaults.
 
 Each new native agent gets instructions in its launch task or setup brief
 to communicate with peers in the workspace. Agents use `hc ls` to find
 terminals, `hc get` to check status, `hc read` to read output, and `hc send`
 with a terminal ID and message to contact a peer.
 
-`sh bin/lantern-app snapshot` reports native and bridged agent IDs. The
-read model adapter is read only. The readouts read the app and `hc` in their
-own process: Field Status once per check, and Plan Usage twice, since it
-confirms each agent's process on a fresh read. Other tools keep using
-`bin/lantern-app-read`. Lantern uses `herdr-app` and `hc` to change
-native work. It uses legacy commands only for legacy sessions. Do not stop
-the old Herdr server while those sessions are connected.
+`sh bin/lantern-app snapshot` reports local spaces, tabs, panes, agents, and
+sub-agents. The read model adapter (`bin/lantern-app-read`) is read only. The
+readouts read the app and `hc` in their own process: Field Status once per
+check, and Plan Usage twice, since it confirms each agent's process on a fresh
+read. Lantern uses `herdr-app` and `hc` for all workspace and terminal actions.
 
 Claude chat launches add status hooks to their private workdir settings. They report
 idle at session start, working for prompts and tools, blocked for permission
@@ -121,7 +115,7 @@ stopped; it does not prove task completion. Other helpers keep their own
 status reporting. Restart an existing Claude chat to load these hooks.
 
 Desktop readouts currently show local spaces. They omit remote app spaces
-and keep local work visible. The legacy plugin keeps its remote support.
+and keep local work visible.
 Use `LANTERN_CONFIG_DIR` to select another helper configuration directory.
 Use `LANTERN_DESKTOP_STATE_DIR` to select separate private desktop state.
 The checkout must stay available while its desktop sessions run.
@@ -130,16 +124,10 @@ Field Status and Plan Usage include the agents whose panes sit in a tab of a
 local space. Plan Usage also counts a sub-agent parked outside any tab under
 its parent's tab; Field Status doesn't show it.
 
-These tools are part of the legacy plugin workflow and aren't supported for
-native desktop sessions: `hsh` (including `hsh morning` and `hsh evening`),
-`evening.sh`, `bin/lantern_session.py`, `bin/team_observer.py`, and
-`bin/agent_switch.py start`. From desktop chat, use `sh bin/onboard show`,
-`sh bin/onboard apply`, or `sh bin/onboard doctor`, using the script from
-the Lantern checkout. Desktop onboarding uses `LANTERN_CONFIG_DIR` and
-`LANTERN_DESKTOP_STATE_DIR`. It checks for `hc` and `herdr-app`. The legacy
-plugin supplies its own config and state paths. Both read spawn defaults
-from the shared `helper.conf` by default. Legacy Field Status notes, Keep
-pins and team mailbox state stay with the legacy plugin.
+Use `sh bin/onboard show`, `sh bin/onboard apply`, or `sh bin/onboard doctor`
+from the Lantern checkout to manage spawn defaults and verify `hc`,
+`herdr-app`, Python, and helper CLIs. Onboarding uses `LANTERN_CONFIG_DIR` and
+`LANTERN_DESKTOP_STATE_DIR`.
 
 For an optional same-chat recurring monitor, set `HELPER_KATA_PROJECT` in
 `helper.conf` to a Kata project enrolled in herdr-kata with a
@@ -157,52 +145,6 @@ deletes or pauses it with `kata cron job delete` or Kata’s own tools.
 Leave the setting empty to keep the existing behavior.
 Turning the setting off does not remove an existing job; ask the chat to stop
 monitoring first, or delete the job in Kata.
-
-## Install the plugin
-
-One command after Herdr is installed (installs the plugin and opens it):
-
-```bash
-herdr plugin install aigorahub/herdr-lantern && herdr plugin action invoke aigora.lantern.open
-```
-
-Or run `install.sh` from a checkout. The first lantern chat asks what to
-open when you just name a repo (harness, model, setting). After that,
-"open battle-paddle" uses that default.
-
-If you already have a coding agent open, paste the block at the top of
-[the guide](https://aigorahub.github.io/herdr-lantern/).
-
-From the marketplace / GitHub:
-
-```bash
-# If you previously used `herdr plugin link` for this repo, unlink first.
-herdr plugin unlink aigora.lantern
-herdr plugin install aigorahub/herdr-lantern
-```
-
-Local checkout while developing:
-
-```bash
-herdr plugin link /path/to/herdr-lantern
-```
-
-Do not run link and GitHub install at the same time for the same plugin id.
-
-### Updates
-
-At light-up the lantern checks whether a newer version is published and, if
-one is, offers the update. It asks first and never upgrades itself silently.
-There is no `herdr plugin update`; a GitHub install refreshes by running the
-install command above again, and from inside the chat that goes through the
-same mutate gate as everything else. A linked checkout is never reinstalled
-over — the lantern says the checkout is behind and leaves the `git pull` to
-you. After an update, quit the chat and reopen the lantern. Reopening restarts
-readouts that still run the old code. The note under
-[Open it](#open-it) about a leftover tab applies. The check is one
-background fetch of the published manifest with a few seconds' budget, so it
-never delays the light-up; offline, or before the fetch lands, the lantern
-says nothing about updates.
 
 ## Pick your helper CLI
 
@@ -243,7 +185,7 @@ HELPER_EXTRA_ARGS=""
 HELPER_KATA_PROJECT=""
 ```
 
-`launch.sh` reads one `KEY=value` per line. Start a comment with `#` in the
+Lantern reads one `KEY=value` per line. Start a comment with `#` in the
 first column on its own line. See [helper.conf.example](helper.conf.example)
 for the options. Lantern never runs the file as shell code.
 
@@ -1134,33 +1076,27 @@ On Windows, run it through Git Bash:
 & 'C:\Program Files\Git\bin\sh.exe' tests/smoke.sh
 ```
 
-The smoke test also runs `tests/day-boundary.sh` and the model, Gemini model,
-Codex job, Field Status, Plan Usage and session cleanup suites. Run the other
-three suites separately:
+The smoke test runs the model, Gemini model, Codex job, Field Status,
+Team transport, and Plan Usage suites. Run the desktop suite separately as well:
 
 ```bash
 python tests/teams.py
-python tests/agent_switch.py
 python tests/desktop.py
 ```
 
 GitHub Actions (`.github/workflows/tests.yml`) runs on pushes to `main`, on
 pull requests, and on demand. On Ubuntu, macOS and Windows it runs
 `sh tests/smoke.sh`, then sets up current Python 3 and runs `tests/codex_jobs.py`,
-`tests/session_cleanup.py`, `tests/teams.py`, `tests/agent_switch.py` and
-`tests/desktop.py`. A separate Ubuntu job runs the `models`, `gemini_models`,
-`codex_jobs`, `field_status`, `plan_usage`, `session_cleanup`, `teams`, `desktop`
-and `agent_switch` suites from `tests/` on Python 3.9.
+`tests/teams.py` and `tests/desktop.py`. A separate Ubuntu job runs the `models`,
+`gemini_models`, `codex_jobs`, `field_status`, `plan_usage`, `teams` and
+`desktop` suites from `tests/` on Python 3.9.
 
 ## Trust
 
-This runs as your user with your environment. Read `launch.sh`, `lib.sh`, and
-`bin/herdr` before installing. Devin `HELPER_PERMISSION=dangerous` skips
-Devin’s own approval UI; the herdr wrapper still requires `HERDR_HELPER_OK=1`
-for mutating commands.
-
-That wrapper gates mutating `herdr` subcommands only. It is not a sandbox: the
-helper CLI it fronts has whatever tools you gave it, as you.
+This runs as your user with your environment. Read `bin/desktop.py`,
+`bin/desktop_tab_copy.py`, and `lib.sh` before installing. Devin
+`HELPER_PERMISSION=dangerous` skips Devin’s own approval UI. It is not a
+sandbox: the helper CLI it fronts has whatever tools you gave it, as you.
 
 Earlier releases shipped the Lantern Bridge, which answered Telegram,
 WhatsApp, and Slack with the same lantern. It was removed in 0.8.0: an
