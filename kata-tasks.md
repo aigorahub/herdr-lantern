@@ -7,9 +7,23 @@ what remains, close message and evidence. Keep notes, pins, transcripts,
 pane text, local paths, tokens, credentials and session, pane and terminal
 IDs local. Leave close transcripts disabled.
 
+To take an issue the user names, skip steps 1 and 2. Run `kata show <ref>
+--json` and require an open issue in this project. Run `kata claim <ref>
+--if-unowned --ttl 2h --json`, never `--force`, then `kata label add <ref>
+lantern-task --json`. Show it again and require the same UID, your claim and
+the label before seating. On a lost claim, failure or doubt, report and
+stop. Never create a substitute. Register it in step 3.
+
+When one request becomes two or more new assignments, first use steps 1 and
+2 for a parent with its own work key, then add `--parent <parent>` to each
+child's create. Never reparent an issue you took. Parents get no pane and
+no `task`. When `kata show <parent> --json` lists every child closed as
+done, close the parent last with step 4's command and the children's proof.
+Close only issues you created or registered.
+
 1. Choose a stable lowercase key `lantern-<repo>-<slug>-<UTC-date>` per
    assignment. Search open and closed issues with `kata search "<key words>"
-   --lexical --label lantern-task --json` using two or three words from the
+   --lexical --status all --label lantern-task --json` using two or three words from the
    key. Run `kata show <ref> --json` on each hit. If incomplete or truncated,
    follow `--cursor <next_cursor>` or narrow the query. Never create on an uncertain miss.
    Reuse an open lantern-task whose first body line is exactly `Work: <key>`.

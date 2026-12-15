@@ -1,7 +1,7 @@
 """Desktop protocol and configuration boundaries. No live user processes."""
 from __future__ import annotations
 
-from contextlib import contextmanager, redirect_stdout
+from contextlib import contextmanager, redirect_stderr, redirect_stdout
 from itertools import count
 from pathlib import Path
 from types import SimpleNamespace
@@ -293,6 +293,98 @@ class DesktopTests(unittest.TestCase):
                 desktop.read_config(path)
             self.assertFalse(marker.exists())
 
+    def kata(self, *args, code=0):
+        output = io.StringIO()
+        with patch.object(sys, "argv", ["lantern-app", "kata", *args]), redirect_stdout(output), redirect_stderr(output):
+            result = desktop.main()
+        self.assertEqual(result, code, output.getvalue())
+        return output.getvalue()
+
+    def test_kata_switch(self):
+        real_run = subprocess.run
+        calls = []
+        project = dict(name="acme", uid="p", active=True)
+
+        def run(argv, **kwargs):
+            if argv[0] != "kata":
+                return real_run(argv, **kwargs)
+            calls.append(argv)
+            if argv == ["kata", "projects", "list", "--json"]:
+                data = dict(projects=[project, dict(name="old", active=False)])
+            else:
+                self.assertEqual(argv[:-1], ["kata", "projects", "show", "--json", "--"])
+                if argv[-1] == "missing":
+                    return subprocess.CompletedProcess(argv, 1)
+                data = dict(project=dict(project, active=argv[-1] != "old"))
+            return subprocess.CompletedProcess(argv, 0, json.dumps(dict(data, kata_api_version=1)))
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"LANTERN_CONFIG_DIR": tmp}), \
+                patch.object(subprocess, "run", side_effect=run), patch.object(shutil, "which") as which:
+            conf = Path(tmp) / "helper.conf"
+            self.kata("off")
+            self.assertFalse(conf.exists())
+            original = b'HELPER_SPAWN_KIND="codex"\r\nHELPER_KATA_PROJECT="monitor"\r\nHELPER_KATA_RUNTIME=""\r\n'
+            conf.write_bytes(original)
+            which.return_value = None
+            self.assertIn("install", self.kata("on", "--project", "acme", code=1).lower())
+            self.assertFalse(calls)
+            self.assertEqual(conf.read_bytes(), original)
+            which.return_value = "kata"
+            for name in ("missing", "old"):
+                message = self.kata("on", "--project", name, "--replace-monitor", code=1)
+                self.assertIn("acme", message)
+                self.assertNotIn("old", message)
+                self.assertEqual(conf.read_bytes(), original)
+            self.assertIn("--replace-monitor", self.kata("on", "--project", "-alias", code=1))
+            self.assertEqual(conf.read_bytes(), original)
+            self.assertIn("start a new Lantern chat", self.kata("on", "--project", "-alias", "--replace-monitor"))
+            self.assertEqual(calls[-1][-1], "-alias")
+            settings = desktop.read_config(conf)
+            self.assertEqual(settings["HELPER_KATA_PROJECT"], "acme")
+            self.assertEqual(settings["HELPER_KATA_RUNTIME"], "lantern")
+            self.assertEqual(settings["HELPER_SPAWN_KIND"], "codex")
+            calls.clear()
+            self.kata("off")
+            self.assertFalse(calls)
+            settings = desktop.read_config(conf)
+            self.assertEqual((settings["HELPER_KATA_PROJECT"], settings["HELPER_KATA_RUNTIME"]), ("", ""))
+
+    def test_kata_status(self):
+        real_run = subprocess.run
+        calls = []
+        home = dict(address="t1", state="live", foreground=dict(name="codex"))
+
+        def run(argv, **kwargs):
+            if argv[0] == "sh":
+                return real_run(argv, **kwargs)
+            if argv[0] == desktop.HC:
+                return subprocess.CompletedProcess(argv, 0, json.dumps(home))
+            calls.append(argv)
+            self.assertEqual(argv, ["kata", "version", "--json"])
+            return subprocess.CompletedProcess(argv, 0, '{"kata_api_version":1,"version":"v0.27.0"}')
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, dict(
+                LANTERN_CONFIG_DIR=tmp, LANTERN_DESKTOP_STATE_DIR=tmp, HC_TERMINAL_ID="t1")), \
+                patch.object(subprocess, "run", side_effect=run), desktop_platform("posix"), \
+                patch.object(desktop, "helper_command", return_value=("codex", "codex")), \
+                patch.object(desktop.os, "chdir"), patch.object(desktop.os, "execv"):
+            state = Path(tmp)
+            desktop.field.write_json(state / "home.json", dict(terminal="t1", config=tmp, helper_binary="codex"))
+            desktop.chat()
+            off = self.kata("status")
+            self.assertIn("off", off)
+            self.assertIn("chat: current", off)
+            self.assertFalse(calls)
+            (state / "helper.conf").write_bytes(b'HELPER_KATA_PROJECT="acme"\r\nHELPER_KATA_RUNTIME="lantern"\r\n')
+            enabled = self.kata("status")
+            for part in ("Kata record", "acme", "v0.27.0", "chat: restart to apply"):
+                self.assertIn(part, enabled)
+            home["state"] = "exited"
+            self.assertIn("chat: unknown", self.kata("status"))
+            home["state"] = "live"
+            desktop.field.write_json(state / "chat-start.json", dict(terminal="t1"))
+            self.assertIn("chat: unknown", self.kata("status"))
+
     def test_desktop_prompt_includes_manager_rules_with_or_without_kata(self):
         with tempfile.TemporaryDirectory() as tmp:
             home, state = Path(tmp) / "home", Path(tmp) / "state"
@@ -312,6 +404,8 @@ class DesktopTests(unittest.TestCase):
                     desktop.chat()
                     prompt = execute.call_args.args[1][1]
                     self.assertNotIn(tasks, prompt)
+                    for step in ("--if-unowned --ttl 2h", "--parent <parent>"):
+                        self.assertNotIn(step, prompt)
                     self.assertNotIn("KATA_CLOSE_TRANSCRIPT_ENABLED", os.environ)
                     self.assertIn((desktop.ROOT / "guidance.md").read_text(encoding="utf-8"), prompt)
                     self.assertIn((desktop.ROOT / "manager-duty.md").read_text(encoding="utf-8"), prompt)
@@ -368,6 +462,8 @@ class DesktopTests(unittest.TestCase):
                     enabled = execute.call_args.args[1][1]
                     self.assertNotIn(monitor, enabled)
                     self.assertIn(tasks, enabled)
+                    for step in ("--if-unowned --ttl 2h", "--parent <parent>", "--lexical --status all"):
+                        self.assertIn(step, enabled)
                     self.assertEqual(os.environ["KATA_CLOSE_TRANSCRIPT_ENABLED"], "false")
                     self.assertIn((desktop.ROOT / "kata-runtime.md").read_text(encoding="utf-8"), enabled)
                     wake = json.loads(enabled.split("Kata project and Lantern target: ", 1)[1].splitlines()[0])

@@ -106,8 +106,18 @@ class Kata:
     def __call__(self, *args, body=None):
         return self.request("cron", *args, body=body)
 
-    def request(self, *args, body=None):
-        argv = ["kata", "--project=" + self.project, *args, "--json"]
+    def read(self, *args, operand=None):
+        data = self.request(*args, operand=operand)
+        version = data.get("kata_api_version") if isinstance(data, dict) else None
+        if type(version) is not int or version != 1:
+            raise ValueError("Unsupported Kata reply")
+        return data
+
+    def request(self, *args, body=None, operand=None):
+        scope = [] if self.project is None else ["--project=" + self.project]
+        argv = ["kata", *scope, *args, "--json"]
+        if operand is not None:
+            argv.extend(["--", operand])
         options = {"stdin": subprocess.DEVNULL} if body is None else {"input": json.dumps(body).encode()}
         result = subprocess.run(desktop.native_command(argv), capture_output=True, timeout=self.remaining(), **options)
         if result.returncode:

@@ -397,6 +397,100 @@ def read_config(path: Path) -> dict[str, str]:
     return dict(zip(keys, values))
 
 
+def kata_settings(config):
+    return {"project": config.get("HELPER_KATA_PROJECT", ""), "runtime": config.get("HELPER_KATA_RUNTIME", "")}
+
+
+def kata_chat_status(config):
+    try:
+        state = state_dir()
+        home = read_state(state / "home.json")
+        start = read_state(state / "chat-start.json")
+        address = home.get("terminal")
+        saved = start.get("kata")
+        if (not address or address != start.get("terminal") or not isinstance(saved, dict)
+                or not all(isinstance(saved.get(key), str) for key in ("project", "runtime"))
+                or home.get("instance") not in (None, instance_id(state))):
+            return "unknown"
+        terminal = json.loads(run([HC, "get", "--json", address], timeout=5))
+        if (terminal["address"] == address and terminal["state"] == "live"
+                and ("created_ms" not in start or start["created_ms"] == terminal["created_ms"])
+                and active_helper(terminal, config, home.get("helper_binary"))):
+            return "current" if saved == kata_settings(config) else "restart to apply"
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
+        pass
+    return "unknown"
+
+
+def active_project(selector):
+    from kata_runtime import Kata
+
+    if not shutil.which("kata"):
+        raise RuntimeError("Install the Kata CLI and put kata (kata.exe on Windows) on PATH")
+    try:
+        project = Kata(None, 5).read("projects", "show", operand=selector).get("project")
+        if isinstance(project, dict) and project.get("active") is True:
+            name, uid = project.get("name"), project.get("uid")
+            if (isinstance(uid, str) and uid.strip() and isinstance(name, str)
+                    and name.strip() and name.isprintable()):
+                return name
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    try:
+        projects = Kata(None, 5).read("projects", "list")["projects"]
+        names = [field.clean(p["name"]) for p in projects if isinstance(p, dict)
+                 and p.get("active") is True and isinstance(p.get("name"), str)]
+        choices = ", ".join(names) or "none"
+    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+        choices = "unavailable"
+    raise RuntimeError("Could not verify an active Kata project. Active projects: " + choices)
+
+
+def kata_command(args):
+    from kata_runtime import Kata
+    from onboard_apply import edit_config
+
+    conf = config_dir() / "helper.conf"
+    if args == ["status"]:
+        config = read_config(conf)
+        settings = kata_settings(config)
+        project, mode = settings["project"], settings["runtime"]
+        label = "herdr-kata monitor" if project.strip() else "off"
+        if mode:
+            label = "Kata record" if mode == "lantern" and project.strip() else (
+                'invalid: HELPER_KATA_RUNTIME must be empty or "lantern" with a project')
+        version = "unavailable"
+        if label != "off":
+            try:
+                value = Kata(None, 5).read("version").get("version")
+                if isinstance(value, str) and field.clean(value):
+                    version = field.clean(value)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass
+        print(f"mode: {label}\nproject: {field.clean(project) or '-'}\nKata version: {version}")
+        print("chat:", kata_chat_status(config))
+        return
+    if args == ["off"]:
+        if conf.exists():
+            edit_config(conf, {"HELPER_KATA_PROJECT": "", "HELPER_KATA_RUNTIME": ""})
+        print("mode: off · project: - · start a new Lantern chat")
+        return
+    if (args[:2] != ["on", "--project"] or len(args) < 3 or not args[2].strip()
+            or args[3:] not in ([], ["--replace-monitor"])):
+        raise RuntimeError("Usage: lantern-app kata on --project P [--replace-monitor] | off | status")
+    name = active_project(args[2])
+
+    def guard(path):
+        settings = kata_settings(read_config(path))
+        if settings["project"].strip() and not settings["runtime"] and not args[3:]:
+            raise RuntimeError("Stop the herdr-kata job first, then use --replace-monitor to replace its monitor")
+
+    edit_config(conf, {"HELPER_KATA_PROJECT": name, "HELPER_KATA_RUNTIME": "lantern"}, guard)
+    if args[3:]:
+        print("Stop any existing herdr-kata job. Lantern cannot stop it for you.")
+    print(f"mode: Kata record · project: {name} · start a new Lantern chat")
+
+
 def helper_command(config: dict[str, str]) -> tuple[str, str]:
     kind = config.get("HELPER_AGENT") or next((name for name in ("agent", "devin", "claude", "codex", "grok", "pi") if shutil.which(name)), "")
     kind = "agent" if kind == "cursor" else kind
@@ -473,10 +567,10 @@ def install_claude_hooks(work: Path, monitor: bool = False) -> None:
 
 
 def chat() -> int | None:
-    record_start(state_dir(), "chat")
     preferences = config_dir().resolve()
     config = read_config(preferences / "helper.conf")
     state = state_dir()
+    record_start(state, "chat", config)
     work = runtime.private_dir(state / "workdir")
     prompt = (ROOT / "desktop-prompt.md").read_text(encoding="utf-8")
     prompt += "\nSaved settings: " + json.dumps({k: v for k, v in config.items() if k not in {"HELPER_EXTRA_ARGS", "HELPER_KATA_PROJECT", "HELPER_KATA_RUNTIME"}})
@@ -559,9 +653,11 @@ def active_helper(terminal: dict, config: dict, binary: str | None = None) -> bo
     return str(Path(__file__).resolve()) in argv and "chat" in argv
 
 
-def record_start(state: Path, role: str) -> None:
-    field.write_json(state / (role + "-start.json"), {"terminal": os.environ.get("HC_TERMINAL_ID"),
-                     "pid": os.getpid(), "start": runtime.process_start(os.getpid())})
+def record_start(state: Path, role: str, config=None) -> None:
+    record = {"terminal": os.environ.get("HC_TERMINAL_ID"), "pid": os.getpid(), "start": runtime.process_start(os.getpid())}
+    if role == "chat":
+        record["kata"] = kata_settings(config or {})
+    field.write_json(state / (role + "-start.json"), record)
 
 
 def starting(terminal: dict, state: Path | None = None, role: str = "chat") -> bool:
@@ -1076,6 +1172,8 @@ def main() -> int:
             print(json.dumps(read_world().view))
         elif command == "open":
             print(json.dumps(open_home()))
+        elif command == "kata":
+            kata_command(args)
         elif command == "kata-schedule":
             import kata_runtime
             kata_runtime.trust(state_dir(), args)
@@ -1097,7 +1195,7 @@ def main() -> int:
                 os.environ["HERDR_PANE_ID"] = record["pane"]
             watch_readout(watcher_args(command, state_dir(), sys.executable))
         else:
-            raise RuntimeError("Usage: lantern-app [open|install|tab-copy|snapshot|chat|kata-schedule|kata-report|field|system|usage|read-model]")
+            raise RuntimeError("Usage: lantern-app [open|install|tab-copy|snapshot|chat|kata|kata-schedule|kata-report|field|system|usage|read-model]")
         return 0
     except (RuntimeError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         print("lantern-app: " + field.clean(exc, 400), file=sys.stderr)
