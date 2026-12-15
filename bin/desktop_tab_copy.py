@@ -190,7 +190,7 @@ def _code(js: str) -> str:
 
 def _end(code: str, start: int) -> int:
     opening = code[start]
-    closing = {"{": "}", "[": "]"}[opening]
+    closing = {"{": "}", "[": "]", "(": ")"}[opening]
     depth = 0
     for i in range(start, len(code)):
         if code[i] == opening:
@@ -267,12 +267,37 @@ def _has_menu_copy(code: str) -> bool:
 
 _BOUND_CHOOSE = re.compile(r"\bchoose\s*\(\s*it\s*,\s*cx\s*\)\s*\{")
 _CHOOSE_CALL = re.compile(r"\bthis\s*\.\s*choose\s*\(")
-_BOUND_ARGS = re.compile(r"\s*(?:it|list\s*\[\s*this\.at\s*\])\s*,\s*cx\s*\)")
+_BOUND_ARGS = re.compile(r"\s*(it|list\s*\[\s*this\.at\s*\])\s*,\s*cx\s*\)")
+_RENDER_LIST = re.compile(r"\bconst\s+list\s*=\s*items\(\s*props\(\)\s*,\s*this\.git\s*\)\s*;")
+_ITEM_MAP = re.compile(r"(?<![.\w$])list\s*\.map\s*(\()\s*\(\s*it\s*,\s*i\s*\)\s*=>")
 
 
 def _bound_choices(code: str) -> bool:
-    return bool(_BOUND_CHOOSE.search(code)) and all(
-        _BOUND_ARGS.match(code, call.end()) for call in _CHOOSE_CALL.finditer(code))
+    if not _BOUND_CHOOSE.search(code) or re.search(r"\bthis\s*\.\s*choose\b(?!\s*\()", code):
+        return False
+    calls = list(_CHOOSE_CALL.finditer(code))
+    # A personal mod may delegate the click or key to another method.
+    # Neither render's list nor the map callback's item is in scope there.
+    render = re.search(r"\brender\s*\([^)]*\)\s*\{", code)
+    if not calls:
+        return render is None
+    if not render:
+        return False
+    try:
+        end = _end(code, render.end() - 1)
+        items = _RENDER_LIST.search(code, render.end(), end)
+        if not items or "{" in code[render.end():items.start()]:
+            return False
+        maps = [(m.end(), _end(code, m.start(1))) for m in _ITEM_MAP.finditer(code, items.end(), end)]
+    except TabCopyUnsupported:
+        return False
+    for call in calls:
+        args = _BOUND_ARGS.match(code, call.end())
+        if not args or not items.end() <= call.start() < end:
+            return False
+        if args[1] == "it" and not any(start <= call.start() < stop for start, stop in maps):
+            return False
+    return True
 
 
 def is_menu_mod_patched(menu_js: str) -> bool:
@@ -387,12 +412,7 @@ def _bind_menu_choice(js: str) -> str:
         args = re.match(r"\s*(this\.at|i)\s*,\s*cx\s*\)", code[call.end():])
         if not args:
             raise TabCopyUnsupported("Unrecognized menu selection handler")
-        if args[1] == "this.at" and re.search(r"\blist\s*=\s*items\(", code):
-            replacement = "list[this.at]"
-        elif args[1] == "i" and re.search(r"\.map\(\s*\(\s*it\s*,\s*i\s*\)", code):
-            replacement = "it"
-        else:
-            raise TabCopyUnsupported("Unrecognized menu selection handler")
+        replacement = "list[this.at]" if args[1] == "this.at" else "it"
         edits.append((call.end() + args.start(1), call.end() + args.end(1), replacement))
     for start, end, replacement in sorted(edits, reverse=True):
         js = js[:start] + replacement + js[end:]

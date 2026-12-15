@@ -74,10 +74,7 @@ const panes = () => shown;
     return json.loads(proc.stdout)
 
 
-class TabCopyTests(unittest.TestCase):
-    def test_upgrade_installed_copy_keeps_originals_and_binds_mouse_and_enter(self):
-        # Older menus could submit an index after the optional copy row had vanished.
-        prior = '''import { panes, props, run, closeOverlay } from "herdr";
+PRIOR = '''import { panes, props, run, closeOverlay } from "herdr";
 function items(p, git) {
   const tg = p.target;
   switch (p.tab) {
@@ -106,7 +103,33 @@ class Menu {
   }
 }
 '''
-        generated = prior.replace('''choose(i, cx) {
+
+
+class TabCopyTests(unittest.TestCase):
+    def test_upgrade_cannot_use_render_locals_in_separate_selection_handlers(self):
+        enter = PRIOR.replace("this.enter = () => this.choose(this.at,cx);", "").replace(
+            "render() {", "enter() { this.choose(this.at,cx); }\n  render() {")
+        click = PRIOR.replace("() => this.choose(i,cx)", "() => this.click(i,cx)").replace(
+            "render() {", "click(i,cx) { this.choose(i,cx); }\n  render() {")
+        outside_map = PRIOR.replace("() => this.choose(i,cx)", "() => click(i)").replace(
+            "return list.map", "const click = i => this.choose(i,cx);\n    return list.map")
+        indirect = PRIOR.replace("() => this.choose(i,cx)", "this.choose.bind(this, i, cx)")
+        for name, source in (("enter", enter), ("click", click), ("outside map", outside_map),
+                             ("indirect click", indirect)):
+            with self.subTest(handler=name):
+                if shutil.which("node"):
+                    self.assertEqual(events(source, '''
+const menu = new Menu(), choices = menu.render();
+choices[1]();
+menu.at = 1;
+menu.enter();
+'''), ["tab.new", "tab.new"])
+                with self.assertRaises(copy.TabCopyUnsupported):
+                    copy.patch_menu_js(source)
+
+    def test_upgrade_installed_copy_keeps_originals_and_binds_mouse_and_enter(self):
+        # Older menus could submit an index after the optional copy row had vanished.
+        generated = PRIOR.replace('''choose(i, cx) {
     const it = items(props(), this.git)[i];''', '''choose(itemOrIndex, cx) {
     const it = Array.isArray(itemOrIndex) ? itemOrIndex : items(props(), this.git)[itemOrIndex];''')
         tabs = TABS.replace('mod: "menu"', 'mod: "my-menu"').replace('this.pressed = c.id;', '''
@@ -115,7 +138,7 @@ class Menu {
         if (address) cx.write_to_clipboard(address);
         return;
       }''')
-        for menu, auto in ((prior, True), (generated, False)):
+        for menu, auto in ((PRIOR, True), (generated, False)):
             with self.subTest(auto=auto), tempfile.TemporaryDirectory() as tmp:
                 home = Path(tmp)
                 state = home / "state"
