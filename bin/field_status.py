@@ -736,15 +736,9 @@ def kata_schedules(state_dir: Path, binary: str, timeout: float, feed=None) -> l
             schedule = schedule_text(definition["trigger"])
             if not all(isinstance(value, str) and clean(value) for value in (job["name"], schedule)):
                 raise ValueError("Invalid Kata schedule")
-            # A busy job can push quieter jobs off the first page of project runs.
-            runs = kata("run", "list", "--job-uid=" + job["uid"], "--limit=1")["runs"]
-            if not isinstance(runs, list):
-                raise ValueError("Invalid Kata run list")
+            run = kata.latest(data, job["uid"])
             last = "no runs yet"
-            if runs:
-                run = runs[0]
-                if run["job_uid"] != job["uid"]:
-                    raise ValueError("Wrong job")
+            if run is not None:
                 label = run["status"]
                 if not isinstance(label, str) or not clean(label):
                     raise ValueError("Invalid Kata run status")

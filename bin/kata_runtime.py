@@ -114,9 +114,25 @@ class Conflict(ValueError):
     pass
 
 
+def valid_last_run(run, uid):
+    if (not isinstance(run, dict) or run.get("job_uid") != uid
+            or not isinstance(run.get("uid"), str) or not run["uid"].strip()
+            or not isinstance(run.get("status"), str) or not field.clean(run["status"])):
+        return False
+    summary = run.get("summary", {})
+    if not isinstance(summary, dict) or not isinstance(summary.get("message", ""), str):
+        return False
+    try:
+        field.parse_schedule_time(run.get("created_at")).timestamp()
+    except (TypeError, ValueError, OverflowError, OSError):
+        return False
+    return True
+
+
 class Kata:
     def __init__(self, project, timeout):
         self.project = project
+        self.project_uid = None
         self.expired = None
         self.deadline = time.monotonic() + timeout
 
@@ -164,7 +180,25 @@ class Kata:
                 raise ValueError("Invalid Kata job")
             active.append(job)
         data["jobs"] = active
+        # In Kata's map a missing job has never run. Keep that as an explicit
+        # None so only unavailable or invalid entries need a separate read.
+        latest = data.get("last_runs")
+        data["last_runs"] = {}
+        if isinstance(latest, dict):
+            for job in active:
+                uid = job["uid"]
+                if uid not in latest or valid_last_run(latest[uid], uid):
+                    data["last_runs"][uid] = latest.get(uid)
         return data
+
+    def latest(self, data, uid):
+        latest = data["last_runs"]
+        if uid not in latest:
+            runs = self("run", "list", "--job-uid=" + uid, "--limit=1")["runs"]
+            if not isinstance(runs, list) or (runs and runs[0]["job_uid"] != uid):
+                raise ValueError("Invalid Kata run list")
+            latest[uid] = runs[0] if runs else None
+        return latest[uid]
 
     def authority(self):
         data = self("capabilities")
@@ -185,6 +219,7 @@ class Kata:
         reply = self("run", "observe", run["uid"], "--json-input", "-", body=body)
         if reply["run"]["status"] != status or reply["run"]["uid"] != run["uid"]:
             raise ValueError("Kata did not settle this run")
+        return reply["run"]
 
 
 def issues_by_uid(data):
@@ -264,9 +299,9 @@ def run_uid(project_uid, target, key, job_uid):
     return "".join("0123456789ABCDEFGHJKMNPQRSTVWXYZ"[(value >> i) & 31] for i in range(125, -1, -5))
 
 
-def ours(run, target, project_uid):
+def ours(run, target, project_uid, statuses=("running",)):
     return (run.get("actor") == "lantern" and run.get("executor_label") == target
-            and run["status"] == "running" and run.get("teammate") is None
+            and run["status"] in statuses and run.get("teammate") is None
             and re.fullmatch(r"(minute|at):[0-9]+", run["occurrence_key"])
             and run["uid"] == run_uid(project_uid, target, run["occurrence_key"], run["job_uid"]))
 
@@ -465,19 +500,23 @@ def candidate(kata, data, monitor, specs, project_uid, target, feed):
         if discarded(data, uid, instant):
             continue
         # Give the least recently served job the next idle slot, even across restarts.
-        last = kata("run", "list", "--job-uid=" + uid, "--limit=1")["runs"]
-        if last and last[0]["uid"] == run_uid(project_uid, target, key, uid):
+        last = kata.latest(data, uid)
+        if last and last["uid"] == run_uid(project_uid, target, key, uid):
             continue
-        when = field.parse_schedule_time(last[0]["created_at"]).timestamp() if last else 0
+        when = field.parse_schedule_time(last["created_at"]).timestamp() if last else 0
         choices.append((when, job is monitor, uid, key, job, instant))
     feed.pending = len(choices) > 1
     return min(choices)[-3:] if choices else (None, None, None)
 
 
-def runs(kata, statuses):
+def runs(kata, statuses, target):
     cursor = []
     for _ in range(10):
-        page = kata("run", "list", "--status=" + statuses, "--limit=100", *cursor)
+        page = kata("run", "list", "--status=" + statuses, "--executor-label=" + target, "--limit=100", *cursor)
+        filters = page.get("filters")
+        if filters is not None and (filters.get("executor_label") != [target]
+                                    or filters.get("status") != statuses.split(",")):
+            raise ValueError("Wrong Kata run filters")
         if not isinstance(page["runs"], list):
             raise ValueError("Invalid run list")
         yield from page["runs"]
@@ -492,8 +531,10 @@ def alerts(kata, target):
     # A paused or deleted job can still have an unanswered wake. A later success clears it.
     if kata.expired:
         return [f"Lantern wake at {field.schedule_time(kata.expired)} got no report"]
-    for run in runs(kata, "failed,succeeded"):
-        if run.get("actor") != "lantern" or run.get("executor_label") != target:
+    project_uid = kata.project_uid or kata.authority()[0]
+    for run in runs(kata, "failed,succeeded", target):
+        if not run.get("occurrence_key") or not run.get("job_uid") or not ours(
+                run, target, project_uid, ("failed", "succeeded")):
             continue
         if run["status"] == "succeeded":
             break
@@ -506,21 +547,41 @@ def alerts(kata, target):
     return []
 
 
-def sweep(kata, target, project_uid):
+def update_last_run(data, run, result=None):
+    uid = run["job_uid"]
+    latest = data["last_runs"]
+    if uid not in latest:
+        return
+    # Settling an overdue wake must not displace a newer run. On admission,
+    # the recheck may already contain the chat's report for this same run.
+    previous = latest[uid]
+    if previous and (result is None or previous["uid"] != run["uid"]):
+        return
+    if result is None:
+        result = run
+    if valid_last_run(result, uid) and result["uid"] == run["uid"]:
+        latest[uid] = result
+    else:
+        del latest[uid]
+
+
+def sweep(kata, target, project_uid, data):
     waiting = False
-    for run in list(runs(kata, "running")):
+    for run in list(runs(kata, "running", target)):
         if ours(run, target, project_uid):
             began = field.parse_schedule_time(run["started_at"])
             if time.time() - began.timestamp() < WAIT:
                 waiting = True
             else:
                 try:
-                    kata.finish(run, "failed", "reason: no_result")
+                    result = kata.finish(run, "failed", "reason: no_result")
                     kata.expired = run["created_at"]
                 except Conflict:
                     # The chat may have won the revision race.
-                    if kata("run", "show", run["uid"])["run"]["status"] == "running":
+                    result = kata("run", "show", run["uid"])["run"]
+                    if result["status"] == "running":
                         raise
+                update_last_run(data, run, result)
     return waiting
 
 
@@ -585,6 +646,7 @@ def tick(kata, state, data, target, feed):
 
 def deliver(kata, state, data, target, feed):
     project_uid, paused = kata.authority()
+    kata.project_uid = project_uid
     legacy = "lantern-" + field.read_json(state / "home.json", {})["instance"][:16]
     monitor, specs, reasons, block = schedules(state, data, target, project_uid, legacy)
     feed.specs, feed.reasons = specs, reasons
@@ -594,7 +656,7 @@ def deliver(kata, state, data, target, feed):
         key, job, instant = candidate(kata, data, monitor, specs, project_uid, target, feed)
     # Only one choice can be the monitor. Any additional choice is a due user job.
     queued = feed.pending or (job is not None and job is not monitor)
-    if sweep(kata, target, project_uid):
+    if sweep(kata, target, project_uid, data):
         feed.pending = queued
         return "waiting for report"
     if paused or block or not job:
@@ -612,11 +674,13 @@ def deliver(kata, state, data, target, feed):
         return block
     run = admit(kata, project_uid, job, target, key)
     if not run:
+        data["last_runs"].pop(job["uid"], None)
         return ""
 
     def not_delivered():
         # The recheck may have spent the entire poll budget.
-        Kata(kata.project, 3).finish(run, "failed", "reason: not_delivered")
+        result = Kata(kata.project, 3).finish(run, "failed", "reason: not_delivered")
+        update_last_run(data, run, result)
 
     # Kata accepts observations even after a pause or a definition change.
     try:
@@ -624,6 +688,7 @@ def deliver(kata, state, data, target, feed):
         if feed.projects:
             feed.projects.observe(config.get("HELPER_KATA_PROJECT"), config.get("HELPER_KATA_RUNTIME") == "lantern")
         data.update(kata.catalog())
+        update_last_run(data, run)
         fresh, current, reasons, block = schedules(state, data, target, project_uid, legacy)
         feed.specs, feed.reasons = current, reasons
         if job is not monitor:

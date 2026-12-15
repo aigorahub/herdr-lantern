@@ -29,11 +29,14 @@ All notable changes to Lantern, by Elves are documented here.
 
 ### Fixed
 
+- Lantern now reads `helper.conf` files with Windows line endings.
+
 - Field Status now records Complete for a Kata assignment only when the
   submitted commit SHA, PR URL or test command exactly matches evidence
   from that close. Missing or different evidence leaves the row unchanged.
 
-- Lantern now reads `helper.conf` files with Windows line endings.
+- Field Status reads each schedule’s latest run from the Kata job list
+  when available. Projects with many schedules are less likely to time out.
 
 ## [0.21.0] - 2026-12-12
 

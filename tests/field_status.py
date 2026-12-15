@@ -249,6 +249,8 @@ class FieldStatusTests(unittest.TestCase):
                              summary=dict(version=2, message="reason: not_delivered"))],
                 "start": [dict(job_uid="start", status="failed", created_at="2020-01-10T14:00:00Z",
                                summary=dict(version=1, message="reason: other"))]}
+        catalog = {"jobs": jobs, "project_pause": {"reason": "private reason"}}
+        prefix = ["kata", "--project=-sample", "cron"]
         calls = []
         real_run = subprocess.run
 
@@ -257,7 +259,7 @@ class FieldStatusTests(unittest.TestCase):
                 return real_run(argv, **kwargs)
             calls.append(argv)
             if argv[3] == "job":
-                payload = {"jobs": jobs, "project_pause": {"reason": "private reason"}}
+                payload = catalog
             else:
                 payload = {"runs": runs[argv[5].split("=")[1]]}
             return subprocess.CompletedProcess(argv, 0, json.dumps(payload))
@@ -270,12 +272,31 @@ class FieldStatusTests(unittest.TestCase):
             status.write_json(state / "home.json", {"config": str(config)})
             (config / "helper.conf").write_bytes(b'HELPER_KATA_PROJECT="-sample"\n')
             rows = status.kata_schedules(state, str(desktop.READER), 5)
+            legacy_calls = calls.copy()
+            latest = {uid: dict(history[0], uid="run-" + uid) for uid, history in runs.items() if history}
+            for value, fallback in (
+                    (latest, []),
+                    ({}, []),
+                    (dict(latest, quiet=latest["busy"]), ["quiet"]),
+                    (dict(latest, quiet=None), ["quiet"]),
+                    (dict(latest, quiet=dict(latest["quiet"], created_at="bad")), ["quiet"]),
+                    (dict(latest, busy=dict(latest["busy"], summary={"version": 1, "message": []})), ["busy"]),
+                    ([], list(runs))):
+                with self.subTest(last_runs=value):
+                    calls.clear()
+                    catalog["last_runs"] = value
+                    result = status.kata_schedules(state, str(desktop.READER), 5)
+                    if value == {}:
+                        self.assertEqual(sum(row.endswith("no runs yet") for row in result), 5)
+                    else:
+                        self.assertEqual(result, rows)
+                    self.assertEqual(calls, [prefix + ["job", "list", "--json"]] + [
+                        prefix + ["run", "list", "--job-uid=" + uid, "--limit=1", "--json"] for uid in fallback])
         self.assertEqual(rows, ["Project paused", "Lantern monitor · * * * * * UTC · last run Jul 10 10:42 not delivered",
                                 "Review · every 5m · last run Jan 10 09:00 succeeded", "Report · manual · no runs yet",
                                 "Reminder · 60m before issue-deadline issueA · last run Jan 10 09:00 failed",
                                 "Start · issue-scheduled issueB · last run Jan 10 09:00 failed"])
-        prefix = ["kata", "--project=-sample", "cron"]
-        self.assertEqual(calls, [prefix + ["job", "list", "--json"]] + [
+        self.assertEqual(legacy_calls, [prefix + ["job", "list", "--json"]] + [
             prefix + ["run", "list", "--job-uid=" + uid, "--limit=1", "--json"] for uid in runs])
 
     def test_schedules_off_or_kata_unavailable(self):
@@ -1451,6 +1472,84 @@ class MonitorTests(unittest.TestCase):
             self.now += 3540
             self.read(feed)
             self.assertIn(job["uid"], self.sent[0])
+
+    def catalog_read(self, feed=None, *, omit_latest=False):
+        calls = []
+
+        def command(argv, **kwargs):
+            reply = self.command(argv, **kwargs)
+            if argv[0] == "kata":
+                calls.append(argv[3:-1])
+                if argv[3:5] == ["job", "list"]:
+                    data = json.loads(reply.stdout)
+                    data["last_runs"] = {} if omit_latest else {r["job_uid"]: r for r in self.runs.values()}
+                    reply.stdout = json.dumps(data)
+            return reply
+
+        with patch.object(subprocess, "run", command):
+            rows = self.read(feed)
+        self.assertFalse([arg for call in calls for arg in call if arg.startswith("--job-uid=")])
+        return rows, calls
+
+    def test_catalog_candidate_and_display_share_runs_across_admission_and_expiry(self):
+        rows, calls = self.catalog_read()
+        self.assertTrue(rows[0].endswith(" running"))
+        self.assertEqual(calls.count(["job", "list"]), 2)  # Admission requires a fresh authority check.
+        rows, calls = self.catalog_read()
+        self.assertEqual(calls.count(["job", "list"]), 1)
+        self.assertNotIn(["run", "observe"], [call[:2] for call in calls])
+        self.now += 900
+        self.cap["project_pause"] = {}
+        feed = status.ScheduleFeed(None)
+        rows, calls = self.catalog_read(feed)
+        self.assertTrue(rows[-1].endswith(" failed"))
+        self.assertTrue(feed.alerts)
+        self.assertEqual(len(self.sent), 1)
+
+    def test_catalog_running_row_changes_to_not_delivered_when_paused_at_recheck(self):
+        self.after_insert = lambda _: self.cap.update(project_pause={})
+        rows, _ = self.catalog_read()
+        self.assertTrue(rows[-1].endswith(" not delivered"))
+        self.assertFalse(self.sent)
+
+    def test_catalog_missing_a_run_observed_during_the_tick(self):
+        rows, _ = self.catalog_read(omit_latest=True)
+        self.assertTrue(rows[0].endswith(" running"))
+        self.now += 900
+        self.cap["project_pause"] = {}
+        rows, _ = self.catalog_read(omit_latest=True)
+        self.assertTrue(rows[-1].endswith(" failed"))
+
+    def test_executor_scans_keep_the_filter_on_every_page_and_ignore_foreign_runs(self):
+        self.read()
+        run = next(iter(self.runs.values()))
+        self.now += 900
+        self.cap["project_pause"] = {}
+        scans = []
+
+        def page(argv, **kwargs):
+            if "--limit=100" not in argv:
+                return self.command(argv, **kwargs)
+            scans.append(argv)
+            statuses = ["running"] if "--status=running" in argv else ["failed", "succeeded"]
+            data = dict(runs=[], filters=dict(status=statuses, executor_label=[self.target]))
+            if "--before-uid=more" not in argv:
+                foreign = dict(run, actor="other")
+                if "--status=failed,succeeded" in argv:
+                    foreign.update(status="failed", ended_at=run["created_at"],
+                                   summary=dict(version=1, message="reason: no_result"))
+                data.update(next_before_uid="more", runs=[foreign, dict(foreign, actor="lantern", uid="wrong"),
+                                                         dict(foreign, actor="lantern", executor_label="other")])
+            return subprocess.CompletedProcess(argv, 0, json.dumps(data))
+
+        feed = status.ScheduleFeed(None)
+        with patch.object(subprocess, "run", page):
+            self.read(feed)
+        self.assertEqual(len(scans), 4)
+        for argv in scans:
+            self.assertIn("--executor-label=" + self.target, argv)
+        self.assertFalse(feed.alerts)
+        self.assertEqual(next(iter(self.runs.values()))["status"], "running")
 
     def test_competing_readouts_send_once_and_only_an_approved_report_allows_the_next_wake(self):
         from concurrent.futures import ThreadPoolExecutor
