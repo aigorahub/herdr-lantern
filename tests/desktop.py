@@ -529,6 +529,10 @@ class DesktopTests(unittest.TestCase):
                     enabled = execute.call_args.args[1][1]
                     self.assertNotIn(monitor, enabled)
                     self.assertIn(tasks, enabled)
+                    before_reply, _ = enabled.split("## Kata inbox", 1)[1].split("kata comment REF --reply C", 1)
+                    for check in ('"$LANTERN_DESKTOP_COMMAND" kata status', 'whoami --json', 'KATA_TEAMMATE'):
+                        with self.subTest(inbox_check=check):
+                            self.assertIn(check, before_reply)
                     for step in ("--if-unowned --ttl 2h", "--parent <parent>", "--lexical --status all",
                                  "--if-match <revision>", "kata claim <ref> --ttl 2h"):
                         self.assertIn(step, enabled)
