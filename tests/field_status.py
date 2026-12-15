@@ -952,6 +952,25 @@ class MonitorTests(unittest.TestCase):
             self.assertIn("unknown", feed.rows[0])
             self.assertNotIn("Approve", str(feed.rows))
 
+    def test_resume_after_two_minutes_hides_inbox_and_reads_again_with_monotonic_clock_paused(self):
+        self.fake_inbox()
+        self.config.write_bytes(self.config.read_bytes() + b'HELPER_KATA_INBOX="team/me"\n')
+        schedules = status.ScheduleFeed(lambda: [], lambda: 10)
+        inbox = schedules.inbox = status.InboxFeed(self.state, str(self.desktop.READER), 5, lambda: 10)
+        schedules.poll()
+        inbox.poll()
+        schedules.worker.join(3)
+        inbox.worker.join(3)
+        self.assertIn("Approve", str(inbox.poll()))
+        self.request["message"] = "Revised"
+        status.write_json(self.reply, self.snapshot)
+        self.now += 121
+        schedules.poll()
+        resumed = inbox.poll()
+        inbox.worker.join(3)
+        self.assertNotIn("Approve", str(resumed))
+        self.assertIn("Revised", str(inbox.poll()))
+
     def test_failed_inbox_read_after_project_or_address_switch_drops_previous_rows(self):
         self.fake_inbox()
         feed = status.InboxFeed(self.state, str(self.desktop.READER), 5)
@@ -977,6 +996,7 @@ class MonitorTests(unittest.TestCase):
                                  (configured, "• Kata inbox · unknown")):
             self.config.write_bytes(config)
             with patch.object(sys, "argv", argv), patch.object(self.desktop, "read_world", return_value=world), \
+                    patch.object(shutil, "get_terminal_size", return_value=os.terminal_size((40, 24))), \
                     redirect_stdout(io.StringIO()) as output:
                 self.assertEqual(status.main(), 0)
                 self.assertIn("NEEDS YOU\n" + expected, output.getvalue())

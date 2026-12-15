@@ -886,8 +886,20 @@ class ProjectFeed(ScopedFeed):
 
 class InboxFeed(ScopedFeed):
     max_age = 120
+    refresh_due = False
+
+    def expire(self):
+        with self.lock:
+            self.generation += 1
+            self.good = None
+            self.rows = self.stale(self.scope) if self.scope else None
+            self.refresh_due = True
 
     def poll(self):
+        # A worker from before suspend may still be setting its next deadline.
+        if self.refresh_due and (self.worker is None or not self.worker.is_alive()):
+            self.next_read = 0
+            self.refresh_due = False
         super().poll()
         with self.lock:
             # A slow or delayed poll can cross the cutoff before the worker publishes.
@@ -944,6 +956,9 @@ class ScheduleFeed(MinuteFeed):
         wall = time.time()
         if wall - self.last_poll > 15 or wall < self.last_poll:
             self.started = wall
+            # Linux monotonic time excludes suspend.
+            if self.inbox and wall - self.last_poll >= self.inbox.max_age:
+                self.inbox.expire()
             if self.runtime:
                 self.next_read = 0
         self.last_poll = wall
