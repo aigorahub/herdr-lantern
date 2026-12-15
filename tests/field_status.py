@@ -880,6 +880,12 @@ class MonitorTests(unittest.TestCase):
         self.assertIn("Ship · 3/5 · Pat", rows[1])
         self.assertEqual(rows[2], "  ref3  " + "界" * 28)
         self.assertIn("ready · Lee", rows[3])
+        schedules = status.ScheduleFeed(None)
+        schedules.projects = feed
+        self.after_insert = lambda _: self.config.write_bytes(b'HELPER_KATA_PROJECT="new"\n')
+        self.assertIn("schedule changed", self.read(schedules)[0])
+        self.assertFalse(self.sent)
+        self.assertIsNone(feed.poll())
 
     def test_new_ready_issue_after_empty_list_and_narrow_project_header(self):
         import kata_runtime

@@ -598,6 +598,8 @@ def deliver(kata, state, data, target, feed):
     # Kata accepts observations even after a pause or a definition change.
     try:
         config = desktop.read_config(Path(field.read_json(state / "home.json", {})["config"]) / "helper.conf")
+        if feed.projects:
+            feed.projects.observe(config.get("HELPER_KATA_PROJECT"), config.get("HELPER_KATA_RUNTIME") == "lantern")
         data.update(kata.catalog())
         fresh, current, reasons, block = schedules(state, data, target, project_uid, legacy)
         feed.specs, feed.reasons = current, reasons

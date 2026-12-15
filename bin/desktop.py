@@ -5,6 +5,7 @@ import ctypes
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import shlex
 import shutil
@@ -433,7 +434,7 @@ def active_project(selector):
         if isinstance(project, dict) and project.get("active") is True:
             name, uid = project.get("name"), project.get("uid")
             if isinstance(uid, str) and uid.strip() and isinstance(name, str) and name.strip():
-                if selector.isdigit() and selector != name:
+                if selector != name and re.fullmatch(r"[+-]?[0-9]+", selector.strip()):
                     raise RuntimeError("Kata resolved a numeric ID. Use the project's name instead.")
                 # Match helper_conf_value_ok before starting an edit.
                 if not name.isprintable() or any(c in name for c in "$`;|&<>(){}\"'"):

@@ -371,7 +371,8 @@ class DesktopTests(unittest.TestCase):
                     self.kata("on", "--project", "acme", code=1)
                     self.assertEqual(conf.read_bytes(), original)
             save_after = None
-            for selector, canonical, hint in (("42", "billing", "name"), ("alias", "a$b", "unsafe")):
+            refusals = [(value, "billing", "name") for value in ("42", "+42", " 42 ", "-7")]
+            for selector, canonical, hint in [*refusals, ("alias", "a$b", "unsafe")]:
                 with self.subTest(selector=selector):
                     conf.write_bytes(original)
                     project["name"] = canonical
