@@ -129,11 +129,19 @@ def valid_last_run(run, uid):
     return True
 
 
+def native_job(job):
+    definition = job["definition"]
+    return ((definition.get("action") or {}).get("kind") == "notify"
+            and not (definition.get("options") or {}).get("adapter")
+            and ((definition.get("issue") or {}).get("kind") == "per-run" or "delivery" in job))
+
+
 class Kata:
     def __init__(self, project, timeout):
         self.project = project
         self.project_uid = None
         self.expired = None
+        self.native_jobs = set()
         self.deadline = time.monotonic() + timeout
 
     def remaining(self):
@@ -170,10 +178,15 @@ class Kata:
         if not isinstance(data["jobs"], list):
             raise ValueError("Invalid Kata catalog")
         active = []
+        self.native_jobs.clear()
         for job in data["jobs"]:
             definition = job["definition"]
             if type(definition["version"]) is not int or definition["version"] != 1:
                 raise ValueError("Unknown Kata definition")
+            # Run scans also cover disabled jobs. A matching executor label
+            # and run identity do not give Lantern ownership of a native job.
+            if native_job(job):
+                self.native_jobs.add(job["uid"])
             if definition["enabled"] is False or job.get("deleted_at"):
                 continue
             if definition["enabled"] is not True or not job["uid"]:
@@ -326,6 +339,12 @@ def report(state, args):
     run = kata("run", "show", uid)["run"]
     if run["uid"] != uid or run["revision"] != 1 or not ours(run, start["target"], project_uid):
         raise RuntimeError("Not an outstanding wake for this Lantern")
+    job_uid = run["job_uid"]
+    if not isinstance(job_uid, str) or not job_uid or job_uid.startswith("-"):
+        raise RuntimeError("Invalid wake job")
+    job = kata("job", "show", job_uid)["job"]
+    if job["uid"] != job_uid or native_job(job):
+        raise RuntimeError("Not a Lantern wake job")
     kata.finish(run, status, message)
 
 
@@ -519,7 +538,7 @@ def runs(kata, statuses, target):
             raise ValueError("Wrong Kata run filters")
         if not isinstance(page["runs"], list):
             raise ValueError("Invalid run list")
-        yield from page["runs"]
+        yield from (run for run in page["runs"] if run.get("job_uid") not in kata.native_jobs)
         if not page.get("next_before_uid"):
             return
         cursor = ["--before-uid=" + page["next_before_uid"]]

@@ -702,6 +702,38 @@ def kata_display(state_dir: Path, binary: str) -> tuple[str | None, bool]:
     return "", False
 
 
+def native_delivery(delivery: dict) -> str:
+    import kata_runtime
+
+    state = delivery.get("state")
+    if state not in ("active", "behind", "paused", "error"):
+        state = "unknown"
+    parts = ["Kata", state]
+    reason = delivery.get("reason")
+    if reason in ("not_owning_hub", "project_paused", "job_deleted", "disabled",
+                  "parent_missing", "parent_deleted", "parent_not_open"):
+        parts.append(reason.replace("_", " "))
+    if "next_due_at" in delivery:
+        try:
+            parts.append("next " + schedule_time(delivery["next_due_at"]) + " ET")
+        except (TypeError, ValueError, OverflowError, OSError):
+            parts.append("next unknown")
+    pending = delivery.get("pending")
+    if isinstance(pending, dict):
+        count = pending.get("count")
+        if type(count) is int and 0 <= count <= 2**63 - 1:
+            plus = "+" if pending.get("more") is True else ""
+            parts.append(f"{count}{plus} pending")
+    elif pending is None and state in ("active", "behind"):
+        parts.append("0 pending")
+    child = delivery.get("last_child")
+    if isinstance(child, dict):
+        uid = child.get("uid")
+        if isinstance(uid, str) and re.fullmatch(kata_runtime.ULID, uid):
+            parts.append("last child " + uid)
+    return " · ".join(parts)
+
+
 def kata_schedules(state_dir: Path, binary: str, timeout: float, feed=None) -> list[str] | None:
     import kata_runtime
 
@@ -736,6 +768,9 @@ def kata_schedules(state_dir: Path, binary: str, timeout: float, feed=None) -> l
             schedule = schedule_text(definition["trigger"])
             if not all(isinstance(value, str) and clean(value) for value in (job["name"], schedule)):
                 raise ValueError("Invalid Kata schedule")
+            if job["uid"] in kata.native_jobs and isinstance(job.get("delivery"), dict):
+                rows.append(f"{clean(job['name'])} · {clean(schedule)} · {native_delivery(job['delivery'])}")
+                continue
             run = kata.latest(data, job["uid"])
             last = "no runs yet"
             if run is not None:

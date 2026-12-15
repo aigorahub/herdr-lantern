@@ -1306,6 +1306,81 @@ class MonitorTests(unittest.TestCase):
         job["definition"]["enabled"] = True
         return job
 
+    def recurring_job(self):
+        definition = dict(version=1, kind="job", enabled=True, catchup="latest", overlap="allow",
+                          action=dict(kind="notify", recipient="current-owner-or-author"),
+                          issue=dict(kind="per-run", parent_uid="01J00000000000000000000001", title="Review"),
+                          trigger=dict(kind="cron", cron="0 9 * * 1-5", timezone="UTC"))
+        job = dict(uid="01J00000000000000000000002", name="Review", definition_event_uid="event",
+                   definition=definition, delivery=dict(state="active"))
+        self.jobs[:] = [job]
+        return job
+
+    def test_native_delivery_in_both_modes_without_a_run_read_or_wake(self):
+        import kata_runtime
+        job = self.recurring_job()
+        child = "01J00000000000000000000003"
+        job["delivery"].update(state="behind", next_due_at="2020-07-10T09:00:00Z",
+                               pending=dict(count=2, more=True), last_child=dict(uid=child))
+        job["definition"]["enabled"] = False
+        source, request = self.state / "job.json", self.state / "request"
+        status.write_json(source, job)
+        request.write_bytes(b"Review")
+        with self.assertRaises(kata_runtime.Unsupported):
+            kata_runtime.trust(self.state, [job["uid"], source, request])
+        self.assertFalse((self.state / "kata-schedules.json").exists())
+        job["definition"]["enabled"] = True
+        self.now = int(datetime(2020, 7, 10, 9, 0, 1, tzinfo=timezone.utc).timestamp())
+        for runtime in ("lantern", ""):
+            with self.subTest(runtime=runtime):
+                self.config.write_bytes(f'HELPER_KATA_PROJECT="sample"\r\nHELPER_KATA_RUNTIME="{runtime}"\r\n'.encode())
+                feed = status.ScheduleFeed(None)
+                feed.started -= 65
+                with patch.object(subprocess, "run", side_effect=self.command) as calls:
+                    rows = self.read(feed)
+                self.assertFalse(self.runs or self.sent or feed.pending or feed.specs)
+                self.assertIn("Kata", rows[0])
+                self.assertIn("behind", rows[0])
+                self.assertIn("next Jul 10 05:00 ET", rows[0])
+                self.assertIn("2+ pending", rows[0])
+                self.assertIn(child, rows[0])
+                self.assertNotIn("no runs yet", rows[0])
+                self.assertFalse(any("--job-uid=" + job["uid"] in call.args[0] for call in calls.call_args_list))
+
+    def test_native_delivery_is_bounded_and_absent_delivery_keeps_the_last_run(self):
+        job = self.recurring_job()
+        job["name"] = "Review\x1b\n" + "x" * 200
+        job["delivery"].update(state="paused", reason="parent_not_open", error="/private/detail")
+        row, = self.read()
+        self.assertIn("parent not open", row)
+        self.assertNotIn("/private", row)
+        self.assertNotIn("x" * 100, row)
+        job["delivery"] = dict(state="active", next_due_at="invalid", pending=dict(count=True),
+                               last_child=dict(uid="\x1b\n/private"), reason="\x1b\n" + "a" * 500)
+        row, = self.read()
+        self.assertIn("Kata", row)
+        self.assertNotRegex(row, r"[\x00-\x1f]|/private|True|a{100}")
+        job.pop("delivery")
+        self.assertTrue(self.read()[0].endswith("no runs yet"))
+        self.runs["r"] = dict(job_uid=job["uid"], status="succeeded", created_at="2020-01-10T14:00:00Z")
+        self.assertTrue(self.read()[0].endswith("last run Jan 10 09:00 succeeded"))
+
+    def test_native_observation_with_lantern_identity_cannot_be_reported_or_swept(self):
+        import kata_runtime
+        job = self.recurring_job()
+        key = "at:1797244500"
+        uid = kata_runtime.run_uid("p", self.target, key, job["uid"])
+        self.runs[uid] = dict(uid=uid, actor="lantern", executor_label=self.target, revision=1,
+                              status="running", job_uid=job["uid"], definition_event_uid="event",
+                              occurrence_key=key, started_at="2020-07-10T09:00:00Z", created_at="2020-07-10T09:00:00Z")
+        with self.subTest("report"), self.assertRaises(RuntimeError):
+            self.report("Schedule completed")
+        self.runs[uid].update(status="running", revision=1)
+        feed = status.ScheduleFeed(None)
+        self.assertIn("0 pending", self.read(feed)[0])
+        self.assertEqual(self.runs[uid]["status"], "running")
+        self.assertFalse(feed.alerts or self.sent)
+
     def test_clock_times_cross_new_york_gap_repeat_and_weekend(self):
         import kata_runtime
         try:
