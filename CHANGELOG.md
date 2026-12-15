@@ -27,6 +27,10 @@ All notable changes to Lantern, by Elves are documented here.
   Command-click copies it without switching tabs. Lantern uses copies
   of the layout and its mods. The tab-copy command restores the original.
 
+- Ask desktop Lantern to have Kata create recurring tasks under an open
+  parent, even while Lantern is closed. SCHEDULES shows the next due time,
+  pending count and newest child when Kata reports them.
+
 ### Fixed
 
 - Lantern now reads `helper.conf` files with Windows line endings.

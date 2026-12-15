@@ -151,7 +151,7 @@ Kata owns the schedule. The herdr-kata worker delivers the wake. The job
 forbids overlap and selects only the latest missed run. A run record alone
 does not confirm delivery. In this mode Field Status only observes work. With the project set, desktop Field Status uses the Kata CLI
 once a minute to list enabled schedules, any project pause, and the creation
-time (ET) and status of each job’s latest run. Field Status reads these
+time (ET) and status of each wake job’s latest run. Field Status reads these
 results together when Kata includes them in the job list. Older versions
 of Kata may require a separate read for each job. Windows needs `kata.exe` on
 `PATH`. If the read fails, SCHEDULES shows `unknown: Kata did not answer`.
@@ -210,6 +210,17 @@ SCHEDULES shows the next clock time in the job’s zone. On Windows, install
 Python’s `tzdata` package for named time zones. Jobs due together take turns
 as the chat reports back. Anything still waiting at minute end is skipped.
 Use a dedicated project without another adapter such as herdr-kata.
+
+“Wake my chat to check open PRs” needs an idle chat. “Create a task under
+ab12 to review open PRs every weekday at 9 in New York” works even with
+Lantern closed. Keep the parent open and the Kata daemon running. Each
+child inherits the parent’s current owner. After downtime Kata creates
+only the latest missed task. Pause or delete the job in Kata to stop it.
+
+When Kata provides delivery details, SCHEDULES labels these jobs `Kata`
+and shows the state, next due time (ET), pending count and newest child’s
+full issue ID. A `+` means there may be more pending. You can see these
+details even with only `HELPER_KATA_PROJECT` set.
 
 With both settings enabled, the chat finds or creates a Kata issue per
 assignment. Desktop Field Status shows its short ID beside stopped
