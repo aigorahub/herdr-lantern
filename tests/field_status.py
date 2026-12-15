@@ -841,6 +841,103 @@ class MonitorTests(unittest.TestCase):
         self.real_run = subprocess.run
         stack.enter_context(patch.object(subprocess, "run", self.command))
 
+    def test_project_without_seats(self):
+        reader = str(self.desktop.READER)
+        calls = []
+        ready = [dict(uid=str(i), short_id=f"ref{i}", title="Task", priority=p)
+                 for i, p in enumerate([None, 3, 2, 0, 1, 2, 4, 0, 3])]
+        ready[3]["title"] = "界" * 60
+        page = [dict(uid="a", short_id="ab12", title="Fix\x1b\ncheckout", blocked=True,
+                     metadata={"work.attention": "stuck", "work.attention_msg": "confirm tax"}),
+                dict(uid="b", short_id="cd34", title="Ship", child_counts=dict(open=2, total=5), owner="Pat"),
+                *ready[:-1]]
+        ready[7] = dict(ready[7], owner="Lee")
+
+        def run(argv, **kwargs):
+            if argv[0] != "kata":
+                return self.command(argv, **kwargs)
+            calls.append(argv)
+            data = dict(issues=page, next_cursor="more") if argv[2] == "list" else dict(issues=ready)
+            return subprocess.CompletedProcess(argv, 0, json.dumps(dict(data, kata_api_version=1)))
+
+        world = self.desktop.World({}, dict(tabs=[], agents=[], workspaces=[]), {})
+        with patch.object(subprocess, "run", run), patch.object(self.desktop, "read_world", return_value=world), \
+                patch.object(shutil, "get_terminal_size", return_value=os.terminal_size((64, 24))):
+            feed = status.ProjectFeed(self.state, reader, 5)
+            feed.poll()
+            feed.worker.join(3)
+            output = status.refresh(self.state, reader, 5, NOW, False, schedules=[], project=feed.poll())
+        prefix = ["kata", "--project=sample"]
+        self.assertEqual(calls, [prefix + ["list", "--status", "open", "--sort", "created", "--limit", "100",
+                                           "--include-total", "--json"], prefix + ["ready", "--json"]])
+        self.assertLess(output.index("SCHEDULES"), output.index("PROJECT"))
+        self.assertLess(output.index("PROJECT"), output.index("IN MOTION"))
+        header, *rows = output[output.index("PROJECT"):].split("\n\n")[0].splitlines()
+        self.assertEqual(header, "PROJECT sample · 10+ open · 9 ready · 1+ blocked · 1+ needs you")
+        self.assertEqual([row.split()[0] for row in rows],
+                         ["ab12", "cd34", "ref3", "ref7", "ref4", "ref2", "ref5", "ref1"])
+        self.assertIn("Fix checkout · needs you: confirm tax", rows[0])
+        self.assertIn("Ship · 3/5 · Pat", rows[1])
+        self.assertEqual(rows[2], "  ref3  " + "界" * 28)
+        self.assertIn("ready · Lee", rows[3])
+
+    def test_project_read_never_blocks_wake(self):
+        reader = str(self.desktop.READER)
+        started, release = threading.Event(), threading.Event()
+        calls = []
+        issue = dict(uid="x", short_id="ab12", title="Prior work")
+        result = json.dumps(dict(kata_api_version=1, issues=[issue]))
+
+        def run(argv, **kwargs):
+            if argv[0] == "kata":
+                calls.append(argv[2])
+                if argv[2] == "ready":
+                    started.set()
+                    if not release.wait(5):
+                        raise subprocess.TimeoutExpired("kata", 5)
+                if argv[2] != "cron":
+                    return subprocess.CompletedProcess(argv, 0, result)
+            return self.command(argv, **kwargs)
+
+        def next_page():
+            self.now += 60
+            feed.poll()
+            feed.worker.join(3)
+            return status.render([], {}, NOW, False, project=feed.poll())
+
+        world = self.desktop.World({}, dict(tabs=[], agents=[], workspaces=[]), {})
+        with patch.object(subprocess, "run", run), patch.object(self.desktop, "read_world", return_value=world):
+            feed = status.ProjectFeed(self.state, reader, 5, lambda: self.now)
+            feed.poll()
+            try:
+                self.assertTrue(started.wait(3))
+                self.now += 60
+                frame = status.refresh(self.state, reader, 5, NOW, False, project=feed.poll())
+                self.assertIn("FIELD STATUS", frame)
+                self.read()
+                self.assertEqual(len(self.sent), 1)
+                self.assertTrue(feed.worker.is_alive())
+            finally:
+                release.set()
+                feed.worker.join(3)
+            self.assertEqual(calls.count("ready"), 1)
+            for result in ("{", json.dumps(dict(kata_api_version=1, issues=[issue, issue])),
+                           json.dumps(dict(kata_api_version=True, issues=[]))):
+                stale = next_page()
+                self.assertIn("PROJECT sample · unknown: Kata did not answer", stale)
+                self.assertIn("Prior work", stale)
+                self.assertIn("ago", stale)
+            self.config.write_bytes(b'HELPER_KATA_PROJECT="other"\nHELPER_KATA_RUNTIME="lantern"\n')
+            other = next_page()
+            self.assertIn("PROJECT other · unknown", other)
+            self.assertNotIn("Prior work", other)
+            for project in ("sample", ""):
+                self.config.write_bytes(f'HELPER_KATA_PROJECT="{project}"\nHELPER_KATA_RUNTIME=""\n'.encode())
+                calls.clear()
+                self.assertNotIn("PROJECT", next_page())
+                self.read()
+                self.assertEqual(set(calls), {"cron"} if project else set())
+
     def test_watch_starts_without_readable_chat_metadata(self):
         self.config.write_text("")
         start = self.state / "chat-start.json"

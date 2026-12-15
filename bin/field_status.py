@@ -533,7 +533,8 @@ def append_note_section(lines: list[str], title: str, actions: dict, shade: str,
 
 def render(rows: list[dict], note_data: dict, now: datetime, colors: bool = True,
            width: int = 88, home_pane_id: str = "", *, warning: Optional[str] = None,
-           schedules: Optional[list[str]] = None, alerts=(), tasks: bool = False) -> str:
+           schedules: Optional[list[str]] = None, alerts=(), tasks: bool = False, project=None) -> str:
+    columns = width
     schedule_width = max(2, width - 2)
     width = max(38, width)
     local_time = eastern(now)
@@ -565,6 +566,10 @@ def render(rows: list[dict], note_data: dict, now: datetime, colors: bool = True
                 lines.append(prefix + part.rstrip())
                 schedule = schedule[len(part):].lstrip()
                 prefix = "  "
+        lines.append("")
+    if project:
+        lines.append(color(fit_cells(project[0], columns), "blue", colors))
+        lines.extend(fit_cells(row, columns) for row in project[1:])
         lines.append("")
     ordered = sorted(rows, key=lambda item: (ORDER.get(item["raw_status"], 4), item["sort_index"]))
     for title, shade, selected in (
@@ -766,13 +771,63 @@ def kata_schedules(state_dir: Path, binary: str, timeout: float, feed=None) -> l
         return ["unknown: Kata did not answer"]
 
 
-class ScheduleFeed:
-    def __init__(self, read, now=time.monotonic):
-        self.read = read
+class MinuteFeed:
+    def __init__(self, now):
         self.now = now
         self.worker = None
         self.rows = None
         self.next_read = 0
+
+    def poll(self) -> list[str] | None:
+        if (self.worker is None or not self.worker.is_alive()) and self.now() >= self.next_read:
+            self.start()
+        return self.rows
+
+    def start(self):
+        self.worker = threading.Thread(target=self.update, daemon=True)
+        self.worker.start()
+
+
+class ProjectFeed(MinuteFeed):
+    def __init__(self, state, binary, timeout, now=time.monotonic):
+        super().__init__(now)
+        self.state, self.binary, self.timeout = state, binary, timeout
+        self.project = self.good = None
+
+    def update(self):
+        import kata_runtime
+
+        try:
+            project, runtime = kata_display(self.state, self.binary)
+            if not project or not runtime or project != self.project:
+                self.rows = self.good = None
+            self.project = project
+            if not project or not runtime:
+                return
+            try:
+                rows = kata_runtime.project_rows(project, self.timeout)
+            except (OSError, ValueError, TypeError, KeyError, AttributeError, subprocess.SubprocessError):
+                rows = None
+            if kata_display(self.state, self.binary) != (project, True):
+                self.rows = self.good = None
+            elif rows is not None:
+                self.good = (self.now(), rows)
+                self.rows = rows
+            else:
+                stale = [f"PROJECT {clean(project)} · unknown: Kata did not answer"]
+                if self.good:
+                    timestamp, previous = self.good
+                    stale.append(f"  Last read {int((self.now() - timestamp) // 60)}m ago")
+                    stale.extend(previous[1:])
+                self.rows = stale
+        finally:
+            self.next_read = self.now() + 60
+
+
+class ScheduleFeed(MinuteFeed):
+    def __init__(self, read, now=time.monotonic):
+        super().__init__(now)
+        self.read = read
         self.runtime = self.pending = False
         self.specs = {}
         self.reasons = {}
@@ -797,18 +852,18 @@ class ScheduleFeed:
             if self.runtime:
                 self.next_read = 0
         self.last_poll = wall
-        if (self.worker is None or not self.worker.is_alive()) and self.now() >= self.next_read:
-            minute = int(wall // 60)
-            self.due = minute if minute * 60 > self.started else None
-            self.worker = threading.Thread(target=self.update, daemon=True)
-            self.worker.start()
-        return self.rows
+        return super().poll()
+
+    def start(self):
+        minute = int(self.last_poll // 60)
+        self.due = minute if minute * 60 > self.started else None
+        super().start()
 
 
 def refresh(state_dir: Path, binary: str, timeout: float, now: datetime, colors: bool,
-            schedules: list[str] | None = None, alerts=(), tasks: bool = False) -> str:
+            schedules: list[str] | None = None, alerts=(), tasks: bool = False, project=None) -> str:
     with state_lock(state_dir):
-        return refresh_locked(state_dir, binary, timeout, now, colors, schedules, alerts, tasks)
+        return refresh_locked(state_dir, binary, timeout, now, colors, schedules, alerts, tasks, project)
 
 
 def live_field(state_dir: Path, binary: str, timeout: float, now: datetime) -> Field:
@@ -864,13 +919,14 @@ def live_field(state_dir: Path, binary: str, timeout: float, now: datetime) -> F
 
 
 def refresh_locked(state_dir: Path, binary: str, timeout: float, now: datetime, colors: bool,
-                   schedules: list[str] | None = None, alerts=(), tasks: bool = False) -> str:
+                   schedules: list[str] | None = None, alerts=(), tasks: bool = False, project=None) -> str:
     note_data = notes(state_dir)
     field = live_field(state_dir, binary, timeout, now)
     # The viewport clips at the measured width even below render's layout floor.
     columns = shutil.get_terminal_size((88, 24)).columns
     return render(field.rows, note_data, now, colors, columns, field.home_pane_id,
-                  warning=machine_warning(field.rows, width=columns), schedules=schedules, alerts=alerts, tasks=tasks)
+                  warning=machine_warning(field.rows, width=columns), schedules=schedules, alerts=alerts, tasks=tasks,
+                  project=project)
 
 
 def running_children(terminals: dict[str, dict]) -> dict[str, str]:
@@ -1178,11 +1234,13 @@ def main() -> int:
                 write_json(path, data)
                 return 0
         if args.command == "watch":
+            import desktop
             if args.interval <= 0:
                 parser.error("--interval must be positive")
             from lantern_views import record_watcher
             record_watcher(state_dir, "field")
             feed = ScheduleFeed(lambda: kata_schedules(state_dir, binary, args.timeout, feed))
+            projects = ProjectFeed(state_dir, binary, args.timeout) if desktop.reads(binary) else None
             feed.runtime = tracked_chat(state_dir, binary)
             old_body = None
             with Readout() as screen:
@@ -1191,7 +1249,7 @@ def main() -> int:
                     try:
                         output = refresh(state_dir, binary, args.timeout, now,
                                          not args.plain and "NO_COLOR" not in os.environ, feed.poll(), feed.alerts,
-                                         tasks=feed.runtime)
+                                         tasks=feed.runtime, project=projects.poll() if projects else None)
                     except (RuntimeError, ValueError, OSError) as exc:
                         output = f"FIELD STATUS unavailable: {exc}\n"
                     body = output.split("\n", 1)[1] if "\n" in output else output

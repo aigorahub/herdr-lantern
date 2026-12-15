@@ -164,6 +164,65 @@ class Kata:
             raise ValueError("Kata did not settle this run")
 
 
+def issues_by_uid(data):
+    issues = data.get("issues")
+    if not isinstance(issues, list):
+        raise ValueError("Missing Kata issue list")
+    result = {}
+    for issue in issues:
+        if (not isinstance(issue, dict) or not all(isinstance(issue.get(k), str) for k in ("uid", "short_id", "title"))
+                or not issue["uid"].strip() or issue["uid"] in result):
+            raise ValueError("Invalid or duplicate Kata issue")
+        result[issue["uid"]] = issue
+    return result
+
+
+def project_rows(project, timeout):
+    kata = Kata(project, timeout)
+    page = kata.read("list", "--status", "open", "--sort", "created", "--limit", "100", "--include-total")
+    opened = issues_by_uid(page)
+    ready = issues_by_uid(kata.read("ready"))
+    total = page.get("total")
+    known = type(total) is int and total >= len(opened)
+    partial = (page.get("complete") is False or page.get("truncated") or page.get("next_cursor")
+               or (known and total > len(opened)))
+    plus = "+" if partial else ""
+    count = str(total) if known else f"{len(opened)}{plus}"
+    blocked = sum(issue.get("blocked") is True for issue in opened.values())
+    attention = 0
+    rows = []
+    for uid in opened.keys() | ready.keys():
+        issue = ready.get(uid, {}) | opened.get(uid, {})
+        meta = issue.get("metadata") or {}
+        needs = meta.get("work.attention") in ("needs-human", "stuck")
+        children = issue.get("child_counts")
+        parts = [f"  {field.clean(issue['short_id'])}  {field.clean(issue['title'])}"]
+        if needs:
+            attention += int(uid in opened)
+            message = field.clean(meta.get("work.attention_msg"))
+            parts.append("needs you" + (": " + message if message else ""))
+        if children:
+            size, remaining = children["total"], children["open"]
+            if type(size) is not int or type(remaining) is not int or not 0 <= remaining <= size:
+                raise ValueError("Invalid Kata child counts")
+            parts.append(f"{size - remaining}/{size}")
+        if not needs and not children:
+            if uid not in ready:
+                continue
+            parts.append("ready")
+        owner = field.clean(issue.get("owner"))
+        if owner:
+            parts.append(owner)
+        priority = issue.get("priority")
+        if type(priority) is not int or priority not in range(5):
+            priority = 5
+        group = 0 if needs else 1 if children else 2
+        rows.append((group, priority if group == 2 else 0, uid, " · ".join(parts)))
+    header = (f"PROJECT {field.clean(project)} · {count} open · {len(ready)} ready · "
+              f"{blocked}{plus} blocked · {attention}{plus} needs you")
+    return [header, *(row[-1] for row in sorted(rows)[:8])]
+
+
 def stamp():
     return datetime.fromtimestamp(time.time(), timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
