@@ -1612,6 +1612,28 @@ class MonitorTests(unittest.TestCase):
         rows, _ = self.catalog_read(omit_latest=True)
         self.assertTrue(rows[-1].endswith(" failed"))
 
+    def test_bad_history_rows_do_not_hide_a_missed_wake(self):
+        self.read()
+        self.now += 900
+        self.cap["project_pause"] = {}
+        self.read()
+        missed = next(iter(self.runs.values()))
+        bad = [{k: v for k, v in missed.items() if k != key}
+               for key in ("uid", "status", "job_uid", "occurrence_key")]
+        bad.extend([None, dict(missed, job_uid=[]), dict(missed, occurrence_key=42),
+                    dict(missed, summary="invalid"), dict(missed, ended_at="invalid")])
+
+        def page(argv, **kwargs):
+            if "--status=failed,succeeded" in argv:
+                return subprocess.CompletedProcess(argv, 0, json.dumps(dict(runs=[*bad, missed])))
+            return self.command(argv, **kwargs)
+
+        feed = status.ScheduleFeed(None)
+        with patch.object(subprocess, "run", page):
+            rows = self.read(feed)
+        self.assertTrue(rows[-1].endswith(" failed"), rows)
+        self.assertIn("got no report", "\n".join(feed.alerts))
+
     def test_executor_scans_keep_the_filter_on_every_page_and_ignore_foreign_runs(self):
         self.read()
         run = next(iter(self.runs.values()))
@@ -1624,7 +1646,7 @@ class MonitorTests(unittest.TestCase):
                 return self.command(argv, **kwargs)
             scans.append(argv)
             statuses = ["running"] if "--status=running" in argv else ["failed", "succeeded"]
-            data = dict(runs=[], filters=dict(status=statuses, executor_label=[self.target]))
+            data = dict(runs=[], filters=dict(status=statuses[::-1], executor_label=[self.target]))
             if "--before-uid=more" not in argv:
                 foreign = dict(run, actor="other")
                 if "--status=failed,succeeded" in argv:
