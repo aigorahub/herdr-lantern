@@ -71,8 +71,10 @@ def state_dir() -> Path:
 
 
 def state_path() -> Path:
-    return Path(os.environ.get(
+    path = Path(os.environ.get(
         "LANTERN_DESKTOP_STATE_DIR", str(Path.home() / ".local/state/herdr/plugins/aigora.lantern/desktop")))
+    # Keep the final symlink visible to private_dir even across working directory changes.
+    return path.absolute()
 
 
 def config_dir() -> Path:
@@ -735,7 +737,7 @@ def chat() -> int | None:
     for name in list(os.environ):
         if name.startswith("HERDR_") and name != "HERDR_APP_HOME":
             os.environ.pop(name, None)
-    os.environ.update(LANTERN_CONFIG_DIR=str(preferences),
+    os.environ.update(LANTERN_CONFIG_DIR=str(preferences), LANTERN_DESKTOP_STATE_DIR=str(state),
                       LANTERN_DESKTOP_COMMAND=str(launcher("lantern-app")),
                       LANTERN_HERD_STATE_DIR=str(state), LANTERN_TEAM_STATE_DIR=str(state),
                       LANTERN_TEAM_MAILBOX=str(ROOT / "bin/team_mailbox.py"))
@@ -1317,12 +1319,13 @@ def main() -> int:
         elif command in DESKTOP_VIEWS:
             if args:
                 os.environ["LANTERN_DESKTOP_STATE_DIR"] = args[0]
-            record_start(state_dir(), command)
+            state = state_dir()
+            record_start(state, command)
             os.environ["LANTERN_VIEW_SCOPE"] = "local"
-            record = field.read_json(state_dir() / "home.json", {})
+            record = field.read_json(state / "home.json", {})
             if record.get("pane"):
                 os.environ["HERDR_PANE_ID"] = record["pane"]
-            watch_readout(watcher_args(command, state_dir(), sys.executable))
+            watch_readout(watcher_args(command, state, sys.executable))
         else:
             raise RuntimeError("Usage: lantern-app [open|install|tab-copy|snapshot|chat|kata|kata-schedule|kata-report|field|system|usage|read-model]")
         return 0

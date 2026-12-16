@@ -929,7 +929,9 @@ class DesktopTests(unittest.TestCase):
                     enabled = execute.call_args.args[1][1]
                     self.assertNotIn(monitor, enabled)
                     self.assertIn(tasks, enabled)
-                    before_reply, _ = enabled.split("## Kata inbox", 1)[1].split("kata comment REF --reply C", 1)
+                    before_reply, clear = enabled.split("## Kata inbox", 1)[1].split("kata comment REF --reply C", 1)
+                    self.assertRegex(" ".join(before_reply.split()), r"(?i)before (replying or clearing|clearing or replying)\b")
+                    self.assertIn("kata notify REF --to A --clear --if-from SENDER", " ".join(clear.split()))
                     for check in ('"$LANTERN_DESKTOP_COMMAND" kata status', 'whoami --json', 'KATA_TEAMMATE'):
                         with self.subTest(inbox_check=check):
                             self.assertIn(check, before_reply)
@@ -1537,14 +1539,19 @@ bad process information
                 desktop.ensure_views(home.record, home.state)
             self.assertEqual(home.mutations(), [])
 
-    def test_open_home_preserves_relative_config_and_notices_on_launch_and_reuse(self):
+    def test_open_home_preserves_relative_state_config_and_notices_on_launch_and_reuse(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(tmp.name)
         notice = ["Field Status in t2 runs older Lantern code"]
         for reused in (False, True):
-            with self.subTest(reused=reused), tempfile.TemporaryDirectory() as tmp:
-                state = Path(tmp)
+            with self.subTest(reused=reused):
+                state = Path.cwd() / ("reuse" if reused else "new")
+                state.mkdir()
                 (state / "home.json").write_text(json.dumps({"terminal": "t1", "helper_binary": "codex"}))
                 terminals = [{"address": "t1", "state": "live", "foreground": {"name": "codex"}}] if reused else []
-                with patch.dict(os.environ, {"LANTERN_DESKTOP_STATE_DIR": str(state),
+                with patch.dict(os.environ, {"LANTERN_DESKTOP_STATE_DIR": state.name,
                                              "LANTERN_CONFIG_DIR": "./desktop-config"}), \
                         patch.object(desktop, "run", return_value='{"spaces": []}'), \
                         patch.object(desktop, "core_calls", return_value=[{"terminals": terminals}]), \
@@ -1554,8 +1561,11 @@ bad process information
                     result = desktop.open_home()
                 config = Path.cwd() / "desktop-config"
                 self.assertEqual(views.call_args.args[0]["config"], str(config))
+                self.assertEqual(views.call_args.args[1], state)
                 if not reused:
                     launch = app.call_args_list[0].kwargs
+                    self.assertEqual(Path(launch["folder"]), state)
+                    self.assertEqual(state / launch["argv"][-2], state)
                     self.assertEqual(Path(launch["folder"]) / launch["argv"][-1], config)
                     self.assertEqual(desktop.read_state(state / "home.json")["config"], str(config))
                 self.assertEqual(result["terminal"], "t1")

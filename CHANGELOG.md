@@ -37,13 +37,16 @@ Thanks to @salmonumbrella for the Kata work in #130, #131, #132, #133,
   mod panes without terminals and preserves Unicode paths in herdr-app,
   hc and bridged snapshot replies on Windows. Thanks to @nicksainato for
   the Desktop fixes from #134 integrated through #142.
-- Desktop chat and Field Status use the same configuration even when
-  `LANTERN_CONFIG_DIR` is relative. Lantern accepts Windows line endings
+- Desktop chat and Field Status share the same settings and state even when
+  `LANTERN_CONFIG_DIR` or `LANTERN_DESKTOP_STATE_DIR` is relative.
+  Lantern accepts Windows line endings
   and preserves ANSI settings alongside new UTF-8 values. Windows helpers
   read long prompts from the workdir when the launch command would be too long.
 - Record mode verifies the local daemon, project and issue identities.
   Complete requires matching evidence from a new done close. Two panes
   cannot reuse one close. Unconfigured chats keep local reviews.
+- The chat checks that its Kata identity matches the inbox address before
+  replying to a request or clearing it without a reply.
 - Before delivery Lantern rechecks the configuration, schedule, running
   observation and foreground helper. Windows looks up native Kata tools
   on PATH. Field Status discards stale inbox requests, marks partial

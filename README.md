@@ -124,9 +124,9 @@ status reporting. Restart an existing Claude chat to load these hooks.
 Desktop readouts currently show local spaces. They omit remote app spaces
 and keep local work visible. The legacy plugin keeps its remote support.
 Use `LANTERN_CONFIG_DIR` to select another helper configuration directory.
-Lantern resolves a relative path from the folder where you run `open`.
-Use the same directory for the configuration commands and `open`.
 Give each configuration its own private `LANTERN_DESKTOP_STATE_DIR`.
+Lantern resolves both paths from the folder where you run the command.
+Use the same directories for the configuration commands and `open`.
 The checkout must stay available while its desktop sessions run.
 
 Field Status and Plan Usage include the agents whose panes sit in a tab of a
@@ -208,7 +208,8 @@ To see requests addressed to you, run
 and shows up to five requests after local notes under NEEDS YOU. If a read
 fails, it shows the age of the last good result. After two minutes without
 a good read, it shows `unknown`. Viewing a request never clears it. Ask
-Lantern to reply or clear it. Omitting `--inbox` keeps the saved address.
+Lantern to reply or clear it. Both actions require the chat’s Kata identity
+to match the inbox address. Omitting `--inbox` keeps the saved address.
 To stop inbox checks, set `HELPER_KATA_INBOX=""` in `helper.conf`.
 
 If a wake is missing, run `lantern-app kata doctor`. It checks project
