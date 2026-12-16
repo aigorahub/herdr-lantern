@@ -589,6 +589,13 @@ class DesktopTests(unittest.TestCase):
                 settled.append(dict(native, status="failed", ended_at=now, created_at=now,
                                     summary=dict(version=1, message="reason: no_result")))
                 check("runs: none awaiting a report")
+            catalog = "--project=acme cron job list --json"
+            for reason, unavailable in (("authority: replica", patch.dict(policy, replica=True)),
+                                        ("jobs: access denied", patch.dict(replies, {catalog: "forbidden"}))):
+                with self.subTest(reason), unavailable:
+                    output = check(reason, "runs: indeterminate", "chat: idle", "open issues: empty")
+                    self.assertNotIn("no report", output)
+                    self.assertNotIn("waiting for a report", output)
             jobs.clear()
             running.clear()
             settled.clear()

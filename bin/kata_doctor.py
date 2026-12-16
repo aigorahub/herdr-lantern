@@ -97,10 +97,11 @@ def diagnose(conf, state, ref):
         print("target: missing. Restart the Lantern chat. Chat, job and run checks skipped.")
         return
     probe("chat", lambda: chat_check(kata, state, target, settings))
-    if local is None:
+    catalog = probe("jobs", kata.catalog) if local else None
+    if catalog is None:
+        print("runs: indeterminate. The job catalog is needed to distinguish Lantern wakes from native jobs.")
         return
-    if local:
-        probe("jobs", lambda: job_checks(kata, state, target, uid))
+    probe("jobs", lambda: job_checks(catalog, state, target, uid))
     run_checks(kata, target)
 
 
@@ -154,9 +155,9 @@ def chat_check(kata, state, target, settings):
     print("chat:", block + ". Check the chat before expecting a wake." if block else "idle")
 
 
-def job_checks(kata, state, target, uid):
+def job_checks(catalog, state, target, uid):
     legacy = "lantern-" + desktop.instance_id(state)[:16]
-    monitor, specs, reasons, block = runtime.schedules(state, kata.catalog(), target, uid, legacy)
+    monitor, specs, reasons, block = runtime.schedules(state, catalog, target, uid, legacy)
     if block:
         print("jobs:", block + ". Check the project and monitor settings.")
         if block == "herdr-kata is delivering":
@@ -185,7 +186,7 @@ def run_checks(kata, target):
 def pending_reports(kata, target):
     waiting = False
     for run in runtime.runs(kata, "running", target, diagnostic=True):
-        if run.get("actor") != "lantern" or run.get("executor_label") != target or run["status"] != "running":
+        if run.get("actor") != "lantern" or run.get("executor_label") != target or run.get("status") != "running":
             continue
         if time.time() - field.parse_schedule_time(run["started_at"]).timestamp() >= runtime.WAIT:
             print("runs: no report for at least 15 minutes. Check the chat and Field Status.")
