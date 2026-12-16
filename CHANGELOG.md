@@ -4,6 +4,8 @@ All notable changes to Lantern, by Elves are documented here.
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-16
+
 ### Added
 
 - Set `HELPER_DECISIONS_FOR="Name"` to turn the Field Status pane into the
