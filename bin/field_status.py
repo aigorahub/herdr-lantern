@@ -692,7 +692,7 @@ def next_time(spec, trigger):
     return "next " + schedule_time(datetime.fromtimestamp(instant, timezone.utc).isoformat()) + " ET"
 
 
-def kata_display(state_dir: Path, binary: str) -> tuple[str | None, bool, str, str]:
+def kata_display(state_dir: Path, binary: str) -> tuple[str | None, bool | None, str, str]:
     import desktop
     import kata_runtime
 
@@ -700,9 +700,16 @@ def kata_display(state_dir: Path, binary: str) -> tuple[str | None, bool, str, s
         try:
             settings = kata_runtime.home_settings(state_dir)
             project = settings.get("HELPER_KATA_PROJECT", "")
+            mode = settings.get("HELPER_KATA_RUNTIME", "")
+            if mode not in ("", "lantern") or (mode and not project.strip()):
+                return None, None, "", ""
             if project.strip():
-                return (project, settings.get("HELPER_KATA_RUNTIME") == "lantern",
-                        settings.get("HELPER_KATA_INBOX", ""), settings.get("HELPER_KATA_PROJECT_UID", ""))
+                uid = settings.get("HELPER_KATA_PROJECT_UID", "")
+                if mode and not uid:
+                    start = desktop.read_state(state_dir / "chat-start.json")
+                    if start.get("project") == project:
+                        uid = start.get("project_uid", "")
+                return project, mode == "lantern", settings.get("HELPER_KATA_INBOX", ""), uid
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
             return None, tracked_chat(state_dir, binary), "", ""
     elif binary == str(desktop.READER):
@@ -748,6 +755,8 @@ def kata_schedules(state_dir: Path, binary: str, timeout: float, feed=None) -> l
     project, runtime, address, uid = kata_display(state_dir, binary)
     if feed:
         feed.observe(project, runtime, address, uid)
+    if runtime is None:
+        return ["invalid Kata settings: check HELPER_KATA_RUNTIME and HELPER_KATA_PROJECT"]
     if project is None:
         return ["unknown: Kata did not answer"] if runtime else None
     if feed:
@@ -1324,7 +1333,7 @@ def main() -> int:
                 if not args.task_id.strip():
                     raise ValueError("task ID must not be empty")
                 task = {"id": args.task_id, "generation": uuid.uuid4().hex}
-                bound = kata_runtime.task_project(state_dir, task)
+                bound = kata_runtime.task_project(state_dir, binary, task)
                 if bound:
                     task["project"] = bound
                     kata_runtime.register(state_dir, task)
@@ -1337,7 +1346,7 @@ def main() -> int:
                     return 3 if pending else 0
                 if args.command == "task":
                     find_agent(rows, args.pane)
-                    if bound != kata_runtime.task_project(state_dir, task):
+                    if bound != kata_runtime.task_project(state_dir, binary, task):
                         raise ValueError("Project changed. Register the task again.")
                     data["tasks"][args.pane] = task
                     data["outcomes"].pop(args.pane, None)
@@ -1346,7 +1355,7 @@ def main() -> int:
                     review(rows, data)
                     if args.status == "complete":
                         task = data["tasks"][args.pane]
-                        project = kata_runtime.task_project(state_dir, task)
+                        project = kata_runtime.task_project(state_dir, binary, task)
                 if not project:
                     write_json(path, data)
                     return 0
@@ -1356,7 +1365,7 @@ def main() -> int:
             closed = kata_runtime.closed_done(project, task, proof, (previous or {}).get("closed_at"))
             with state_lock(state_dir):
                 rows, data = current()
-                if (project != kata_runtime.task_project(state_dir, task)
+                if (project != kata_runtime.task_project(state_dir, binary, task)
                         or previous != data["outcomes"].get(args.pane)):
                     raise ValueError("Project or review changed; verify the task again")
                 review(rows, data)

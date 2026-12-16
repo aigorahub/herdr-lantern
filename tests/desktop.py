@@ -314,27 +314,64 @@ class DesktopTests(unittest.TestCase):
             root = Path(tmp).resolve()
             trusted = root / "bin"
             trusted.mkdir()
-            (root / "kata.exe").touch()
-            (trusted / "kata.cmd").touch()
+            tools = ("kata", "sh", "hc")
+            for tool in tools:
+                (root / (tool + ".exe")).touch()
+                (trusted / (tool + ".cmd")).touch()
             old = Path.cwd()
+            shell, original_path = shutil.which("sh"), os.environ["PATH"]
+            real_run = subprocess.run
+            seen = []
+
+            def run(argv, **kwargs):
+                path = Path(argv[0])
+                self.assertEqual(path.parent, trusted)
+                seen.append(path.name)
+                if path.name == "sh.exe":
+                    return real_run([shell, *argv[1:]], env=dict(os.environ, PATH=original_path), **kwargs)
+                data = dict(kata_api_version=1, version="1", ok=True, selected=dict(kind="local", state="ready"),
+                            project=dict(name="acme", uid="p", active=True), issues=[], project_uid="p")
+                return subprocess.CompletedProcess(argv, 0, json.dumps(data))
+
             try:
                 os.chdir(root)
-                with patch.dict(os.environ, PATH=os.pathsep.join(["", ".", str(trusted)])):
-                    with self.assertRaises(FileNotFoundError):
-                        kata_runtime.windows_kata()
-                    (trusted / "kata.exe").touch()
-                    self.assertEqual(kata_runtime.windows_kata(), str(trusted / "kata.exe"))
+                with patch.dict(os.environ, PATH=os.pathsep.join(["", ".", str(trusted)]),
+                                LANTERN_CONFIG_DIR=tmp, LANTERN_DESKTOP_STATE_DIR=tmp), \
+                        patch.object(kata_runtime, "os", SimpleNamespace(**{**vars(os), "name": "nt"})), \
+                        patch.object(subprocess, "run", run), redirect_stdout(io.StringIO()):
+                    os.environ.pop("LANTERN_HC_BIN", None)
+                    conf = root / "helper.conf"
+                    conf.write_bytes(b'HELPER_KATA_PROJECT=""\r\nHELPER_KATA_RUNTIME=""\r\n')
+                    desktop.kata_command(["doctor"])
+                    self.assertFalse(seen)
+                    for tool in tools:
+                        with self.assertRaises(FileNotFoundError):
+                            kata_runtime.windows_tool(tool)
+                        native = trusted / (tool + ".exe")
+                        native.touch()
+                        native.chmod(0o700)
+                        self.assertEqual(kata_runtime.windows_tool(tool), str(native))
+                    desktop.field.write_json(root / "home.json", dict(field=dict(terminal="t2")))
+                    desktop.kata_command(["on", "--project", "acme"])
+                    desktop.kata_command(["doctor"])
+                    self.assertEqual(set(seen), {"sh.exe", "kata.exe", "hc.exe"})
+                    desktop.kata_command(["off"])
+                    self.assertIn(b'HELPER_KATA_RUNTIME=""', conf.read_bytes())
+                    os.environ["LANTERN_HC_BIN"] = str(root / "custom.exe")
+                    (root / "custom.exe").touch()
+                    self.assertEqual(kata_runtime.windows_tool("hc"), str(root / "custom.exe"))
             finally:
                 os.chdir(old)
 
     def kata(self, *args, code=0):
         output = io.StringIO()
         with patch.object(sys, "argv", ["lantern-app", "kata", *args]), redirect_stdout(output), redirect_stderr(output), \
-                patch.object(kata_runtime, "windows_kata", return_value="kata"):
+                patch.object(kata_runtime, "windows_tool", lambda name: desktop.HC if name == "hc" else name):
             result = desktop.main()
         self.assertEqual(result, code, output.getvalue())
         return output.getvalue()
 
+    @patch("kata_runtime.windows_tool", lambda name: name)
     def test_kata_switch(self):
         real_run = subprocess.run
         calls = []
@@ -418,13 +455,16 @@ class DesktopTests(unittest.TestCase):
                     self.assertIn(hint, message.lower())
                     self.assertEqual(conf.read_bytes(), original)
             project["name"] = "東京"
-            conf.write_bytes(b"")
-            for args in (["on", "--project", "東京"], ["status"], ["off"]):
+            conf.write_bytes(b'HELPER_CWD="caf\xe9"\r\n')
+            for args in (["on", "--project", "東京", "--inbox", "team/élise"], ["status"], ["off"]):
                 with self.subTest(args=args), patch.object(sys, "argv", ["lantern-app", "kata", *args]), \
+                        patch.object(locale, "getpreferredencoding", return_value="cp1252"), \
                         redirect_stdout(io.TextIOWrapper(io.BytesIO(), encoding="ascii")):
                     self.assertEqual(desktop.main(), 0)
-                    if args[0] != "off":
-                        self.assertEqual(desktop.read_config(conf)["HELPER_KATA_PROJECT"], "東京")
+                    saved = desktop.read_config(conf)
+                    self.assertEqual(saved["HELPER_CWD"], "café")
+                    self.assertEqual(saved["HELPER_KATA_PROJECT"], "" if args[0] == "off" else "東京")
+                    self.assertEqual(saved["HELPER_KATA_INBOX"], "" if args[0] == "off" else "team/élise")
 
     def test_kata_inbox_is_explicit_and_cannot_replace_a_monitor(self):
         real_run = subprocess.run
@@ -565,7 +605,7 @@ class DesktopTests(unittest.TestCase):
             state = Path(tmp)
             conf = state / "helper.conf"
             conf.write_bytes(b'HELPER_KATA_PROJECT=""\r\nHELPER_KATA_RUNTIME=""\r\n')
-            with self.subTest("off"):
+            with self.subTest("off"), patch.object(subprocess, "run", side_effect=AssertionError("unexpected process")):
                 check("Kata is off")
                 self.assertFalse(calls)
             conf.write_bytes(b'HELPER_KATA_PROJECT="acme"\r\nHELPER_KATA_RUNTIME="lantern"\r\n')
@@ -594,9 +634,10 @@ class DesktopTests(unittest.TestCase):
             desktop.field.write_json(state / "home.json", dict(home.record, instance=instance, config=tmp, helper_binary="codex"))
             desktop.field.write_json(state / "kata-target.json", dict(target=target))
             desktop.field.write_json(state / "chat-start.json", dict(terminal="t1", project="acme", project_uid="p", target=target,
+                                     pid=os.getpid(), start=desktop.runtime.process_start(os.getpid()),
                                      created_ms=1, kata=dict(project="acme", runtime="lantern")))
             chat = home.terminals["t1"] = dict(address="t1", state="live", created_ms=1, reported=True,
-                foreground=dict(name="codex"), labels={"lantern.desktop": "home", "lantern.instance": instance}, status=dict(state="idle"))
+                foreground=dict(name="codex", pid=os.getpid()), labels={"lantern.desktop": "home", "lantern.instance": instance}, status=dict(state="idle"))
             with self.subTest("healthy"):
                 check("daemon: ready", "open issues: empty", "ready issues: empty", "authority: local",
                       "define: allowed", "observe: allowed", "Field Status: running", "chat: idle", "runs: none")
@@ -792,7 +833,7 @@ class DesktopTests(unittest.TestCase):
                     return subprocess.CompletedProcess(argv, 0, json.dumps(data))
 
                 with patch.object(desktop, "run", side_effect=get_home), patch.object(subprocess, "run", local_cli), \
-                        patch.object(kata_runtime, "windows_kata", return_value="kata"):
+                        patch.object(kata_runtime, "windows_tool", lambda name: desktop.HC if name == "hc" else name):
                     with self.assertRaisesRegex(RuntimeError, "project changed"):
                         kata_runtime.bind(state, "example-project", "different")
                     desktop.chat()
@@ -927,7 +968,7 @@ class DesktopTests(unittest.TestCase):
                 patch.object(desktop, "run", return_value=json.dumps(dict(address="t1", state="live", created_ms=1))), \
                 patch.object(desktop, "helper_command", return_value=("claude", binary)), \
                 patch.object(desktop.os, "chdir"), patch.object(subprocess, "run") as launch, \
-                patch.object(kata_runtime, "windows_kata", return_value="kata"):
+                patch.object(kata_runtime, "windows_tool", lambda name: desktop.HC if name == "hc" else name):
             launch.return_value = subprocess.CompletedProcess([], 0, json.dumps(dict(
                 kata_api_version=1, ok=True, selected=dict(kind="local", state="ready"),
                 project=dict(name="sample", uid="p", active=True))))

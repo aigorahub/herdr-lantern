@@ -31,7 +31,7 @@ def config_lock(conf: Path):
         lock.close()
 
 
-def edit_config(conf: Path, pairs: dict[str, str], guard=None) -> None:
+def edit_config(conf: Path, pairs: dict[str, str], guard=None, *, shell="sh") -> None:
     with config_lock(conf):
         original = conf.read_bytes() if conf.exists() else None
         # Only the lock owner can publish. A shell that outlives this process
@@ -45,7 +45,7 @@ def edit_config(conf: Path, pairs: dict[str, str], guard=None) -> None:
             script = '. "$1" && helper_parse_conf "$2" || exit 1; shift; '
             if pairs:
                 script += 'helper_conf_set_keys "$@"'
-            subprocess.run(["sh", "-c", script, "onboard", (ROOT / "lib.sh").as_posix(),
+            subprocess.run([shell, "-c", script, "onboard", (ROOT / "lib.sh").as_posix(),
                             draft.as_posix(), *(arg for pair in pairs.items() for arg in pair)], check=True)
             if pairs and b"\r\n" in source:
                 draft.write_bytes(draft.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))

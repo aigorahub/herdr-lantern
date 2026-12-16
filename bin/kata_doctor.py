@@ -37,7 +37,7 @@ def probe(label, read, *, prerequisite=False):
 
 
 def diagnose(conf, state, ref):
-    config = probe("settings", lambda: desktop.read_config(conf, inherit_project=False), prerequisite=True)
+    config = probe("settings", lambda: runtime.read_settings(conf) if runtime.configured(conf) else {}, prerequisite=True)
     if config is None:
         return
     settings = desktop.kata_settings(config)
@@ -91,7 +91,7 @@ def diagnose(conf, state, ref):
     print("project: active")
     kata.project = project
     for label, args in (("open issues", ("list", "--status", "open")), ("ready issues", ("ready",))):
-        rows = probe(label, lambda args=args: runtime.issues_by_uid(kata.read(*args, "--limit", "1")))
+        rows = probe(label, lambda args=args: runtime.issues_by_uid(kata.read(*args, "--limit", "1"), kata))
         if rows is not None:
             print(label + ":", "readable" if rows else "empty")
     if ref is not None:
@@ -140,7 +140,7 @@ def watcher_check(kata, state):
     home = field.read_json(state / "home.json", {})
     address = home.get("field", {}).get("terminal")
     if address and not address.startswith("-") and "/" not in address:
-        terminal = json.loads(desktop.run([desktop.HC, "get", "--json", address], timeout=kata.remaining()))
+        terminal = json.loads(desktop.run([runtime.executable("hc"), "get", "--json", address], timeout=kata.remaining()))
         if terminal.get("address") == address and terminal.get("state") == "live":
             fg = desktop.readout_process(terminal, state, "field")
             if desktop.current_watcher({"foreground_processes": [fg]}, desktop.ROOT, state, "field"):

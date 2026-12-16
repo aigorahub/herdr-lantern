@@ -228,7 +228,7 @@ class FieldStatusTests(unittest.TestCase):
                 else:
                     self.assertEqual(section.split(), ["•", *row.split()])
 
-    @patch("kata_runtime.windows_kata", lambda: "kata")
+    @patch("kata_runtime.windows_tool", lambda name: name)
     def test_project_schedules_read_each_enabled_jobs_latest_run(self):
         import desktop
         jobs = [
@@ -264,7 +264,7 @@ class FieldStatusTests(unittest.TestCase):
                 payload = catalog
             else:
                 payload = {"runs": runs[argv[5].split("=")[1]]}
-            return subprocess.CompletedProcess(argv, 0, json.dumps(payload))
+            return subprocess.CompletedProcess(argv, 0, json.dumps(dict(payload, kata_api_version=1)))
 
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"HOME": tmp}), \
                 patch.object(subprocess, "run", side_effect=run):
@@ -301,7 +301,7 @@ class FieldStatusTests(unittest.TestCase):
         self.assertEqual(legacy_calls, [prefix + ["job", "list", "--json"]] + [
             prefix + ["run", "list", "--job-uid=" + uid, "--limit=1", "--json"] for uid in runs])
 
-    @patch("kata_runtime.windows_kata", lambda: "kata")
+    @patch("kata_runtime.windows_tool", lambda name: name)
     def test_schedules_off_or_kata_unavailable(self):
         import desktop
         with tempfile.TemporaryDirectory() as tmp, patch.object(subprocess, "run") as run:
@@ -769,6 +769,8 @@ class FieldStatusTests(unittest.TestCase):
                     "--herdr", str(fake), "--plain"]
             def run(*args):
                 return subprocess.run([*base, *args], capture_output=True, text=True, encoding="utf-8", timeout=10)
+            (root / "state").mkdir()
+            (root / "state/chat-start.json").write_text("{")
             self.assertEqual(run("task", "w3:p1", "task75").returncode, 0)
             pending = run("pending")
             self.assertEqual(pending.returncode, 3, pending.stderr)
@@ -835,7 +837,7 @@ class MonitorTests(unittest.TestCase):
         self.daemon = "local"
         stack = ExitStack()
         self.addCleanup(stack.close)
-        stack.enter_context(patch("kata_runtime.windows_kata", return_value="kata"))
+        stack.enter_context(patch("kata_runtime.windows_tool", lambda name: name))
         self.state = Path(stack.enter_context(tempfile.TemporaryDirectory()))
         stack.enter_context(patch.dict(os.environ, {"HC_TERMINAL_ID": "t1", "LANTERN_CONFIG_DIR": str(self.state),
                                                    "LANTERN_DESKTOP_STATE_DIR": str(self.state)}))
@@ -845,11 +847,12 @@ class MonitorTests(unittest.TestCase):
         self.config = self.state / "helper.conf"
         self.config.write_text('HELPER_KATA_PROJECT="sample"\nHELPER_KATA_RUNTIME="lantern"\n')
         self.target = "lantern-" + "a" * 32
-        self.start = dict(terminal="t1", project="sample", project_uid="p", target=self.target, created_ms=1)
+        self.start = dict(terminal="t1", project="sample", project_uid="p", target=self.target, created_ms=1,
+                          pid=os.getpid(), start=desktop.runtime.process_start(os.getpid()))
         status.write_json(self.state / "chat-start.json", self.start)
         status.write_json(self.state / "kata-target.json", dict(target=self.target))
         status.write_json(self.state / "home.json", dict(terminal="t1", instance="abc", config=str(self.state), helper_binary="codex"))
-        self.home = dict(address="t1", foreground=dict(name="codex"), state="live", reported=True, created_ms=1, status=dict(state="idle"),
+        self.home = dict(address="t1", foreground=dict(name="codex", pid=os.getpid()), state="live", reported=True, created_ms=1, status=dict(state="idle"),
                          labels={"lantern.desktop": "home", "lantern.instance": "abc"})
         self.cap = dict(kata_api_version=1, project_uid="p", project_pause=None, event_features=["cron_v1"],
                         execution=dict(replica=False, mode="all", source="local"))
@@ -1096,7 +1099,7 @@ class MonitorTests(unittest.TestCase):
         ready[7] = dict(ready[7], owner="Lee")
 
         def run(argv, **kwargs):
-            if argv[0] != "kata" or argv[1] == "health":
+            if argv[0] != "kata" or argv[1] in ("health", "projects"):
                 return self.command(argv, **kwargs)
             calls.append(argv)
             data = dict(issues=page, next_cursor="more") if argv[2] == "list" else dict(issues=ready)
@@ -1235,6 +1238,34 @@ class MonitorTests(unittest.TestCase):
                 screen.return_value.__enter__.return_value.stop.is_set.return_value = True
                 self.assertEqual(status.main(), 0)
                 screen.return_value.__enter__.assert_called_once()
+
+    def test_missing_or_broken_chat_receipt_respects_desktop_record_mode(self):
+        world = self.desktop.World({}, dict(zip(("tabs", "agents", "workspaces"), field("done"))), {})
+        start = self.state / "chat-start.json"
+        base = ["field", "--state-dir", str(self.state), "--herdr", str(self.desktop.READER)]
+
+        def run(*args):
+            with patch.object(sys, "argv", [*base, *args]), patch.object(self.desktop, "read_world", return_value=world), \
+                    redirect_stderr(io.StringIO()):
+                return status.main()
+
+        for broken in (False, True):
+            if broken:
+                start.write_text("{")
+            else:
+                start.unlink()
+            pane = "w3:p1"
+            self.config.write_text('HELPER_KATA_PROJECT=""\n')
+            self.assertEqual(run("task", pane, "abcd"), 0)
+            row = status.read_json(self.state / "field-status-rows.json", {})["rows"][-1]
+            task = status.acceptance_state(self.state)["tasks"][pane]
+            args = ["outcome", pane, "--task", "abcd", "--token", status.outcome_token(row, task),
+                    "--status", "complete", "--evidence", "verified locally", "--summary", "Reviewed"]
+            self.config.write_text('HELPER_KATA_PROJECT="sample"\nHELPER_KATA_RUNTIME="lantern"\nHELPER_KATA_PROJECT_UID="p"\n')
+            self.assertEqual(run(*args), 1)
+            self.assertEqual(run("task", pane, "abcd"), 1)
+            self.config.write_text('HELPER_KATA_RUNTIME=""\n')
+            self.assertEqual(run(*args), 0)
 
     def test_desktop_refresh_shows_registered_tasks_without_reading_schedules(self):
         tabs, agents, workspaces = field("done")
@@ -1536,6 +1567,7 @@ class MonitorTests(unittest.TestCase):
                     data = dict(replayed=False, run=run.copy(), events=[event])
                     if not revision:
                         self.after_insert(data)
+        data.setdefault("kata_api_version", 1)
         return subprocess.CompletedProcess(argv, 0, json.dumps(data), "")
 
     def read(self, feed=None):
@@ -1901,7 +1933,7 @@ class MonitorTests(unittest.TestCase):
 
         def page(argv, **kwargs):
             if "--status=running" in argv:
-                return subprocess.CompletedProcess(argv, 0, json.dumps(dict(runs=[row])))
+                return subprocess.CompletedProcess(argv, 0, json.dumps(dict(kata_api_version=1, runs=[row])))
             return self.command(argv, **kwargs)
 
         with patch.object(subprocess, "run", page):
@@ -1928,7 +1960,7 @@ class MonitorTests(unittest.TestCase):
 
         def page(argv, **kwargs):
             if "--status=failed,succeeded" in argv:
-                return subprocess.CompletedProcess(argv, 0, json.dumps(dict(runs=[*bad, missed])))
+                return subprocess.CompletedProcess(argv, 0, json.dumps(dict(kata_api_version=1, runs=[*bad, missed])))
             return self.command(argv, **kwargs)
 
         feed = status.ScheduleFeed(None)
@@ -1949,7 +1981,7 @@ class MonitorTests(unittest.TestCase):
                 return self.command(argv, **kwargs)
             scans.append(argv)
             statuses = ["running"] if "--status=running" in argv else ["failed", "succeeded"]
-            data = dict(runs=[], filters=dict(status=statuses[::-1], executor_label=[self.target]))
+            data = dict(kata_api_version=1, runs=[], filters=dict(status=statuses[::-1], executor_label=[self.target]))
             if "--before-uid=more" not in argv:
                 foreign = dict(run, actor="other")
                 if "--status=failed,succeeded" in argv:
@@ -2072,7 +2104,11 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(len(self.sent), 1)
 
     def test_stale_idle_helper_and_wrong_monitor_issue_never_wake(self):
-        for fg in (None, dict(name="bash")):
+        start = self.state / "chat-start.json"
+        status.write_json(start, dict(self.start, start="reused"))
+        self.read()
+        status.write_json(start, self.start)
+        for fg in (None, dict(name="bash"), dict(name="codex"), dict(name="codex", pid=os.getppid())):
             with patch.dict(self.home, foreground=fg):
                 self.read()
         for issue in (dict(kind="existing", issue_uid="other"), dict(kind="per-run", title="Other"),
@@ -2080,10 +2116,20 @@ class MonitorTests(unittest.TestCase):
             with patch.dict(self.definition, issue=issue):
                 self.read()
         self.assertFalse(self.runs or self.sent)
-        self.after_insert = lambda _: self.home.update(foreground=dict(name="bash"))
-        self.read()
-        self.assertFalse(self.sent)
-        self.assertEqual(next(iter(self.runs.values()))["status"], "failed")
+        for fg in (dict(name="bash"), dict(name="codex", pid=os.getppid()),
+                   dict(name="node", pid=os.getpid(), argv=["node", "unrelated.js", "--provider", "codex"])):
+            self.runs.clear()
+            self.home["foreground"] = dict(name="codex", pid=os.getpid())
+            self.after_insert = lambda _: self.home.update(foreground=fg)
+            self.read()
+            self.assertFalse(self.sent)
+            self.assertEqual(next(iter(self.runs.values()))["status"], "failed")
+
+    def test_foreground_helper_can_be_the_launchers_direct_child(self):
+        with subprocess.Popen([sys.executable, "-c", "import sys; sys.stdin.read()"], stdin=subprocess.PIPE) as proc:
+            self.home["foreground"] = dict(name="node", pid=proc.pid, argv=["node", "/bin/codex.js"])
+            self.read()
+            self.assertEqual(len(self.sent), 1)
 
     def test_profile_switch_and_inherited_project_do_not_authorize_polling(self):
         self.fake_inbox()
@@ -2096,6 +2142,10 @@ class MonitorTests(unittest.TestCase):
             self.assertEqual([c.args[0] for c in calls.call_args_list if c.args[0][0] == "kata"],
                              [["kata", "health", "--json"]] * 3)
             self.assertFalse(self.inbox_calls)
+            self.config.write_text('HELPER_KATA_PROJECT="sample"\nHELPER_KATA_RUNTIME="lanter"\n')
+            calls.reset_mock()
+            self.assertIn("invalid", self.read()[0])
+            self.assertFalse(any(c.args[0][0] == "kata" for c in calls.call_args_list))
             self.daemon = "local"
             status.write_json(self.state / "chat-start.json", {"terminal": "t1"})
             for config in ('HELPER_AGENT="codex"', 'HELPER_KATA_PROJECT=""'):
@@ -2129,6 +2179,58 @@ class MonitorTests(unittest.TestCase):
                 feed(self.state, str(self.desktop.READER), 5).update()
         self.assertFalse(any("--project=sample" in c.args[0] for c in calls.call_args_list))
         self.assertFalse(self.inbox_calls or self.sent)
+
+    def test_manual_project_pin_and_replacement_during_read(self):
+        self.fake_inbox()
+        self.config.write_bytes(self.config.read_bytes() + b'HELPER_KATA_INBOX="team/me"\n')
+        reader = str(self.desktop.READER)
+        start = self.state / "chat-start.json"
+        status.write_json(start, dict(self.start, project_uid="old"))
+        status.InboxFeed(self.state, reader, 5).update()
+        self.assertFalse(self.inbox_calls)
+        status.write_json(start, self.start)
+        for item in (self.snapshot, self.request):
+            with patch.dict(item, project_uid="other"):
+                status.write_json(self.reply, self.snapshot)
+                inbox = status.InboxFeed(self.state, reader, 5)
+                inbox.update()
+                self.assertEqual(inbox.rows, ["Kata inbox · unknown"])
+
+        status.write_json(self.reply, self.snapshot)
+        schedules = status.ScheduleFeed(None)
+        schedules.inbox = inbox
+        inbox.update()
+        self.read(schedules)
+        self.assertIn("Approve", str(inbox.rows))
+
+        issue = dict(uid="i", short_id="abcd", title="Foreign")
+        page = dict(kata_api_version=1, issues=[issue])
+
+        def command(argv, **kwargs):
+            if argv[1:2] == ["--project=sample"]:
+                return subprocess.CompletedProcess(argv, 0, json.dumps(page))
+            return self.command(argv, **kwargs)
+
+        with patch.object(subprocess, "run", command):
+            for item in (page, issue):
+                with patch.dict(item, project_uid="other"):
+                    project = status.ProjectFeed(self.state, reader, 5)
+                    project.update()
+                    self.assertIn("unknown", project.rows[0])
+                    self.assertNotIn("Foreign", str(project.rows))
+
+    def test_unsupported_cron_reply_cannot_authorize_a_wake(self):
+        def command(argv, **kwargs):
+            result = self.command(argv, **kwargs)
+            if argv[3:5] == operation:
+                result.stdout = json.dumps(dict(json.loads(result.stdout), kata_api_version=2))
+            return result
+
+        with patch.object(subprocess, "run", command):
+            for operation in (["job", "list"], ["run", "show"]):
+                self.read()
+                self.assertEqual(len(self.runs), int(operation[0] == "run"))
+                self.assertFalse(self.sent)
 
     def test_helper_or_run_changes_during_final_daemon_check(self):
         def command(argv, **kwargs):
