@@ -1365,6 +1365,26 @@ class MonitorTests(unittest.TestCase):
         self.runs["r"] = dict(job_uid=job["uid"], status="succeeded", created_at="2020-01-10T14:00:00Z")
         self.assertTrue(self.read()[0].endswith("last run Jan 10 09:00 succeeded"))
 
+    def test_report_after_job_deletion_or_removal(self):
+        self.read()
+        self.jobs[0]["deleted_at"] = "2026-12-14T15:00:00Z"
+        self.report()
+        self.assertEqual(next(iter(self.runs.values()))["status"], "succeeded")
+
+        self.jobs[0].pop("deleted_at")
+        self.now += 60
+        self.runs.clear()
+        self.read()
+
+        def missing(argv, **kwargs):
+            if argv[3:5] == ["job", "show"]:
+                return subprocess.CompletedProcess(argv, 4, "", '{"error":{"code":"not_found"}}')
+            return self.command(argv, **kwargs)
+
+        with patch.object(subprocess, "run", missing):
+            self.report()
+        self.assertEqual(next(iter(self.runs.values()))["status"], "succeeded")
+
     def test_native_observation_with_lantern_identity_cannot_be_reported_or_swept(self):
         import kata_runtime
         job = self.recurring_job()

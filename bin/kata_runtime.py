@@ -114,6 +114,17 @@ class Conflict(ValueError):
     pass
 
 
+class RequestFailed(ValueError):
+    def __init__(self, result):
+        super().__init__("Kata request failed")
+        try:
+            error = json.loads(result.stderr)["error"]
+            self.code = error.get("code") or error.get("kind")
+        except (ValueError, TypeError, KeyError, AttributeError):
+            self.code = None
+        self.exit_code = result.returncode
+
+
 def valid_last_run(run, uid):
     if (not isinstance(run, dict) or run.get("job_uid") != uid
             or not isinstance(run.get("uid"), str) or not run["uid"].strip()
@@ -168,9 +179,10 @@ class Kata:
         options = {"stdin": subprocess.DEVNULL} if body is None else {"input": json.dumps(body).encode()}
         result = subprocess.run(desktop.native_command(argv), capture_output=True, timeout=self.remaining(), **options)
         if result.returncode:
-            if body and result.stderr and json.loads(result.stderr).get("error", {}).get("code") == "cron_conflict":
+            failure = RequestFailed(result)
+            if body and failure.code == "cron_conflict":
                 raise Conflict("Run already recorded or settled")
-            raise ValueError("Kata request failed")
+            raise failure
         return json.loads(result.stdout)
 
     def catalog(self):
@@ -345,9 +357,15 @@ def report(state, args):
     job_uid = run["job_uid"]
     if not isinstance(job_uid, str) or not job_uid or job_uid.startswith("-"):
         raise RuntimeError("Invalid wake job")
-    job = kata("job", "show", job_uid)["job"]
-    if job["uid"] != job_uid or native_job(job):
-        raise RuntimeError("Not a Lantern wake job")
+    try:
+        job = kata("job", "show", job_uid)["job"]
+    except RequestFailed as exc:
+        # A job can disappear between admission and the chat's report.
+        if exc.code != "not_found":
+            raise
+    else:
+        if job["uid"] != job_uid or native_job(job):
+            raise RuntimeError("Not a Lantern wake job")
     kata.finish(run, status, message)
 
 
