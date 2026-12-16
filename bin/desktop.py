@@ -79,8 +79,8 @@ def config_dir() -> Path:
     return Path(os.environ.get("LANTERN_CONFIG_DIR", str(Path.home() / ".config/herdr/plugins/config/aigora.lantern")))
 
 
-def instance_id(state: Path) -> str:
-    return runtime.digest([str(state.resolve()), str(config_dir().resolve())])
+def instance_id(state: Path, preferences: Path | None = None) -> str:
+    return runtime.digest([str(state.resolve()), str(preferences or config_dir().resolve())])
 
 
 def desktop_launch(*args: str) -> list[str]:
@@ -1118,8 +1118,9 @@ def open_home() -> dict:
     if not lock.acquire():
         raise RuntimeError("Lantern is already opening")
     try:
-        config = read_config(config_dir() / "helper.conf")
-        instance = instance_id(state)
+        preferences = config_dir().resolve()
+        config = read_config(preferences / "helper.conf")
+        instance = instance_id(state, preferences)
         inventory = json.loads(run([APP, "ls"]))
         terminals = core("terminal.list")["terminals"]
         record = field.read_json(state / "home.json", {})
@@ -1138,7 +1139,7 @@ def open_home() -> dict:
             if record.get("terminal") != home["address"]:
                 record = {"terminal": home["address"]}
             record["instance"] = instance
-            record["config"] = str(config_dir().resolve())
+            record["config"] = str(preferences)
             record["helper_binary"] = binary or (home.get("foreground") or {}).get("argv", [""])[0]
             run([HC, "label", home["address"], "lantern.instance=" + instance,
                  "lantern.helper=" + record["helper_binary"]])
@@ -1151,14 +1152,14 @@ def open_home() -> dict:
             if "herdr-kata.agent" in home.get("labels", {}):
                 labels.append("herdr-kata.agent=")
             run(labels)
-        argv = desktop_launch("chat", str(state), str(config_dir()))
+        argv = desktop_launch("chat", str(state), str(preferences))
         space = next((s for s in inventory["spaces"] if s["name"].lower() in {"lantern", "🔥 lantern"}
                       and not s.get("machine")), None)
         if space:
             made = app("tab.new", space=space["id"], name="Lantern", folder=str(state), argv=argv)
         else:
             made = app("space.new", name="lantern", tab="Lantern", folder=str(state), argv=argv)
-        record = dict(made, instance=instance, helper_binary=helper_binary, config=str(config_dir().resolve()))
+        record = dict(made, instance=instance, helper_binary=helper_binary, config=str(preferences))
         field.write_json(state / "home.json", record)
         run([HC, "label", made["terminal"], "lantern.desktop=home", "lantern.instance=" + instance,
              "lantern.helper=" + helper_binary])
