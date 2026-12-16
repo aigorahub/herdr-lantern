@@ -91,11 +91,16 @@ def config_path(state_dir: Path) -> Path:
     import kata_runtime
 
     home = state_dir / "home.json"
-    # read_state treats an unreadable home as empty, which would point at the wrong config.
-    present(home)
+    if present(home) and not home.is_file():
+        raise ValueError("home.json is not a regular file")
+    record = field.read_json(home, {})
     # Homes opened before the config path was recorded use the default directory.
-    directory = kata_runtime.home_config_dir(desktop.read_state(home))
-    return (directory or desktop.config_dir()) / "helper.conf"
+    if "config" not in record:
+        return desktop.config_dir() / "helper.conf"
+    directory = kata_runtime.home_config_dir(record)
+    if directory is None:
+        raise ValueError("invalid config path in home.json")
+    return directory / "helper.conf"
 
 
 class Person:
@@ -109,9 +114,12 @@ class Person:
         import kata_runtime
         try:
             path = config_path(self.state_dir)
-            # The shell parser reads a directory as an empty config, which would silently switch views.
-            if present(path) and not path.is_file():
-                raise ValueError("helper.conf is not a regular file")
+            if present(path):
+                if not path.is_file():
+                    raise ValueError("helper.conf is not a regular file")
+                # The shell parser can report an empty config when input redirection fails.
+                with path.open("rb"):
+                    pass
             self.name = field.clean(kata_runtime.read_settings(path).get(SETTING, ""), 40)
         except Exception:  # Any failure keeps the last mode read successfully.
             pass

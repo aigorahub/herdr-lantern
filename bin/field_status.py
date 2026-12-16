@@ -1400,19 +1400,20 @@ def main() -> int:
             from lantern_views import record_watcher
             record_watcher(state_dir, "field")
             feed = ScheduleFeed(lambda: kata_schedules(state_dir, binary, args.timeout, feed))
+            person = None
             if desktop.reads(binary):
+                import decisions
+                person = decisions.Person(state_dir)
                 feed.projects = ProjectFeed(state_dir, binary, args.timeout)
                 feed.inbox = InboxFeed(state_dir, binary, args.timeout)
             feed.runtime = tracked_chat(state_dir, binary)
-            import decisions
-            person = decisions.Person(state_dir)
             colors = not args.plain and "NO_COLOR" not in os.environ
             old_body = None
             with Readout() as screen:
                 while not screen.stop.is_set():
                     now = datetime.now(timezone.utc)
                     try:
-                        name = person()
+                        name = person() if person else ""
                         if name:
                             # Kata wakes are sent from this poll, so it runs even though the view drops its rows.
                             feed.poll()

@@ -966,7 +966,56 @@ class DecisionsTests(unittest.TestCase):
         self.assertIn("unreadable", err)
         self.assertEqual(self.path.read_text(encoding="utf-8"), '{"decisions": [')
 
+    def test_legacy_watch_keeps_notes_and_agents_with_shared_decisions_setting(self):
+        binary = self.state / "herdr"
+        shutil.copyfile(Path(__file__).parent / "fixtures" / "field_status_herdr", binary)
+        binary.chmod(0o755)
+        (self.state / "helper.conf").write_bytes(b'HELPER_DECISIONS_FOR="Mason"\n')
+        status.write_json(self.state / "field-status-notes.json", {"needs_you": {"date": "Pick a date"}})
+        with patch.dict(os.environ, {"LANTERN_CONFIG_DIR": str(self.state)}), patch.object(status, "Readout") as readout:
+            screen = readout.return_value.__enter__.return_value
+            screen.stop.is_set.side_effect = [False, True]
+            self.assertEqual(self.main("--herdr", str(binary), "--plain", "watch")[0], 0)
+        frame = screen.draw.call_args.args[0]
+        self.assertIn("Pick a date", frame)
+        self.assertIn("Fixture Lantern Home", frame)
+        self.assertNotIn("Decisions for", frame)
+
+    def test_bad_home_keeps_custom_name_until_a_valid_home_selects_the_default(self):
+        home = self.state / "home.json"
+        custom = self.state / "custom"
+        custom.mkdir()
+        (custom / "helper.conf").write_bytes(b'HELPER_DECISIONS_FOR="Chris"\n')
+        (self.state / "helper.conf").write_bytes(b'HELPER_DECISIONS_FOR="Alex"\n')
+        person = self.decisions.Person(self.state)
+        with patch.dict(os.environ, {"LANTERN_CONFIG_DIR": str(self.state)}):
+            status.write_json(home, {"config": str(custom)})
+            self.assertEqual(person(), "Chris")
+            for content in (b'{"config":', b'[]', b'{"config": 42}'):
+                with self.subTest(content=content):
+                    home.write_bytes(content)
+                    self.assertEqual(person(), "Chris")
+            status.write_json(home, {"terminal": "t1"})
+            self.assertEqual(person(), "Alex")
+
+    @unittest.skipUnless(PERMISSIONS, "requires non-root POSIX file permissions")
+    def test_unreadable_helper_file_keeps_name_until_setting_is_cleared(self):
+        config = self.state / "helper.conf"
+        config.write_bytes(b'HELPER_DECISIONS_FOR="Chris"\n')
+        person = self.decisions.Person(self.state)
+        with patch.dict(os.environ, {"LANTERN_CONFIG_DIR": str(self.state)}):
+            self.assertEqual(person(), "Chris")
+            config.chmod(0)
+            try:
+                self.assertEqual(person(), "Chris")
+            finally:
+                config.chmod(0o600)
+            config.write_bytes(b"")
+            self.assertEqual(person(), "")
+
     def test_watch_follows_live_config_and_never_reads_herdr_for_decisions(self):
+        import desktop
+
         folder = self.state / "config"
         folder.mkdir()
         self.addCleanup(folder.chmod, 0o700)
@@ -992,7 +1041,7 @@ class DecisionsTests(unittest.TestCase):
         steps = iter([lambda: replace(on), to_directory, lambda: folder.chmod(0) if PERMISSIONS else None, lambda: None])
         width = [60]
         config.write_text(off, encoding="utf-8")
-        argv = ["field", "--state-dir", str(self.state), "--herdr", sys.executable, "--plain", "watch"]
+        argv = ["field", "--state-dir", str(self.state), "--herdr", str(desktop.READER), "--plain", "watch"]
         # A home opened before its config path was saved has no "config" in home.json.
         with patch.dict(os.environ, {"LANTERN_CONFIG_DIR": str(folder), "HELPER_DECISIONS_FOR": "Leaked"}), \
                 patch.object(status.shutil, "get_terminal_size", side_effect=lambda *_: os.terminal_size((width[0], 24))), \
