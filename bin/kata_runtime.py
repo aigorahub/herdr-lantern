@@ -300,13 +300,21 @@ def run_uid(project_uid, target, key, job_uid):
 
 
 def ours(run, target, project_uid, statuses=("running",)):
+    actor, executor, teammate = run.get("actor"), run.get("executor_label"), run.get("teammate")
+    if (isinstance(actor, str) and actor.strip() and actor != "lantern"
+            or isinstance(executor, str) and executor.strip() and executor != target
+            or isinstance(teammate, str) and teammate.strip()):
+        return False
     # A ULID timestamp holds at most 12 decimal digits of epoch seconds.
-    key, job = run.get("occurrence_key"), run.get("job_uid")
-    return (run.get("actor") == "lantern" and run.get("executor_label") == target
-            and run.get("status") in statuses and run.get("teammate") is None
-            and isinstance(job, str) and job and isinstance(key, str)
-            and re.fullmatch(r"(minute|at):[0-9]{1,12}", key)
-            and run.get("uid") == run_uid(project_uid, target, key, job))
+    key, job, uid = run.get("occurrence_key"), run.get("job_uid"), run.get("uid")
+    if (actor != "lantern" or executor != target or teammate is not None or run.get("status") not in statuses
+            or not isinstance(job, str) or not job.strip() or not isinstance(uid, str) or not uid.strip()
+            or not isinstance(key, str) or not re.fullmatch(r"(minute|at):[0-9]{1,12}", key)):
+        # History is advisory. An ambiguous running row could be the wake we are waiting for.
+        if "running" in statuses:
+            raise ValueError("Incomplete running wake identity")
+        return False
+    return uid == run_uid(project_uid, target, key, job)
 
 
 def chat(state):
@@ -523,7 +531,12 @@ def runs(kata, statuses, target):
             raise ValueError("Wrong Kata run filters")
         if not isinstance(page["runs"], list):
             raise ValueError("Invalid run list")
-        yield from (run for run in page["runs"] if isinstance(run, dict))
+        for run in page["runs"]:
+            if not isinstance(run, dict):
+                if statuses == "running":
+                    raise ValueError("Invalid running row")
+                continue
+            yield run
         if not page.get("next_before_uid"):
             return
         cursor = ["--before-uid=" + page["next_before_uid"]]
