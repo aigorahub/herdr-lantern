@@ -844,6 +844,10 @@ class FieldStatusTests(unittest.TestCase):
             self.assertNotEqual(proc.returncode, 0)
 
 
+# chmod can't take away access on Windows or from root.
+PERMISSIONS = os.name != "nt" and os.geteuid() != 0
+
+
 class DecisionsTests(unittest.TestCase):
     """The decisions-only view: what the file says, how Lantern edits it, and the watcher wiring."""
 
@@ -904,6 +908,15 @@ class DecisionsTests(unittest.TestCase):
                 lines = result[0].splitlines()
                 self.assertEqual(lines[:3], ["Thu Sep 24, 2026 · 12:00 PM ET", "", "Decisions for Mason"])
                 self.assertEqual(lines[3:], [expected])
+        if PERMISSIONS:
+            self.path.unlink()
+            status.write_json(self.path, {"decisions": [{"id": "a", "ask": "Approve A", "since": "2026-09-24T13:40:00Z"}]})
+            self.state.chmod(0)
+            try:
+                lines = self.view().splitlines()
+            finally:
+                self.state.chmod(0o700)
+            self.assertEqual(lines[3:], [self.decisions.UNREADABLE], "a permission error read as no file")
 
     def test_one_bad_decision_never_hides_the_others(self):
         status.write_json(self.path, {"decisions": [
@@ -954,7 +967,10 @@ class DecisionsTests(unittest.TestCase):
         self.assertEqual(self.path.read_text(encoding="utf-8"), '{"decisions": [')
 
     def test_watch_follows_live_config_and_never_reads_herdr_for_decisions(self):
-        config = self.state / "helper.conf"
+        folder = self.state / "config"
+        folder.mkdir()
+        self.addCleanup(folder.chmod, 0o700)
+        config = folder / "helper.conf"
         status.write_json(self.path, {"decisions": [{"id": "a", "ask": "Approve A", "since": "2026-09-24T13:40:00Z"}]})
         off = 'HELPER_DECISIONS_FOR=""\n####\n'
         on = 'HELPER_DECISIONS_FOR="Mason"\n'
@@ -963,7 +979,7 @@ class DecisionsTests(unittest.TestCase):
         def replace(text):
             # Same size and mtime as the file it replaces, as an atomic rewrite within one second can be.
             before = config.stat()
-            fresh = self.state / "helper.conf.new"
+            fresh = folder / "helper.conf.new"
             fresh.write_text(text, encoding="utf-8")
             os.utime(fresh, ns=(before.st_atime_ns, before.st_mtime_ns))
             os.replace(fresh, config)
@@ -971,25 +987,31 @@ class DecisionsTests(unittest.TestCase):
         def to_directory():
             config.unlink()
             config.mkdir()
+            width[0] = 23
 
-        steps = iter([lambda: replace(on), to_directory, lambda: None])
+        steps = iter([lambda: replace(on), to_directory, lambda: folder.chmod(0) if PERMISSIONS else None, lambda: None])
+        width = [60]
         config.write_text(off, encoding="utf-8")
         argv = ["field", "--state-dir", str(self.state), "--herdr", sys.executable, "--plain", "watch"]
         # A home opened before its config path was saved has no "config" in home.json.
-        with patch.dict(os.environ, {"LANTERN_CONFIG_DIR": str(self.state), "HELPER_DECISIONS_FOR": "Leaked"}), \
+        with patch.dict(os.environ, {"LANTERN_CONFIG_DIR": str(folder), "HELPER_DECISIONS_FOR": "Leaked"}), \
+                patch.object(status.shutil, "get_terminal_size", side_effect=lambda *_: os.terminal_size((width[0], 24))), \
                 patch.object(sys, "argv", argv), patch.object(status, "Readout") as readout, \
                 patch.object(status.ScheduleFeed, "poll", return_value=None) as poll, \
                 patch.object(status, "refresh", return_value="LOCAL FIELD STATUS\nIN MOTION\n") as refresh:
             screen = readout.return_value.__enter__.return_value
-            screen.stop.is_set.side_effect = [False, False, False, True]
+            screen.stop.is_set.side_effect = [False, False, False, False, True]
             screen.wait.side_effect = lambda _: next(steps)()
             self.assertEqual(status.main(), 0)
         frames = [call[0][0] for call in screen.draw.call_args_list]
         self.assertIn("IN MOTION", frames[0])
         self.assertIn("Decisions for Mason\n1. Approve A\n", frames[-1])
-        # The directory frame keeps the decisions view instead of falling back to Herdr.
+        # A narrower pane changes only the clock line, and that alone must redraw.
+        self.assertIn(",", frames[1].splitlines()[0])
+        self.assertNotIn(",", frames[-1].splitlines()[0])
+        # The directory and unreadable-folder frames keep the decisions view instead of falling back to Herdr.
         self.assertEqual(refresh.call_count, 1)
-        self.assertGreaterEqual(poll.call_count, 3, "Kata wakes need the schedule poll in the decisions view")
+        self.assertGreaterEqual(poll.call_count, 4, "Kata wakes need the schedule poll in the decisions view")
 
 
 class MonitorTests(unittest.TestCase):

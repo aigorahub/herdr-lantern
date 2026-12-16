@@ -2,8 +2,6 @@
 from __future__ import annotations
 
 import json
-import os
-import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -14,9 +12,18 @@ SETTING = "HELPER_DECISIONS_FOR"
 UNREADABLE = "Can't read decisions; ask Lantern."
 
 
+def present(path: Path) -> bool:
+    """Whether a path exists. Unlike os.path.lexists, a permission error raises instead of reading as absent."""
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    return True
+
+
 def read_items(path: Path) -> list:
     """Return the saved items as written. Raise ValueError or OSError when the file itself can't be read."""
-    if not os.path.lexists(path):
+    if not present(path):
         return []
     # A dangling link, a directory, or a FIFO (which would block the read) is a problem, not an empty list.
     if not path.is_file():
@@ -50,7 +57,7 @@ def view(state_dir: Path, name: str, now: datetime, colors: bool, width: int) ->
              field.color(f"Decisions for {name}", "purple", colors)]
     try:
         items = read_items(state_dir / FILE)
-    except (OSError, ValueError):
+    except Exception:  # Any failure to check or read the file must never read as "Nothing needs you".
         lines.append(field.color(UNREADABLE, "red", colors))
         return "\n".join(lines) + "\n"
     shown, skipped = [], 0
@@ -83,8 +90,11 @@ def config_path(state_dir: Path) -> Path:
     import desktop
     import kata_runtime
 
+    home = state_dir / "home.json"
+    # read_state treats an unreadable home as empty, which would point at the wrong config.
+    present(home)
     # Homes opened before the config path was recorded use the default directory.
-    directory = kata_runtime.home_config_dir(desktop.read_state(state_dir / "home.json"))
+    directory = kata_runtime.home_config_dir(desktop.read_state(home))
     return (directory or desktop.config_dir()) / "helper.conf"
 
 
@@ -100,10 +110,10 @@ class Person:
         try:
             path = config_path(self.state_dir)
             # The shell parser reads a directory as an empty config, which would silently switch views.
-            if os.path.lexists(path) and not path.is_file():
+            if present(path) and not path.is_file():
                 raise ValueError("helper.conf is not a regular file")
             self.name = field.clean(kata_runtime.read_settings(path).get(SETTING, ""), 40)
-        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        except Exception:  # Any failure keeps the last mode read successfully.
             pass
         return self.name
 
