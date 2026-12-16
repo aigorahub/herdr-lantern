@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import json
 import re
-import shutil
 import subprocess
 import time
 from pathlib import Path
@@ -52,7 +51,7 @@ def diagnose(conf, state, ref):
         print("settings: invalid. Use lantern-app kata on --project NAME. Other checks skipped.")
         return
     print("settings: Kata record")
-    if not shutil.which("kata"):
+    if not runtime.installed():
         print("CLI: missing. Install Kata on PATH. Other checks skipped.")
         return
     kata = runtime.Kata(None, 20)
@@ -72,6 +71,9 @@ def diagnose(conf, state, ref):
         return
     kind = selected.get("kind")
     location = "remote" if kind == "remote" else "local" if kind in ("local", "local_profile") else "unknown location"
+    if location != "local":
+        print(f"daemon: {location}. Select a local Kata daemon. Other checks skipped.")
+        return
     print(f"daemon: ready ({location})")
     result = probe("project", lambda: kata.read("projects", "show", operand=project), prerequisite=True)
     if result is None:
@@ -102,6 +104,7 @@ def diagnose(conf, state, ref):
         print("runs: indeterminate. The job catalog is needed to distinguish Lantern wakes from native jobs.")
         return
     probe("jobs", lambda: job_checks(catalog, state, target, uid))
+    kata.project_uid = uid
     run_checks(kata, target)
 
 
@@ -181,12 +184,14 @@ def run_checks(kata, target):
         print("runs: a recent wake got no report. Check the chat and Field Status.")
     elif waiting is False and missed is False:
         print("runs: none awaiting a report")
+    elif waiting is None:
+        print("runs: indeterminate. Check the running observations.")
 
 
 def pending_reports(kata, target):
     waiting = False
     for run in runtime.runs(kata, "running", target, diagnostic=True):
-        if run.get("actor") != "lantern" or run.get("executor_label") != target or run.get("status") != "running":
+        if not runtime.ours(run, target, kata.project_uid):
             continue
         if time.time() - field.parse_schedule_time(run["started_at"]).timestamp() >= runtime.WAIT:
             print("runs: no report for at least 15 minutes. Check the chat and Field Status.")
@@ -247,7 +252,8 @@ def issue_checks(kata, ref, state):
     else:
         closed = field.parse_schedule_time(issue["closed_at"])
         for pane, task in tasks:
-            previous = outcomes["outcomes"].get(pane, {}).get("closed_at")
+            previous = (outcomes.get("kata_closes", {}).get(task.get("project_uid"), {}).get(task.get("issue_uid"))
+                        or outcomes["outcomes"].get(pane, {}).get("closed_at"))
             if (closed <= field.parse_schedule_time(task["registered_at"])
                     or (previous and closed <= field.parse_schedule_time(previous))):
                 print("Complete: stale close. Check the latest registered work.")

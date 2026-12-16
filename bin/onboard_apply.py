@@ -4,6 +4,7 @@ from __future__ import annotations
 import subprocess
 import sys
 import tempfile
+from contextlib import contextmanager
 from pathlib import Path
 
 from model_catalog import gemini_route_info
@@ -19,11 +20,19 @@ def apply(conf: Path, kind: str, model: str, effort: str) -> None:
     edit_config(conf, pairs if kind else {})
 
 
-def edit_config(conf: Path, pairs: dict[str, str], guard=None) -> None:
+@contextmanager
+def config_lock(conf: Path):
     lock = FileLock(conf.parent / ".lantern" / "apply.lock")
     try:
         if not lock.acquire():
             raise RuntimeError("another apply is already running")
+        yield
+    finally:
+        lock.close()
+
+
+def edit_config(conf: Path, pairs: dict[str, str], guard=None) -> None:
+    with config_lock(conf):
         original = conf.read_bytes() if conf.exists() else None
         # Only the lock owner can publish. A shell that outlives this process
         # can finish editing its private copy without changing the live file.
@@ -45,8 +54,6 @@ def edit_config(conf: Path, pairs: dict[str, str], guard=None) -> None:
                 if (conf.read_bytes() if conf.exists() else None) != original:
                     raise RuntimeError("helper.conf changed during the edit. Retry with the new settings.")
                 draft.replace(conf)
-    finally:
-        lock.close()
 
 
 if __name__ == "__main__":

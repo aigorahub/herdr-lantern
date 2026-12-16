@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 import io
 import json
+import locale
 import os
 import runpy
 import shutil
@@ -20,6 +21,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bin"))
 import desktop
+import kata_runtime
 import lantern_views
 import system_resources
 
@@ -303,9 +305,32 @@ class DesktopTests(unittest.TestCase):
                 desktop.read_config(path)
             self.assertFalse(marker.exists())
 
+            path.write_bytes(b'HELPER_CWD="caf\xe9"\r\n')
+            with patch.object(locale, "getpreferredencoding", return_value="cp1252"):
+                self.assertEqual(desktop.read_config(path)["HELPER_CWD"], "café")
+
+    def test_windows_kata_ignores_working_directory_and_batch_shims(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp).resolve()
+            trusted = root / "bin"
+            trusted.mkdir()
+            (root / "kata.exe").touch()
+            (trusted / "kata.cmd").touch()
+            old = Path.cwd()
+            try:
+                os.chdir(root)
+                with patch.dict(os.environ, PATH=os.pathsep.join(["", ".", str(trusted)])):
+                    with self.assertRaises(FileNotFoundError):
+                        kata_runtime.windows_kata()
+                    (trusted / "kata.exe").touch()
+                    self.assertEqual(kata_runtime.windows_kata(), str(trusted / "kata.exe"))
+            finally:
+                os.chdir(old)
+
     def kata(self, *args, code=0):
         output = io.StringIO()
-        with patch.object(sys, "argv", ["lantern-app", "kata", *args]), redirect_stdout(output), redirect_stderr(output):
+        with patch.object(sys, "argv", ["lantern-app", "kata", *args]), redirect_stdout(output), redirect_stderr(output), \
+                patch.object(kata_runtime, "windows_kata", return_value="kata"):
             result = desktop.main()
         self.assertEqual(result, code, output.getvalue())
         return output.getvalue()
@@ -315,6 +340,7 @@ class DesktopTests(unittest.TestCase):
         calls = []
         project = dict(name="acme", uid="p", active=True)
         save_after = None
+        daemon = "local"
 
         def run(argv, **kwargs):
             if argv[0] != "kata":
@@ -323,7 +349,9 @@ class DesktopTests(unittest.TestCase):
                     conf.write_bytes(original)
                 return result
             calls.append(argv)
-            if argv == ["kata", "projects", "list", "--json"]:
+            if argv == ["kata", "health", "--json"]:
+                data = dict(ok=True, selected=dict(kind=daemon, state="ready"))
+            elif argv == ["kata", "projects", "list", "--json"]:
                 data = dict(projects=[project, dict(name="old", active=False)])
             elif argv == ["kata", "version", "--json"]:
                 data = dict(version="v0.27.0")
@@ -347,6 +375,12 @@ class DesktopTests(unittest.TestCase):
             self.assertFalse(calls)
             self.assertEqual(conf.read_bytes(), original)
             which.return_value = "kata"
+            for daemon in ("remote", "unknown"):
+                calls.clear()
+                self.assertIn("local", self.kata("on", "--project", "acme", "--replace-monitor", code=1))
+                self.assertEqual(calls, [["kata", "health", "--json"]])
+                self.assertEqual(conf.read_bytes(), original)
+            daemon = "local"
             for name in ("missing", "old"):
                 message = self.kata("on", "--project", name, "--replace-monitor", code=1)
                 self.assertIn("acme", message)
@@ -358,6 +392,7 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(calls[-1][-1], "-alias")
             settings = desktop.read_config(conf)
             self.assertEqual(settings["HELPER_KATA_PROJECT"], "acme")
+            self.assertEqual(settings["HELPER_KATA_PROJECT_UID"], "p")
             self.assertEqual(settings["HELPER_KATA_RUNTIME"], "lantern")
             self.assertEqual(settings["HELPER_SPAWN_KIND"], "codex")
             self.assertNotIn(b"HELPER_KATA_INBOX=", conf.read_bytes())
@@ -366,6 +401,7 @@ class DesktopTests(unittest.TestCase):
             self.assertFalse(calls)
             settings = desktop.read_config(conf)
             self.assertEqual((settings["HELPER_KATA_PROJECT"], settings["HELPER_KATA_RUNTIME"]), ("", ""))
+            self.assertEqual(settings["HELPER_KATA_PROJECT_UID"], "")
             self.assertNotIn(b"HELPER_KATA_INBOX=", conf.read_bytes())
             for save_after in ("lantern-config", "onboard"):
                 with self.subTest(save_after=save_after):
@@ -396,7 +432,8 @@ class DesktopTests(unittest.TestCase):
         def run(argv, **kwargs):
             if argv[0] != "kata":
                 return real_run(argv, **kwargs)
-            data = dict(kata_api_version=1, project=dict(name="acme", uid="p", active=True), version="v0.27.0")
+            data = dict(kata_api_version=1, ok=True, selected=dict(kind="local_profile", state="ready"),
+                        project=dict(name="acme", uid="p", active=True), version="v0.27.0")
             return subprocess.CompletedProcess(argv, 0, json.dumps(data))
 
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, dict(
@@ -533,6 +570,9 @@ class DesktopTests(unittest.TestCase):
                 check("daemon: not ready", "skipped")
                 self.assertEqual(calls, [["kata", "version", "--json"], ["kata", "health", "--json"]])
             health["ok"] = True
+            with patch.dict(health["selected"], kind="remote"):
+                check("remote", "local", "skipped")
+                self.assertEqual(calls[-1], ["kata", "health", "--json"])
             for error, part in [("not_found", "project: not found"), ("forbidden", "project: access denied"),
                                 ("timeout", "project: timed out")]:
                 replies["projects show --json -- acme"] = error
@@ -542,12 +582,12 @@ class DesktopTests(unittest.TestCase):
             replies["projects show --json -- acme"] = project
             home = ReadoutHome(state, ["field"], "posix")
             instance = desktop.instance_id(state)
-            desktop.field.write_json(state / "home.json", dict(home.record, instance=instance, config=tmp))
+            desktop.field.write_json(state / "home.json", dict(home.record, instance=instance, config=tmp, helper_binary="codex"))
             desktop.field.write_json(state / "kata-target.json", dict(target=target))
             desktop.field.write_json(state / "chat-start.json", dict(terminal="t1", project="acme", target=target,
                                      created_ms=1, kata=dict(project="acme", runtime="lantern")))
             chat = home.terminals["t1"] = dict(address="t1", state="live", created_ms=1, reported=True,
-                labels={"lantern.desktop": "home", "lantern.instance": instance}, status=dict(state="idle"))
+                foreground=dict(name="codex"), labels={"lantern.desktop": "home", "lantern.instance": instance}, status=dict(state="idle"))
             with self.subTest("healthy"):
                 check("daemon: ready", "open issues: empty", "ready issues: empty", "authority: local",
                       "define: allowed", "observe: allowed", "Field Status: running", "chat: idle", "runs: none")
@@ -558,7 +598,9 @@ class DesktopTests(unittest.TestCase):
                 self.assertNotIn("invalid data", output)
                 self.assertIn("list", calls[-1])
             now = kata_runtime.stamp()
-            settled.append(dict(actor="lantern", executor_label=target, status="failed", ended_at=now, created_at=now,
+            wake = dict(actor="lantern", executor_label=target, job_uid="monitor", occurrence_key="minute:10",
+                        uid=kata_runtime.run_uid("p", target, "minute:10", "monitor"))
+            settled.append(dict(wake, status="failed", ended_at=now, created_at=now,
                                 summary=dict(version=1, message="reason: no_result")))
             with self.subTest("missed wake after Field Status settles it"):
                 self.assertNotIn("runs: none", check("no report"))
@@ -568,7 +610,13 @@ class DesktopTests(unittest.TestCase):
                     patch.object(time, "monotonic", side_effect=clock_after_running_query):
                 self.assertNotIn("none awaiting", check("runs: timed out", "run history: skipped", "deadline"))
                 self.assertFalse(any("--status=failed,succeeded" in a for a in calls))
-            running.append(dict(actor="lantern", executor_label=target, status="running", started_at=now))
+            running.append(dict(wake, status="running", started_at=now, teammate="someone"))
+            settled.insert(0, dict(wake, uid="foreign", status="succeeded"))
+            self.assertNotIn("waiting for a report", check("no report"))
+            settled.pop(0)
+            running[0].pop("teammate")
+            with patch.dict(running[0], occurrence_key=None):
+                self.assertNotIn("none awaiting", check("runs: invalid data"))
             with self.subTest("pending report survives a history timeout"), patch.dict(replies, {history: "timeout"}):
                 output = check("waiting for a report", "run history: timed out")
                 self.assertLess(output.index("waiting for a report"), output.index("run history:"))
@@ -577,7 +625,7 @@ class DesktopTests(unittest.TestCase):
                 check("waiting for a report", "run history: skipped", "deadline")
             with self.subTest("new running wake does not hide a settled missed wake"):
                 check("no report", "waiting for a report")
-                settled.insert(0, dict(actor="lantern", executor_label=target, status="succeeded"))
+                settled.insert(0, dict(wake, status="succeeded"))
                 self.assertNotIn("no report", check("waiting for a report"))
             running.clear()
             settled.clear()
@@ -602,6 +650,7 @@ class DesktopTests(unittest.TestCase):
             with self.subTest("invalid history with no running wakes"), patch.dict(replies, {history: dict(runs=None)}):
                 self.assertNotIn("none awaiting", check("run history: invalid data"))
             definition = dict(version=1, kind="job", enabled=True, catchup="skip", overlap="forbid",
+                              issue=dict(kind="per-run", title="Lantern monitor"),
                               options=dict(adapter="lantern", executor=target),
                               action=dict(kind="execute", prompt="Check outstanding work"),
                               trigger=dict(kind="cron", cron="* * * * *", timezone="UTC"))
@@ -621,7 +670,7 @@ class DesktopTests(unittest.TestCase):
             grants["observe"] = False
             home.terminals["t2"]["state"] = "exited"
             chat["reported"] = False
-            running.append(dict(actor="lantern", executor_label=target, status="running", started_at="2020-01-01T00:00:00Z"))
+            running.append(dict(wake, status="running", started_at="2020-01-01T00:00:00Z"))
             with self.subTest("denied grant and missed wake"):
                 check("observe: denied", "Field Status: missing", "report idle", "15 minutes")
             policy.update(replica=True, source="replica_default")
@@ -715,7 +764,19 @@ class DesktopTests(unittest.TestCase):
                         return json.dumps(dict(address="t1", state="live", created_ms=42))
                     return real_run(argv, **kwargs)
 
-                with patch.object(desktop, "run", side_effect=get_home):
+                real_cli = subprocess.run
+
+                def local_cli(argv, **kwargs):
+                    if argv[0] == "sh":
+                        return real_cli(argv, **kwargs)
+                    data = dict(kata_api_version=1, ok=True, selected=dict(kind="local", state="ready"),
+                                project=dict(name="example-project", uid="p", active=True))
+                    return subprocess.CompletedProcess(argv, 0, json.dumps(data))
+
+                with patch.object(desktop, "run", side_effect=get_home), patch.object(subprocess, "run", local_cli), \
+                        patch.object(kata_runtime, "windows_kata", return_value="kata"):
+                    with self.assertRaisesRegex(RuntimeError, "project changed"):
+                        kata_runtime.bind(state, "example-project", "different")
                     desktop.chat()
                     enabled = execute.call_args.args[1][1]
                     self.assertNotIn(monitor, enabled)
@@ -847,9 +908,14 @@ class DesktopTests(unittest.TestCase):
                 patch.object(desktop, "read_config", return_value=config), \
                 patch.object(desktop, "run", return_value=json.dumps(dict(address="t1", state="live", created_ms=1))), \
                 patch.object(desktop, "helper_command", return_value=("claude", binary)), \
-                patch.object(desktop.os, "chdir"), patch.object(subprocess, "run") as launch:
+                patch.object(desktop.os, "chdir"), patch.object(subprocess, "run") as launch, \
+                patch.object(kata_runtime, "windows_kata", return_value="kata"):
+            launch.return_value = subprocess.CompletedProcess([], 0, json.dumps(dict(
+                kata_api_version=1, ok=True, selected=dict(kind="local", state="ready"),
+                project=dict(name="sample", uid="p", active=True))))
             desktop.chat()
             argv, = launch.call_args.args
+            self.assertFalse((Path(tmp) / "workdir/.claude/settings.local.json").exists())
             self.assertEqual(argv[0], binary)
             self.assertLess(len(subprocess.list2cmdline(argv).encode("utf-16-le")), 32767 * 2)
             self.assertIn("Read the full Lantern instructions in this folder.", argv)

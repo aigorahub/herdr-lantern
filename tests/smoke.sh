@@ -203,13 +203,23 @@ helper_parse_conf "$root/helper.conf.example" ||
 for guide in README.md howto.html docs/index.html; do
     grep -qE 'lantern-app kata doctor(<|`)' "$root/$guide" || fail "missing Kata doctor example in $guide"
     grep -qF 'lantern-app kata doctor ab12' "$root/$guide" || fail "missing Kata issue check in $guide"
-    sed -n '/^\([[:space:]]*<pre>\)\{0,1\}HELPER_AGENT="agent"/,/^HELPER_KATA_PROJECT=/ {
-        s/^.*<pre>//
-        s|</pre>.*$||
-        p
-    }' "$root/$guide" >"$tmp"
-    [ -s "$tmp" ] || fail "missing helper.conf example in $guide"
-    (helper_parse_conf "$tmp") || fail "helper.conf example in $guide should parse"
+    awk '
+        /^([[:space:]]*<pre>)?HELPER_AGENT="agent"/ { example = 1 }
+        example && /^```/ { exit }
+        example {
+            sub(/^.*<pre>/, "")
+            end = sub(/<\/pre>.*$/, "")
+            print
+            if (end) exit
+        }
+    ' "$root/$guide" >"$tmp"
+    (
+        HELPER_KATA_PROJECT=missing
+        HELPER_KATA_RUNTIME=missing
+        HELPER_KATA_INBOX=missing
+        helper_parse_conf "$tmp" && [ -z "$HELPER_KATA_PROJECT" ] &&
+            [ -z "$HELPER_KATA_RUNTIME" ] && [ -z "$HELPER_KATA_INBOX" ]
+    ) || fail "helper.conf example in $guide should parse with Kata off"
 done
 
 [ "$(helper_expand_tilde '~')" = "$HOME" ] || fail "expand ~"

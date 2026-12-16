@@ -1,5 +1,9 @@
 ## Lantern monitor
 
+Before using Kata, check `kata health --json` for a ready local or
+local_profile daemon. Stop and report a changed or remote profile.
+Use only the configured project and verify its UID against chat-start.json.
+
 When this chat first has unfinished recurring work, use one Kata job for all
 of it, including later assignments. Use the project and Lantern target below.
 Check that hc get on HC_TERMINAL_ID shows a live, reporting Lantern home with
@@ -8,7 +12,8 @@ unpaused project (execution mode all, replica false). If any check fails,
 report the block. Never use a second scheduler.
 
 Wakes require the helper to report `idle` to Herdr between turns. Lantern
-installs a Stop hook for Claude Code in monitor mode. Other helpers need
+installs a Stop hook for Claude Code on macOS and Linux. Native Windows
+Claude and other helpers need
 their own integration to report `idle`. If SCHEDULES shows `done` or no
 status at a due check, explain this requirement to the user.
 

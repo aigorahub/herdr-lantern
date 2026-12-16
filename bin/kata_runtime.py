@@ -6,9 +6,11 @@ import json
 import os
 import re
 import secrets
+import shutil
 import subprocess
 import threading
 import time
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
@@ -22,7 +24,30 @@ NOTES = {"succeeded": ("Checked outstanding work", "Waiting for the user", "All 
 IDENTITY = ("job_uid", "definition_event_uid", "occurrence_key", "actor", "executor_label", "teammate")
 
 
-def bind(state: Path, project: str) -> str:
+def windows_kata():
+    # CreateProcess and older shutil.which search the working directory before PATH.
+    for folder in os.environ.get("PATH", "").split(os.pathsep):
+        path = Path(folder.strip('"')) / "kata.exe"
+        if path.is_absolute() and path.is_file():
+            return str(path)
+    raise FileNotFoundError("Install kata.exe on PATH")
+
+
+def executable():
+    return windows_kata() if os.name == "nt" else "kata"
+
+
+def installed():
+    try:
+        return bool(shutil.which(executable()))
+    except FileNotFoundError:
+        return False
+
+
+def bind(state: Path, project: str, expected_uid=None) -> str:
+    project_uid = Kata.local(project, 5).resolve_project()
+    if expected_uid and expected_uid != project_uid:
+        raise RuntimeError("Kata project changed. Verify it and run lantern-app kata on again.")
     # Identical state and config paths on two machines still need distinct executors.
     path = state / "kata-target.json"
     if not path.exists():
@@ -35,7 +60,7 @@ def bind(state: Path, project: str) -> str:
     terminal = json.loads(desktop.run([desktop.HC, "get", "--json", address]))
     if terminal["address"] != address or terminal["state"] != "live" or not terminal["created_ms"]:
         raise RuntimeError("Cannot identify the Lantern chat")
-    start.update(project=project, target=target, created_ms=terminal["created_ms"])
+    start.update(project=project, project_uid=project_uid, target=target, created_ms=terminal["created_ms"])
     field.write_json(state / "chat-start.json", start)
     return target
 
@@ -44,12 +69,13 @@ def home_settings(state: Path) -> dict:
     config = field.read_json(state / "home.json", {}).get("config")
     if not isinstance(config, str) or not config.strip():
         return {}
-    return desktop.read_config(Path(config) / "helper.conf")
+    return desktop.read_config(Path(config) / "helper.conf", inherit_project=False)
 
 
 def task_project(state: Path, task: dict) -> str:
     try:
-        bound = field.read_json(state / "chat-start.json", {}).get("project")
+        start = field.read_json(state / "chat-start.json", {})
+        bound = start.get("project")
         if not bound and not task.get("project"):
             return ""
         settings = home_settings(state)
@@ -61,9 +87,36 @@ def task_project(state: Path, task: dict) -> str:
     if not mode:
         return ""
     project = settings.get("HELPER_KATA_PROJECT", "")
-    if mode != "lantern" or not project.strip() or bound != project:
+    uid = start.get("project_uid")
+    if (mode != "lantern" or not project.strip() or bound != project
+            or (settings.get("HELPER_KATA_PROJECT_UID") or uid) != uid or task.get("project_uid", uid) != uid):
         raise ValueError("Check the Kata project and restart the Lantern chat")
     return project
+
+
+def tracked_issue(project, ref, expected_project):
+    kata = Kata.local(project, 10)
+    uid = kata.resolve_project()
+    if not expected_project or uid != expected_project:
+        raise ValueError("Kata project changed. Restart the Lantern chat.")
+    reply = kata.read("show", ref)
+    issue = reply["issue"]
+    if (not isinstance(issue, dict) or issue.get("short_id") != ref
+            or not isinstance(issue.get("uid"), str) or not issue["uid"].strip()
+            or issue.get("project_uid", uid) != uid or reply.get("project_uid", uid) != uid):
+        raise ValueError("Kata issue identity changed")
+    return reply
+
+
+def register(state, task):
+    if not re.fullmatch("[a-z0-9]{4,}", task["id"]):
+        return
+    project_uid = field.read_json(state / "chat-start.json", {}).get("project_uid")
+    try:
+        issue = tracked_issue(task["project"], task["id"], project_uid)["issue"]
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        raise ValueError("Cannot verify Kata issue. Register the local work key and retry.") from None
+    task.update(project_uid=project_uid, issue_uid=issue["uid"], registered_at=stamp())
 
 
 def require_close_proof(entries: object, proof: str) -> None:
@@ -93,9 +146,9 @@ def closed_done(project: str, task: dict, proof: str, last_close: str | None = N
             or not re.fullmatch("[a-z0-9]{4,}", ref)):
         raise ValueError("Register the Kata ref as the task ID; Complete not recorded")
     try:
-        reply = Kata(project, 10).request("show", ref)
+        reply = tracked_issue(project, ref, task["project_uid"])
         issue = reply["issue"]
-        if not isinstance(issue, dict):
+        if issue["uid"] != task["issue_uid"]:
             raise ValueError()
         closed = field.parse_schedule_time(issue["closed_at"])
         fresh = closed > field.parse_schedule_time(task["registered_at"])
@@ -133,7 +186,7 @@ class RequestFailed(ValueError):
 def valid_last_run(run, uid):
     if (not isinstance(run, dict) or run.get("job_uid") != uid
             or not isinstance(run.get("uid"), str) or not run["uid"].strip()
-            or not isinstance(run.get("status"), str) or not field.clean(run["status"])):
+            or not isinstance(run.get("status"), str) or not field.kata_text(run["status"])):
         return False
     summary = run.get("summary", {})
     if not isinstance(summary, dict) or not isinstance(summary.get("message", ""), str):
@@ -160,6 +213,24 @@ class Kata:
         self.native_jobs = set()
         self.deadline = time.monotonic() + timeout
 
+    @classmethod
+    def local(cls, project, timeout):
+        kata = cls(None, timeout)
+        health = kata.read("health")
+        selected = health.get("selected")
+        if (health.get("ok") is not True or not isinstance(selected, dict)
+                or selected.get("state") != "ready" or selected.get("kind") not in ("local", "local_profile")):
+            raise ValueError("Select a ready local Kata daemon before using Kata record mode")
+        kata.project = project
+        return kata
+
+    def resolve_project(self):
+        record = Kata(None, self.remaining()).read("projects", "show", operand=self.project).get("project")
+        if (not isinstance(record, dict) or record.get("active") is not True or record.get("name") != self.project
+                or not isinstance(record.get("uid"), str) or not record["uid"].strip()):
+            raise ValueError("Select an active local Kata project by name")
+        return record["uid"]
+
     def remaining(self):
         seconds = self.deadline - time.monotonic()
         if seconds <= 0:
@@ -178,7 +249,7 @@ class Kata:
 
     def request(self, *args, body=None, operand=None):
         scope = [] if self.project is None else ["--project=" + self.project]
-        argv = ["kata", *scope, *args, "--json"]
+        argv = [executable(), *scope, *args, "--json"]
         if operand is not None:
             argv.extend(["--", operand])
         options = {"stdin": subprocess.DEVNULL} if body is None else {"input": json.dumps(body).encode()}
@@ -269,10 +340,16 @@ def issues_by_uid(data):
 
 
 def project_rows(project, timeout):
-    kata = Kata(project, timeout)
+    kata = Kata.local(project, timeout)
     page = kata.read("list", "--status", "open", "--sort", "created", "--limit", "100", "--include-total")
     opened = issues_by_uid(page)
-    ready = issues_by_uid(kata.read("ready"))
+    ready_page = kata.read("ready")
+    ready = issues_by_uid(ready_page)
+    ready_total = ready_page.get("total")
+    ready_known = type(ready_total) is int and ready_total >= len(ready)
+    ready_partial = (ready_page.get("complete") is False or ready_page.get("truncated")
+                     or ready_page.get("next_cursor") or (ready_known and ready_total > len(ready)))
+    ready_count = str(ready_total) if ready_known else str(len(ready)) + ("+" if ready_partial else "")
     total = page.get("total")
     uids = opened.keys() | ready.keys()
     known = type(total) is int and total >= len(uids)
@@ -288,10 +365,10 @@ def project_rows(project, timeout):
         meta = issue.get("metadata") or {}
         needs = meta.get("work.attention") in ("needs-human", "stuck")
         children = issue.get("child_counts")
-        parts = [f"  {field.clean(issue['short_id'])}  {field.clean(issue['title'])}"]
+        parts = [f"  {field.kata_text(issue['short_id'])}  {field.kata_text(issue['title'])}"]
         if needs:
             attention += 1
-            message = field.clean(meta.get("work.attention_msg"))
+            message = field.kata_text(meta.get("work.attention_msg"))
             parts.append("needs you" + (": " + message if message else ""))
         if children:
             size, remaining = children["total"], children["open"]
@@ -305,7 +382,7 @@ def project_rows(project, timeout):
             if uid not in ready:
                 continue
             parts.append("ready")
-        owner = field.clean(issue.get("owner"))
+        owner = field.kata_text(issue.get("owner"))
         if owner:
             parts.append(owner)
         priority = issue.get("priority")
@@ -313,20 +390,23 @@ def project_rows(project, timeout):
             priority = 5
         group = 0 if needs else 1 if children else 2
         rows.append((group, priority if group == 2 else 0, uid, " · ".join(parts)))
-    header = (f"PROJECT {field.clean(project)} · {count} open · {len(ready)} ready · "
+    header = (f"PROJECT {field.kata_text(project)} · {count} open · {ready_count} ready · "
               f"{blocked}{plus} blocked · {attention}{plus} needs you")
+    if ready_partial:
+        header += " · partial ready list"
     return [header, *(row[-1] for row in sorted(rows)[:8])]
 
 
 def inbox_rows(project, address, timeout):
     if not project or not desktop.valid_inbox(address):
         raise ValueError("Missing project or invalid Kata inbox")
-    argv = ["kata", "--project=" + project, "inbox", "--for=" + address, "--json"]
+    kata = Kata.local(project, timeout)
+    argv = [executable(), "--project=" + project, "inbox", "--for=" + address, "--json"]
     # Kata has no inbox limit. Warnings about skipped requests also invalidate the snapshot.
     limit = 1024 * 1024
     with subprocess.Popen(desktop.native_command(argv), stdin=subprocess.DEVNULL,
                           stdout=subprocess.PIPE, stderr=subprocess.STDOUT) as proc:
-        timer = threading.Timer(timeout, proc.kill)
+        timer = threading.Timer(max(0, kata.deadline - time.monotonic()), proc.kill)
         timer.start()
         try:
             output = proc.stdout.read(limit + 1)
@@ -348,8 +428,7 @@ def inbox_rows(project, address, timeout):
                 or not all(isinstance(request.get(k, ""), str) for k in ("teammate", "re", "kind"))
                 or not isinstance(request.get("broadcast", False), bool)):
             raise ValueError("Invalid Kata request")
-        ref, sender, message = (field.clean("".join(c if c.isprintable() else " " for c in request[k]))
-                                for k in ("ref", "from", "message"))
+        ref, sender, message = (field.kata_text(request[k]) for k in ("ref", "from", "message"))
         if not ref or not sender or not message:
             raise ValueError("Incomplete Kata request")
         if len(rows) < 5:
@@ -397,8 +476,10 @@ def chat(state):
     if (config.get("HELPER_KATA_RUNTIME") != "lantern" or start.get("project") != config.get("HELPER_KATA_PROJECT")
             or not start.get("terminal") or start["terminal"] != os.environ.get("HC_TERMINAL_ID")):
         raise RuntimeError("This chat has no active Lantern monitor")
-    kata = Kata(start["project"], 15)
+    kata = Kata.local(start["project"], 15)
     project_uid, _ = kata.authority()
+    if project_uid != start.get("project_uid") or (config.get("HELPER_KATA_PROJECT_UID") or project_uid) != project_uid:
+        raise RuntimeError("Kata project changed. Restart the Lantern chat.")
     return start, kata, project_uid
 
 
@@ -553,6 +634,9 @@ def schedules(state, data, target, project_uid, legacy):
             if (uid not in approvals and trigger["kind"] == "cron" and trigger["cron"] == "* * * * *"
                     and definition["action"].get("prompt") == "Check outstanding work"):
                 check_action(job, target)
+                issue = definition.get("issue")
+                if not isinstance(issue, dict) or issue.get("kind") != "per-run" or issue.get("parent_uid"):
+                    raise Unsupported("monitor requires a per-run issue without a parent")
                 if trigger.get("timezone") != "UTC":
                     raise Unsupported("monitor requires UTC")
                 if not job["definition_event_uid"]:
@@ -647,14 +731,9 @@ def alerts(kata, target):
 
 def missed_wake(kata, target, *, diagnostic=False):
     # A paused or deleted job can still have an unanswered wake. A later success clears it.
-    if not diagnostic:
-        project_uid = kata.project_uid or kata.authority()[0]
+    project_uid = kata.project_uid or kata.authority()[0]
     for run in runs(kata, "failed,succeeded", target, diagnostic=diagnostic):
-        if diagnostic:
-            if (run.get("actor") != "lantern" or run.get("executor_label") != target
-                    or run.get("status") not in ("failed", "succeeded")):
-                continue
-        elif not ours(run, target, project_uid, ("failed", "succeeded")):
+        if not ours(run, target, project_uid, ("failed", "succeeded")):
             continue
         if run["status"] == "succeeded":
             break
@@ -690,7 +769,22 @@ def update_last_run(data, run, result=None):
         del latest[uid]
 
 
-def sweep(kata, target, project_uid, data):
+@contextmanager
+def delivery_guard(state, kata):
+    from onboard_apply import config_lock
+
+    Kata.local(kata.project, kata.remaining())
+    path = Path(field.read_json(state / "home.json", {})["config"]) / "helper.conf"
+    with config_lock(path):
+        settings = desktop.read_config(path, inherit_project=False)
+        if (settings.get("HELPER_KATA_RUNTIME") != "lantern"
+                or settings.get("HELPER_KATA_PROJECT") != kata.project
+                or (settings.get("HELPER_KATA_PROJECT_UID") or kata.project_uid) != kata.project_uid):
+            raise ValueError("Kata settings changed")
+        yield
+
+
+def sweep(kata, target, project_uid, data, state):
     waiting = False
     for run in list(runs(kata, "running", target)):
         if ours(run, target, project_uid):
@@ -699,7 +793,8 @@ def sweep(kata, target, project_uid, data):
                 waiting = True
             else:
                 try:
-                    result = kata.finish(run, "failed", "reason: no_result")
+                    with delivery_guard(state, kata):
+                        result = kata.finish(run, "failed", "reason: no_result")
                     kata.expired = run["created_at"]
                 except Conflict:
                     # The chat may have won the revision race.
@@ -725,6 +820,9 @@ def idle(state, start, kata):
             or terminal["state"] != "live"
             or labels.get("lantern.desktop") != "home" or labels.get("lantern.instance") != home["instance"]):
         return "home not idle"
+    binary = home.get("helper_binary")
+    if not binary or not desktop.active_helper(terminal, {}, binary):
+        return "restart the Lantern chat"
     if terminal.get("reported") is not True:
         return "helper must report idle (no status)"
     reported = terminal["status"]["state"]
@@ -781,13 +879,14 @@ def deliver(kata, state, data, target, feed):
         key, job, instant = candidate(kata, data, monitor, specs, project_uid, target, feed)
     # Only one choice can be the monitor. Any additional choice is a due user job.
     queued = feed.pending or (job is not None and job is not monitor)
-    if sweep(kata, target, project_uid, data):
+    if sweep(kata, target, project_uid, data, state):
         feed.pending = queued
         return "waiting for report"
     if paused or block or not job:
         return "project paused" if paused else block
     start = field.read_json(state / "chat-start.json", {})
-    if start.get("target") != target or start.get("project") != kata.project:
+    if (start.get("target") != target or start.get("project") != kata.project
+            or start.get("project_uid") != project_uid):
         return "restart the Lantern chat"
     block = idle(state, start, kata)
     if int(time.time() // 60) != due:
@@ -797,27 +896,37 @@ def deliver(kata, state, data, target, feed):
         # The previous turn can report before the chat becomes idle.
         feed.pending = queued and block == "home not idle"
         return block
-    run = admit(kata, project_uid, job, target, key)
+    with delivery_guard(state, kata):
+        run = admit(kata, project_uid, job, target, key)
     if not run:
         data["last_runs"].pop(job["uid"], None)
         return ""
 
     def not_delivered():
         # The recheck may have spent the entire poll budget.
-        result = Kata(kata.project, 3).finish(run, "failed", "reason: not_delivered")
+        result = Kata.local(kata.project, 3).finish(run, "failed", "reason: not_delivered")
         update_last_run(data, run, result)
 
+    sending = False
     # Kata accepts observations even after a pause or a definition change.
     try:
-        config = desktop.read_config(Path(field.read_json(state / "home.json", {})["config"]) / "helper.conf")
-        feed.observe(config.get("HELPER_KATA_PROJECT"), config.get("HELPER_KATA_RUNTIME") == "lantern",
-                     config.get("HELPER_KATA_INBOX", ""))
         data.update(kata.catalog())
+        latest = data["last_runs"].get(job["uid"])
+        if latest and latest["uid"] == run["uid"] and latest["status"] != "running":
+            return "run already settled"
         update_last_run(data, run)
         fresh, current, reasons, block = schedules(state, data, target, project_uid, legacy)
         feed.specs, feed.reasons = current, reasons
         if job is not monitor:
             fresh = next((j for j in data["jobs"] if j["uid"] == job["uid"] and j["uid"] in current), None)
+        observed = kata("run", "show", run["uid"])["run"]
+        if (observed["uid"] != run["uid"] or observed.get("status") != "running"
+                or type(observed.get("revision")) is not int or observed["revision"] != 1
+                or any(observed.get(k) != run.get(k) for k in IDENTITY)):
+            return "run changed"
+        config = home_settings(state)
+        feed.observe(config.get("HELPER_KATA_PROJECT"), config.get("HELPER_KATA_RUNTIME") == "lantern",
+                     config.get("HELPER_KATA_INBOX", ""))
         if (kata.authority() != (project_uid, False) or fresh != job
                 or discarded(data, job["uid"], instant)
                 or config.get("HELPER_KATA_PROJECT") != kata.project or config.get("HELPER_KATA_RUNTIME") != "lantern"):
@@ -826,14 +935,19 @@ def deliver(kata, state, data, target, feed):
         signal = f"monitor wake {run['uid']}" if job is monitor else f"schedule wake {run['uid']} for job {job['uid']}"
         line = f"Lantern {signal}. Read $LANTERN_MONITOR_PROMPT (kata-runtime.md) for this pass."
         argv = desktop.native_command([desktop.HC, "send", "--json", "--if", "idle", start["terminal"], line])
-        timeout = kata.remaining()
+        if not block:
+            with delivery_guard(state, kata):
+                if int(time.time() // 60) == due:
+                    timeout = kata.remaining()
+                    sending = True
+                    result = subprocess.run(argv, capture_output=True, timeout=timeout)
     except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
-        not_delivered()
+        if not sending:
+            not_delivered()
         raise
-    if block or int(time.time() // 60) != due:
+    if not sending:
         not_delivered()
         return block
-    result = subprocess.run(argv, capture_output=True, timeout=timeout)
     if result.returncode:
         if json.loads(result.stderr)["error"]["kind"] not in ("status_mismatch", "blocked", "not_found", "finished"):
             raise ValueError("Uncertain wake")

@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import ctypes
 import json
+import locale
 import os
 from pathlib import Path
 import re
@@ -96,12 +97,18 @@ def native_command(argv: list[str]) -> list[str] | str:
     return windows_command(argv, os.environ.get("COMSPEC", "cmd.exe")) if os.name == "nt" else argv
 
 
-def run(argv: list[str], timeout: float = 15, *, encoding=None) -> str:
-    result = subprocess.run(native_command(argv), capture_output=True, text=True, encoding=encoding,
+def run(argv: list[str], timeout: float = 15, *, config_output=False) -> str:
+    result = subprocess.run(native_command(argv), capture_output=True, text=not config_output,
                             timeout=timeout, check=False)
+    output = (result.stderr or result.stdout) if result.returncode else result.stdout
+    if config_output:
+        try:
+            output = output.decode("utf-8")
+        except UnicodeDecodeError:
+            output = output.decode(locale.getpreferredencoding(False))
     if result.returncode:
-        raise RuntimeError(field.clean(result.stderr or result.stdout or f"{argv[0]} failed", 400))
-    return result.stdout
+        raise RuntimeError(field.clean(output or f"{argv[0]} failed", 400))
+    return output
 
 
 def core_calls(calls: list[tuple[str, dict]], timeout: float = 10) -> list[dict]:
@@ -387,19 +394,20 @@ def read_model(args: list[str]) -> None:
         raise RuntimeError("This adapter is read only; use herdr-app and hc for native actions")
 
 
-def read_config(path: Path) -> dict[str, str]:
+def read_config(path: Path, *, inherit_project=True) -> dict[str, str]:
     if not path.exists():
         return {}
     keys = ["HELPER_AGENT", "HELPER_MODEL", "HELPER_PROVIDER", "HELPER_EFFORT", "HELPER_CWD",
             "HELPER_SPAWN_KIND", "HELPER_SPAWN_MODEL", "HELPER_SPAWN_EFFORT", "HELPER_PERMISSION", "HELPER_EXTRA_ARGS",
-            "HELPER_KATA_PROJECT", "HELPER_KATA_RUNTIME", "HELPER_KATA_INBOX"]
+            "HELPER_KATA_PROJECT", "HELPER_KATA_PROJECT_UID", "HELPER_KATA_RUNTIME", "HELPER_KATA_INBOX"]
     # The legacy parser is the configuration contract for both backends.
-    # Preserve the old project fallback for observers only. Writes need both keys in this file.
-    script = ('project=$HELPER_KATA_PROJECT; unset HELPER_KATA_RUNTIME HELPER_KATA_PROJECT HELPER_KATA_INBOX; '
+    # The legacy chat may inherit a project from its launching shell.
+    fallback = "$HELPER_KATA_PROJECT" if inherit_project else ""
+    script = (f'project={fallback}; unset HELPER_KATA_RUNTIME HELPER_KATA_PROJECT HELPER_KATA_PROJECT_UID HELPER_KATA_INBOX; '
               '. "$1"; helper_parse_conf "$2" || exit 1; '
               '[ -n "$HELPER_KATA_RUNTIME" ] || HELPER_KATA_PROJECT=${HELPER_KATA_PROJECT-$project}; '
               'printf "%s\\0" ' + " ".join('"$' + key + '"' for key in keys))
-    values = run(["sh", "-c", script, "lantern-config", str(ROOT / "lib.sh"), str(path)], encoding="utf-8").split("\0")
+    values = run(["sh", "-c", script, "lantern-config", str(ROOT / "lib.sh"), str(path)], config_output=True).split("\0")
     return dict(zip(keys, values))
 
 
@@ -429,12 +437,13 @@ def kata_chat_status(config):
 
 
 def active_project(selector):
-    from kata_runtime import Kata
+    from kata_runtime import Kata, installed
 
-    if not shutil.which("kata"):
+    if not installed():
         raise RuntimeError("Install the Kata CLI and put kata (kata.exe on Windows) on PATH")
+    kata = Kata.local(None, 5)
     try:
-        project = Kata(None, 5).read("projects", "show", operand=selector).get("project")
+        project = kata.read("projects", "show", operand=selector).get("project")
         if isinstance(project, dict) and project.get("active") is True:
             name, uid = project.get("name"), project.get("uid")
             if isinstance(uid, str) and uid.strip() and isinstance(name, str) and name.strip():
@@ -443,12 +452,14 @@ def active_project(selector):
                 # Match helper_conf_value_ok before starting an edit.
                 if not name.isprintable() or any(c in name for c in "$`;|&<>(){}\"'"):
                     raise RuntimeError("Unsafe project name for helper.conf")
-                return name
+                if not re.fullmatch("[a-zA-Z0-9_-]+", uid):
+                    raise RuntimeError("Invalid Kata project UID")
+                return name, uid
     except (OSError, ValueError, subprocess.SubprocessError):
         pass
     try:
-        projects = Kata(None, 5).read("projects", "list")["projects"]
-        names = [field.clean(p["name"]) for p in projects if isinstance(p, dict)
+        projects = kata.read("projects", "list")["projects"]
+        names = [field.kata_text(p["name"]) for p in projects if isinstance(p, dict)
                  and p.get("active") is True and isinstance(p.get("name"), str)]
         choices = ", ".join(names) or "none"
     except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
@@ -490,11 +501,11 @@ def kata_command(args):
         if label != "off":
             try:
                 value = Kata(None, 5).read("version").get("version")
-                if isinstance(value, str) and field.clean(value):
-                    version = field.clean(value)
+                if isinstance(value, str) and field.kata_text(value):
+                    version = field.kata_text(value)
             except (OSError, ValueError, subprocess.SubprocessError):
                 pass
-        kata_print(f"mode: {label}\nproject: {field.clean(project) or '-'}\nKata version: {version}")
+        kata_print(f"mode: {label}\nproject: {field.kata_text(project) or '-'}\nKata version: {version}")
         if config.get("HELPER_KATA_INBOX"):
             address = config["HELPER_KATA_INBOX"]
             kata_print("inbox: " + (address if valid_inbox(address) else "invalid"))
@@ -504,11 +515,13 @@ def kata_command(args):
         if conf.exists():
             changes = {"HELPER_KATA_PROJECT": "", "HELPER_KATA_RUNTIME": ""}
 
-            def clear_inbox(path):
-                if read_config(path).get("HELPER_KATA_INBOX"):
-                    changes["HELPER_KATA_INBOX"] = ""
+            def clear_optional(path):
+                config = read_config(path)
+                for key in ("HELPER_KATA_INBOX", "HELPER_KATA_PROJECT_UID"):
+                    if config.get(key):
+                        changes[key] = ""
 
-            edit_config(conf, changes, clear_inbox)
+            edit_config(conf, changes, clear_optional)
         kata_print("mode: off · project: - · start a new Lantern chat")
         return
     options = args[3:]
@@ -521,14 +534,14 @@ def kata_command(args):
     address = options[1] if options else ""
     if options and not valid_inbox(address):
         raise RuntimeError("Use a printable inbox address safe for helper.conf (1 to 128 UTF-8 bytes)")
-    name = active_project(args[2])
+    name, uid = active_project(args[2])
 
     def guard(path):
         settings = kata_settings(read_config(path))
         if settings["project"].strip() and not settings["runtime"] and not replace:
             raise RuntimeError("Stop the herdr-kata job first, then use --replace-monitor to replace its monitor")
 
-    changes = {"HELPER_KATA_PROJECT": name, "HELPER_KATA_RUNTIME": "lantern"}
+    changes = {"HELPER_KATA_PROJECT": name, "HELPER_KATA_PROJECT_UID": uid, "HELPER_KATA_RUNTIME": "lantern"}
     if options:
         changes["HELPER_KATA_INBOX"] = address
     edit_config(conf, changes, guard)
@@ -631,7 +644,7 @@ def chat() -> int | None:
         if mode != "lantern" or not config.get("HELPER_KATA_PROJECT", "").strip():
             raise RuntimeError('HELPER_KATA_RUNTIME must be empty or "lantern" with a Kata project')
         import kata_runtime
-        target = kata_runtime.bind(state, config["HELPER_KATA_PROJECT"])
+        target = kata_runtime.bind(state, config["HELPER_KATA_PROJECT"], config.get("HELPER_KATA_PROJECT_UID"))
         os.environ["KATA_CLOSE_TRANSCRIPT_ENABLED"] = "false"
         os.environ["LANTERN_MONITOR_PROMPT"] = str(ROOT / "kata-runtime.md")
         prompt += "\n" + (ROOT / "kata-runtime.md").read_text(encoding="utf-8")
@@ -651,7 +664,7 @@ def chat() -> int | None:
     args = helper_argv(config, fallback if batch_command(binary) else prompt)
     if os.name == "nt" and len(subprocess.list2cmdline(args).encode("utf-16-le")) > 32_000 * 2:
         args = helper_argv(config, fallback)
-    if kind == "claude":
+    if kind == "claude" and not (os.name == "nt" and mode == "lantern"):
         install_claude_hooks(work, monitor=mode == "lantern")
     for name in list(os.environ):
         if name.startswith("HERDR_") and name != "HERDR_APP_HOME":

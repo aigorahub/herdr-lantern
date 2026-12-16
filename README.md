@@ -115,7 +115,8 @@ the old Herdr server while those sessions are connected.
 
 Claude chat launches add status hooks to their private workdir settings. They report
 idle at session start, working for prompts and tools, blocked for permission
-requests, and done when a response stops. The hooks write to the agent's
+requests, and done when a response stops (idle in Kata record mode).
+These built-in hooks require a POSIX terminal. They write to the agent's
 terminal and do nothing outside Herdr. A done status means the response
 stopped; it does not prove task completion. Other helpers keep their own
 status reporting. Restart an existing Claude chat to load these hooks.
@@ -165,9 +166,11 @@ monitoring first, or delete the job in Kata.
 
 To use Kata as your desktop project record, run
 `lantern-app kata on --project acme` with the name of an existing local
-project. Lantern checks the project and saves its name in
+project. Lantern checks the selected local daemon and saves the project UID
+in `HELPER_KATA_PROJECT_UID` and the name in
 `HELPER_KATA_PROJECT` with `HELPER_KATA_RUNTIME="lantern"`. If you already
 use herdr-kata, stop its job first and add `--replace-monitor` to the command.
+If the project is recreated, verify it and repeat the on command.
 Start a new Lantern chat after switching. Run `lantern-app kata status` to
 check the mode, project, Kata version and whether the chat needs a restart.
 `lantern-app kata off` clears the Kata settings and leaves issues and jobs
@@ -192,6 +195,7 @@ Field Status shows PROJECT even with no agents seated. Every minute it
 counts open, ready and blocked issues and those that need you. A `+` means
 the count is a lower bound. Up to eight rows show issues that need you
 first, then parents, then ready work. Only ready work is sorted by priority.
+A partial ready list ranks only the returned issues.
 If Kata stops answering, PROJECT shows `unknown` and the age of the last
 good rows.
 
@@ -204,8 +208,9 @@ Use one local Kata daemon, with a separate desktop state directory on each
 machine. Replicas and other execution policies cannot deliver wakes.
 
 The helper must report `idle` to Herdr between turns. Lantern installs a
-Stop hook for Claude Code in monitor mode. Other helpers need their own
-integration to report `idle`. A `done` status cannot trigger a wake.
+Stop hook for Claude Code on macOS and Linux in Kata record mode.
+Native Windows Claude and other helpers need their own integration to
+report `idle`. Wakes stay blocked without that report. A `done` status cannot trigger a wake.
 
 For unfinished work the chat creates one every-minute job. Field Status
 records the run in Kata before typing a fixed wake into its own idle,
@@ -245,7 +250,10 @@ Notes, pins, local IDs and tokens stay local. The chat disables close
 transcripts. Before recording Complete the chat closes the issue with a
 commit, merged PR or test command and uses the same evidence locally.
 Lantern checks the labeled issue with `kata show` for a done close in the
-same project newer than registration and any previously accepted close.
+same project newer than registration and any previously accepted close,
+even on another pane. Registration binds the project and issue UIDs.
+After upgrading, restart the chat and register any unbound assignments
+again before closing them.
 The commit SHA, PR URL or test command must exactly match one of the
 evidence items Kata recorded for that close. Register a new issue for
 follow-up work.

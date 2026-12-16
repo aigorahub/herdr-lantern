@@ -623,6 +623,10 @@ def state_lock(state_dir: Path):
         lock.close()
 
 
+def kata_text(value: object) -> str:
+    return clean("".join(c if c.isprintable() else " " for c in str(value or "")))
+
+
 def parse_schedule_time(value: str) -> datetime:
     # Older Python requires exactly three or six fractional digits and an explicit offset.
     value = re.sub(r"\.(\d+)", lambda m: "." + m[1][:6].ljust(6, "0"), value)
@@ -684,7 +688,7 @@ def next_time(spec, trigger):
     if trigger["kind"] == "cron":
         local = datetime.fromtimestamp(instant, spec[0])
         pattern = "%a %b %d %H:%M" if instant - now >= 6 * 86400 else "%a %H:%M"
-        return "next " + local.strftime(pattern) + " " + clean(trigger["timezone"])
+        return "next " + local.strftime(pattern) + " " + kata_text(trigger["timezone"])
     return "next " + schedule_time(datetime.fromtimestamp(instant, timezone.utc).isoformat()) + " ET"
 
 
@@ -752,9 +756,8 @@ def kata_schedules(state_dir: Path, binary: str, timeout: float, feed=None) -> l
         if feed:
             feed.alerts = []
         return None
-    kata = kata_runtime.Kata(project, 3 * timeout)
-
     try:
+        kata = (kata_runtime.Kata.local if runtime else kata_runtime.Kata)(project, 3 * timeout)
         target = block = ""
         if feed and runtime:
             target = read_json(state_dir / "kata-target.json", {}).get("target")
@@ -769,23 +772,23 @@ def kata_schedules(state_dir: Path, binary: str, timeout: float, feed=None) -> l
         for job in data["jobs"]:
             definition = job["definition"]
             schedule = schedule_text(definition["trigger"])
-            if not all(isinstance(value, str) and clean(value) for value in (job["name"], schedule)):
+            if not all(isinstance(value, str) and kata_text(value) for value in (job["name"], schedule)):
                 raise ValueError("Invalid Kata schedule")
             if job["uid"] in kata.native_jobs and isinstance(job.get("delivery"), dict):
-                rows.append(f"{clean(job['name'])} · {clean(schedule)} · {native_delivery(job['delivery'])}")
+                rows.append(f"{kata_text(job['name'])} · {kata_text(schedule)} · {native_delivery(job['delivery'])}")
                 continue
             run = kata.latest(data, job["uid"])
             last = "no runs yet"
             if run is not None:
                 label = run["status"]
-                if not isinstance(label, str) or not clean(label):
+                if not isinstance(label, str) or not kata_text(label):
                     raise ValueError("Invalid Kata run status")
                 summary = run.get("summary") or {}
                 version = summary.get("version")
                 if (label == "failed" and type(version) is int and version == 1
                         and summary.get("message", "").partition("\n")[0].strip() == "reason: not_delivered"):
                     label = "not delivered"
-                last = f"last run {schedule_time(run['created_at'])} {clean(label)}"
+                last = f"last run {schedule_time(run['created_at'])} {kata_text(label)}"
             detail = ""
             options = definition.get("options", {})
             if feed and feed.runtime and options.get("adapter") == "lantern":
@@ -794,7 +797,7 @@ def kata_schedules(state_dir: Path, binary: str, timeout: float, feed=None) -> l
                 elif options["executor"] != target:
                     detail = "runs on another Lantern"
                 elif job["uid"] in feed.reasons:
-                    detail = clean(feed.reasons[job["uid"]])
+                    detail = kata_text(feed.reasons[job["uid"]])
                 elif job["uid"] in feed.specs:
                     detail = next_time(feed.specs[job["uid"]], definition["trigger"])
                     if block:
@@ -804,7 +807,7 @@ def kata_schedules(state_dir: Path, binary: str, timeout: float, feed=None) -> l
                 else:
                     detail = "next " + eastern(datetime.now(timezone.utc) + timedelta(minutes=1)).strftime("%H:%M ET")
             suffix = f" · {detail}" if detail else ""
-            rows.append(f"{clean(job['name'])} · {clean(schedule)}{suffix} · {last}")
+            rows.append(f"{kata_text(job['name'])} · {kata_text(schedule)}{suffix} · {last}")
         if feed:
             feed.alerts = kata_runtime.alerts(kata, target) if target else []
         return rows
@@ -842,13 +845,14 @@ class ScopedFeed(MinuteFeed):
     def observe(self, project, runtime, address):
         scope = self.key(project, address) if project and runtime else None
         with self.lock:
+            unknown = project is None and (runtime or self.scope is not None or self.rows is self.unavailable)
             if scope != self.scope:
                 self.good = None
                 self.rows = self.unavailable
                 self.scope = scope
                 self.generation += 1
             if scope is None:
-                self.rows = self.unavailable if project is None else None
+                self.rows = self.unavailable if unknown else None
             return self.generation, scope
 
     def update(self, display=None):
@@ -884,7 +888,7 @@ class ProjectFeed(ScopedFeed):
         return kata_runtime.project_rows(project, self.timeout)
 
     def stale(self, project):
-        rows = [f"PROJECT {clean(project)} · unknown: Kata did not answer"]
+        rows = [f"PROJECT {kata_text(project)} · unknown: Kata did not answer"]
         if self.good:
             timestamp, previous = self.good
             rows.append(f"  Last read {int((self.now() - timestamp) // 60)}m ago")
@@ -943,6 +947,7 @@ class ScheduleFeed(MinuteFeed):
         self.due = None
         self.last_poll = time.time()
         self.started = self.last_poll
+        self.read_minute = int(self.started // 60)
 
     def observe(self, project, runtime, address):
         for feed in (self.projects, self.inbox):
@@ -955,7 +960,10 @@ class ScheduleFeed(MinuteFeed):
         except Exception:
             self.rows = ["unknown: Kata did not answer"]
         finally:
-            delay = (1 - time.time()) % 60 if self.runtime else 60
+            wall = time.time()
+            delay = (1 - wall) % 60 if self.runtime else 60
+            if self.runtime and wall // 60 > self.read_minute:
+                delay = 0
             self.next_read = self.now() + (min(delay, 5) if self.pending else delay)
 
     def poll(self) -> list[str] | None:
@@ -968,7 +976,7 @@ class ScheduleFeed(MinuteFeed):
         return super().poll()
 
     def start(self):
-        minute = int(self.last_poll // 60)
+        minute = self.read_minute = int(self.last_poll // 60)
         self.due = minute if minute * 60 > self.started else None
         super().start()
 
@@ -1308,6 +1316,14 @@ def main() -> int:
 
             path = state_dir / "field-status-outcomes.json"
             project = ""
+            if args.command == "task":
+                if not args.task_id.strip():
+                    raise ValueError("task ID must not be empty")
+                task = {"id": args.task_id, "generation": uuid.uuid4().hex}
+                bound = kata_runtime.task_project(state_dir, task)
+                if bound:
+                    task["project"] = bound
+                    kata_runtime.register(state_dir, task)
             with state_lock(state_dir):
                 rows, data = current()
                 if args.command == "pending":
@@ -1317,12 +1333,8 @@ def main() -> int:
                     return 3 if pending else 0
                 if args.command == "task":
                     find_agent(rows, args.pane)
-                    if not args.task_id.strip():
-                        raise ValueError("task ID must not be empty")
-                    task = {"id": args.task_id, "generation": uuid.uuid4().hex}
-                    bound = kata_runtime.task_project(state_dir, task)
-                    if bound:
-                        task.update(project=bound, registered_at=kata_runtime.stamp())
+                    if bound != kata_runtime.task_project(state_dir, task):
+                        raise ValueError("Project changed. Register the task again.")
                     data["tasks"][args.pane] = task
                     data["outcomes"].pop(args.pane, None)
                 else:
@@ -1344,6 +1356,12 @@ def main() -> int:
                         or previous != data["outcomes"].get(args.pane)):
                     raise ValueError("Project or review changed; verify the task again")
                 review(rows, data)
+                # A reassignment can move the same issue to another pane during the read.
+                closes = data.setdefault("kata_closes", {}).setdefault(task["project_uid"], {})
+                last = closes.get(task["issue_uid"])
+                if last and closed <= parse_schedule_time(last):
+                    raise ValueError("Kata has no new done close. Complete not recorded")
+                closes[task["issue_uid"]] = closed.isoformat()
                 data["outcomes"][args.pane]["closed_at"] = closed.isoformat()
                 write_json(path, data)
                 return 0
@@ -1377,7 +1395,7 @@ def main() -> int:
                     screen.wait(args.interval)
         else:
             project, tasks, address = kata_display(state_dir, binary)
-            inbox = InboxFeed.unavailable if project is None else None
+            inbox = InboxFeed.unavailable if project is None and tasks else None
             if tasks and address:
                 feed = InboxFeed(state_dir, binary, args.timeout)
                 feed.update((project, tasks, address))
