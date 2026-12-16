@@ -218,8 +218,14 @@ menu.enter();
     const it = items(props(), this.git)[i];''', '''choose(itemOrIndex, cx) {
     const it = Array.isArray(itemOrIndex) ? itemOrIndex : items(props(), this.git)[itemOrIndex];''')
         tabs = INLINE_TABS.replace('mod: "menu"', 'mod: "my-menu"')
-        for menu, auto in ((PRIOR, True), (generated, False), (generated, True)):
-            with self.subTest(auto=auto, generated=menu == generated), tempfile.TemporaryDirectory() as tmp:
+        cases = (
+            ("personal", PRIOR, True, "my-main"),
+            ("managed", generated, False, "main"),
+            ("displaced", generated, True, "main"),
+            ("duplicate", generated, True, "my-main-copy"),
+        )
+        for case, menu, auto, original in cases:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
                 home = Path(tmp)
                 state = home / "state"
                 state.mkdir()
@@ -227,22 +233,27 @@ menu.enter();
                 layout.parent.mkdir()
                 layout.write_text(json.dumps({"id": "tabs", "type": "block", "content": {"mod": "my-tabs"},
                                               "cloned_from": {"name": "main"}}))
+                if case == "duplicate":
+                    # Desktop's Duplicate layout keeps both mod references.
+                    tree = json.loads(layout.read_text())
+                    tree.update(cloned_from={"name": "my-main"}, theme="moss")
+                    layout = layout.with_name("my-main-copy.json")
+                    layout.write_text(json.dumps(tree))
                 for name, source in (("my-menu", menu), ("my-tabs", tabs)):
                     folder = home / "mods" / name
                     folder.mkdir(parents=True)
                     (folder / "main.js").write_text(source, encoding="utf-8")
                 originals = {f: f.read_bytes() for f in home.rglob("*") if f.is_file()}
-                if not auto:
+                if case in ("managed", "duplicate"):
                     (state / "tab-copy.json").write_text(json.dumps({
                         "active_layout": "my-main", "original_layout": "main",
                         "tab_mod": "my-tabs", "menu_mod": "my-menu", "disabled": False}))
-                elif menu == generated:
+                elif case == "displaced":
                     # Older Lantern kept only the second install's record.
                     (state / "tab-copy.json").write_text(json.dumps({
                         "active_layout": "my-terminals", "original_layout": "terminals",
                         "tab_mod": "my-terminals-bar", "menu_mod": "menu-lantern", "disabled": False}))
-                original = "main" if menu == generated else "my-main"
-                active = {"layout": "my-main"}
+                active = {"layout": layout.stem}
 
                 def run(argv):
                     if argv[1] == "status":
@@ -276,6 +287,7 @@ menu.enter();
                 self.assertTrue(current["enabled"])
                 self.assertEqual(current["original_layout"], original)
                 self.assertNotEqual(current["active_layout"], "my-main")
+                self.assertNotEqual(current["active_layout"], layout.stem)
                 for path, content in originals.items():
                     self.assertEqual(path.read_bytes(), content)
                 self.assertEqual(copy.enable_tab_copy(state, run, self.fail, "app", home)["status"], "already_enabled")

@@ -641,7 +641,7 @@ def read_app_status(run_fn: Callable[[list[str]], str], app_bin: str) -> dict | 
     return data
 
 
-def inspect_layout(home: Path, layout_name: str) -> tuple[dict, str, str, str]:
+def inspect_layout(home: Path, layout_name: str) -> tuple[dict, str, str]:
     layout_path = home / "layouts" / f"{check_name(layout_name)}.json"
     if not layout_path.is_file():
         raise TabCopyUnsupported(f"Layout file not found: {layout_path}")
@@ -654,7 +654,7 @@ def inspect_layout(home: Path, layout_name: str) -> tuple[dict, str, str, str]:
     if not tab_path.is_file():
         raise TabCopyUnsupported(f"Tab mod file not found: {tab_path}")
     tab_js = tab_path.read_text(encoding="utf-8")
-    return tree, tab_mod, tab_js, check_name(find_tab_menu_mod(tab_js))
+    return tree, tab_mod, tab_js
 
 
 def _menu_source(home: Path, menu_mod: str) -> str:
@@ -704,6 +704,24 @@ def _installation(layout: str, tab_mod: str, tab_js: str, menu_mod: str, menu_js
     return "enabled" if _bound_choices(menu_js) else "needs_update"
 
 
+def _legacy_rollback_menu(home: Path, tab_js: str, shipped_mods: set[str]) -> str | None:
+    # The old installer kept only its latest record. Its original popup and
+    # script checks can recover a switch target, never permission to edit JS.
+    if not all(marker in tab_js for marker in ("function tabAddress(", "modifiers", "platform", "write_to_clipboard")):
+        return None
+    popup = re.search(r'openOverlay\(\s*\{\s*mod:\s*"([^"]+)"[^{}]*?props:\s*\{\s*tab:\s*"tab"', tab_js)
+    if not popup or popup[1] in shipped_mods:
+        return None
+    try:
+        menu = check_name(popup[1])
+        js = _menu_source(home, menu)
+    except TabCopyUnsupported:
+        return None
+    if all(marker in js for marker in ("function tabAddress(", '"Copy terminal ID"', "write_to_clipboard")):
+        return menu
+    return None
+
+
 def tab_copy_status(state: Path, run_fn: Callable[[list[str]], str], app_bin: str,
                     home: Path | None = None) -> dict:
     home = home or app_home()
@@ -713,32 +731,36 @@ def tab_copy_status(state: Path, run_fn: Callable[[list[str]], str], app_bin: st
         raise RuntimeError("Herdr desktop status did not report an active layout")
     active_layout = status["layout"]
     shipped_layouts, shipped_mods = shipped_inventory(home)
+    result = {
+        "enabled": False,
+        "disabled": bool(record.get("disabled")),
+        "active_layout": active_layout,
+        "original_layout": None,
+    }
+    try:
+        tree, tab_mod, tab_js = inspect_layout(home, active_layout)
+    except TabCopyUnsupported as exc:
+        return {**result, "reason": str(exc)}
+
     original = None
     try:
-        tree, tab_mod, tab_js, menu_mod = inspect_layout(home, active_layout)
+        menu_mod = check_name(find_tab_menu_mod(tab_js))
         # The layout and both mod names identify a managed copy even if its menu broke.
         original = _original(record, active_layout, tab_mod, menu_mod)
         menu_js = _menu_source(home, menu_mod)
     except TabCopyUnsupported as exc:
-        return {
-            "enabled": False,
-            "disabled": bool(record.get("disabled")),
-            "active_layout": active_layout,
-            "original_layout": original,
-            "reason": str(exc),
-        }
-    installed = _installation(active_layout, tab_mod, tab_js, menu_mod, menu_js, shipped_layouts, shipped_mods)
-    if not original and installed != "absent":
-        original = _original(record, active_layout, tab_mod, menu_mod, tree)
-    result = {
-        "enabled": installed == "enabled",
-        "needs_update": installed == "needs_update",
-        "disabled": bool(record.get("disabled")),
-        "active_layout": active_layout,
-        "original_layout": original,
-        "tab_mod": tab_mod,
-        "menu_mod": menu_mod,
-    }
+        result["reason"] = str(exc)
+    else:
+        installed = _installation(active_layout, tab_mod, tab_js, menu_mod, menu_js, shipped_layouts, shipped_mods)
+        result.update(enabled=installed == "enabled", needs_update=installed == "needs_update",
+                      tab_mod=tab_mod, menu_mod=menu_mod)
+        if not original and installed != "absent":
+            original = _original(record, active_layout, tab_mod, menu_mod, tree)
+    if not original and active_layout not in shipped_layouts and tab_mod not in shipped_mods:
+        legacy_menu = _legacy_rollback_menu(home, tab_js, shipped_mods)
+        if legacy_menu:
+            original = _original(record, active_layout, tab_mod, legacy_menu, tree)
+    result["original_layout"] = original
     if isinstance(original, str) and original:
         result["revert_command"] = f"herdr-app do layout.switch --name {original}"
     return result
@@ -763,7 +785,8 @@ def enable_tab_copy(state: Path, run_fn: Callable[[list[str]], str],
     active_layout = status["layout"]
     before_errors = status.get("errors") or ()
     shipped_layouts, shipped_mods = shipped_inventory(home)
-    tree, source_tab_mod, tab_js, source_menu_mod = inspect_layout(home, active_layout)
+    tree, source_tab_mod, tab_js = inspect_layout(home, active_layout)
+    source_menu_mod = check_name(find_tab_menu_mod(tab_js))
     menu_js = _menu_source(home, source_menu_mod)
 
     installed = _installation(active_layout, source_tab_mod, tab_js, source_menu_mod, menu_js,
@@ -784,11 +807,17 @@ def enable_tab_copy(state: Path, run_fn: Callable[[list[str]], str],
             result["revert_command"] = f"herdr-app do layout.switch --name {original}"
         return result
 
-    # Older Lantern saved only its latest install. Its generated handler
-    # distinguishes a displaced clone from a user's own index-based menu.
+    original = _original(record, active_layout, source_tab_mod, source_menu_mod)
     choose = _INDEX_CHOOSE.search(_code(menu_js)) if installed == "needs_update" else None
-    generated = choose is not None and choose[1] == "itemOrIndex" and choose["tuple_or_index"] is not None
-    original = _original(record, active_layout, source_tab_mod, source_menu_mod, tree if generated else None)
+    if not original and choose and choose[1] == "itemOrIndex" and choose["tuple_or_index"]:
+        parent = _original(record, active_layout, source_tab_mod, source_menu_mod, tree)
+        if parent:
+            # Desktop duplicates share the parent's tab bar and its popup.
+            # Lantern always cloned both mods when it created a layout.
+            parent_tree = field.read_json(home / "layouts" / f"{check_name(parent)}.json", {})
+            block = find_tabs_block(parent_tree)
+            if not block or block["content"]["mod"] != source_tab_mod:
+                original = parent
     original = check_name(original or active_layout)
     planned_menu = free_mod_name(home, source_menu_mod, "menu", shipped_mods)
     planned_tab = free_mod_name(home, source_tab_mod, "tabs", shipped_mods)

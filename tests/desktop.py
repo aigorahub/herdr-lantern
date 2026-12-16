@@ -1232,6 +1232,26 @@ export default class TerminalsBar extends View {
                     desktop.tab_copy.revert_tab_copy(state, fake_app, home=home, run_fn=fake_run, app_bin=desktop.APP)
                     self.assertEqual(active["layout"], "terminals")
 
+                    # Older Lantern retained only the last install, even when the first still existed.
+                    menu.write_text(old.replace("p?.target ?? {}", "p.target || {}"), encoding="utf-8")
+                    tabs = home / "mods" / reenabled["tab_mod"] / "main.js"
+                    bar = tabs.read_text(encoding="utf-8")
+                    popup = next(line for line in bar.splitlines() if 'tab: "tab"' in line)
+                    for duplicate_popup in (False, True):
+                        with self.subTest(duplicate_popup=duplicate_popup):
+                            if duplicate_popup:
+                                two = bar.replace(popup, popup.removesuffix(";") + "\n" + popup)
+                                tabs.write_text(two, encoding="utf-8")
+                            desktop.field.write_json(state / "tab-copy.json", latest)
+                            active["layout"] = reenabled["active_layout"]
+                            notices = desktop.tab_copy.auto_enable_tab_copy(state, fake_run, self.fail, desktop.APP, home)
+                            self.assertTrue(notices)
+                            status = desktop.tab_copy.tab_copy_status(state, fake_run, desktop.APP, home)
+                            self.assertFalse(status["enabled"])
+                            self.assertEqual(status["original_layout"], "main")
+                            desktop.tab_copy.revert_tab_copy(state, fake_app, run_fn=fake_run, app_bin=desktop.APP, home=home)
+                            self.assertEqual(active["layout"], "main")
+
     def test_tab_copy_check_failure_cleans_up_clones_without_switching_layout(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
