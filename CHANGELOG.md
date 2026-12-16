@@ -31,6 +31,9 @@ All notable changes to Lantern, by Elves are documented here.
 
 - Lantern now reads `helper.conf` files with Windows line endings.
 
+- On Windows, native chat helpers read long instructions from the working
+  folder when the full command would exceed the launch limit.
+
 - Field Status now records Complete for a Kata assignment only when the
   submitted commit SHA, PR URL or test command exactly matches evidence
   from that close. Missing or different evidence leaves the row unchanged.
