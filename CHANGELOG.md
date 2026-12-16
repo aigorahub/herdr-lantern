@@ -30,6 +30,9 @@ All notable changes to Lantern, by Elves are documented here.
 
 ### Fixed
 
+- On Windows, native chat helpers read long instructions from the working
+  folder when the full command would exceed the launch limit.
+
 - Lantern now reads `helper.conf` files with Windows line endings.
 
 ## [0.21.0] - 2026-12-12
