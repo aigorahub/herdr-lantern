@@ -844,6 +844,123 @@ class FieldStatusTests(unittest.TestCase):
             self.assertNotEqual(proc.returncode, 0)
 
 
+class DecisionsTests(unittest.TestCase):
+    """The decisions-only view: what the file says, how Lantern edits it, and the watcher wiring."""
+
+    def setUp(self):
+        import decisions
+        self.decisions = decisions
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.state = Path(tmp.name)
+        self.path = self.state / "decisions.json"
+
+    def view(self, width=60, now=NOW):
+        return self.decisions.view(self.state, "Mason", now, False, width)
+
+    def main(self, *args):
+        with patch.object(sys, "argv", ["field", "--state-dir", str(self.state), *args]), \
+                redirect_stderr(io.StringIO()) as err:
+            return status.main(), err.getvalue()
+
+    def test_missing_empty_and_malformed_files_never_read_as_nothing_needed(self):
+        since = "2026-09-24T15:00:00+00:00"
+        cases = {
+            "missing": (None, True),
+            "empty list": ('{"decisions": []}', True),
+            "zero bytes": ("", False),
+            "truncated": ('{"decisions": [', False),
+            "not an object": ("[]", False),
+            "no list": ('{"decisions": {}}', False),
+            "no since": ('{"decisions": [{"id": "a", "ask": "Approve"}]}', False),
+            "since without zone": (json.dumps({"decisions": [{"id": "a", "ask": "Approve", "since": "2026-09-24T15:00"}]}), False),
+            "blank ask": (json.dumps({"decisions": [{"id": "a", "ask": " \x1b ", "since": since}]}), False),
+            "bad from": (json.dumps({"decisions": [{"id": "a", "ask": "Approve", "since": since, "from": 3}]}), False),
+            "not utf-8": (b"\xff\xfe", False),
+            "directory": (True, False),
+        }
+        for name, (content, nothing) in cases.items():
+            with self.subTest(name):
+                if self.path.is_dir():
+                    self.path.rmdir()
+                self.path.unlink(missing_ok=True)
+                if content is True:
+                    self.path.mkdir()
+                elif isinstance(content, bytes):
+                    self.path.write_bytes(content)
+                elif content is not None:
+                    self.path.write_text(content, encoding="utf-8")
+                lines = self.view().splitlines()
+                self.assertEqual(lines[0], "Thu Sep 24, 2026 · 12:00 PM ET")
+                self.assertEqual(lines[2], "Decisions for Mason")
+                self.assertEqual(lines[3:] == ["Nothing needs you"], nothing, lines)
+                self.assertEqual(self.decisions.UNREADABLE in lines, not nothing, lines)
+
+    def test_decisions_are_numbered_in_order_with_who_and_since(self):
+        status.write_json(self.path, {"decisions": [
+            {"id": "fw", "ask": "Approve firewall policy\x1b[31m v2.14", "from": "SOC 2", "since": "2026-09-24T13:40:00Z"},
+            {"id": "pr", "ask": "OK the merge of herdr-lantern's decisions view once review is clean",
+             "since": "2026-09-14T09:00:00-04:00"},
+        ]})
+        lines = self.view(width=40).splitlines()[3:]
+        self.assertTrue(lines[0].startswith("1. Approve firewall policy"), lines)
+        self.assertNotIn("\x1b", "".join(lines))
+        self.assertEqual(lines[1], "   SOC 2 · since 9:40 AM")
+        self.assertTrue(lines[2].startswith("2. OK the merge"), lines)
+        wrapped = lines[3:-1]
+        self.assertTrue(wrapped and all(line.startswith("   ") and len(line) <= 40 for line in wrapped), lines)
+        self.assertEqual(lines[-1], "   since Sep 14")
+
+    def test_decision_command_keeps_order_since_and_hand_edits(self):
+        self.assertEqual(self.main("decision", "set", "a", "Approve A", "--from", "SOC 2")[0], 0)
+        self.assertEqual(self.main("decision", "set", "b", "Approve B", "--since", "2026-09-20T10:00:00-04:00")[0], 0)
+        self.assertEqual(self.main("decision", "set", "c", "Approve C", "--first")[0], 0)
+        first = status.read_json(self.path, {})["decisions"]
+        self.assertEqual([item["id"] for item in first], ["c", "a", "b"])
+        self.assertEqual(first[2]["since"], "2026-09-20T10:00:00-04:00")
+        self.assertIsNotNone(status.parse_schedule_time(first[1]["since"]).tzinfo)
+        self.assertEqual(self.main("decision", "set", "a", "Approve A now")[0], 0)
+        updated = status.read_json(self.path, {})["decisions"]
+        self.assertEqual([item["id"] for item in updated], ["c", "a", "b"])
+        self.assertEqual((updated[1]["ask"], updated[1]["since"]), ("Approve A now", first[1]["since"]))
+        self.assertEqual(self.main("decision", "clear", "b")[0], 0)
+        self.assertEqual(self.main("decision", "clear", "missing")[0], 0)
+        self.assertEqual([item["id"] for item in status.read_json(self.path, {})["decisions"]], ["c", "a"])
+        self.assertEqual(self.main("decision", "set", "d")[0], 1)
+        self.assertEqual(self.main("decision", "set", "d", "Ask", "--since", "tomorrow")[0], 1)
+        self.path.write_text('{"decisions": [', encoding="utf-8")
+        code, err = self.main("decision", "set", "d", "Approve D")
+        self.assertEqual(code, 1)
+        self.assertIn("unreadable", err)
+        self.assertEqual(self.path.read_text(encoding="utf-8"), '{"decisions": [')
+
+    def test_watch_shows_decisions_without_reading_herdr_only_when_set(self):
+        config = self.state / "helper.conf"
+        status.write_json(self.path, {"decisions": [{"id": "a", "ask": "Approve A", "since": "2026-09-24T13:40:00Z"}]})
+        argv = ["field", "--state-dir", str(self.state), "--herdr", sys.executable, "--plain", "watch"]
+
+        def watch():
+            with patch.object(sys, "argv", argv), patch.object(status, "Readout") as readout, \
+                    patch.object(status.ScheduleFeed, "poll", return_value=None) as poll:
+                screen = readout.return_value.__enter__.return_value
+                screen.stop.is_set.side_effect = [False, True]
+                self.assertEqual(status.main(), 0)
+                return screen.draw.call_args[0][0], poll.called
+
+        # A home opened before its config path was saved has no "config" in home.json.
+        with patch.dict(os.environ, {"LANTERN_CONFIG_DIR": str(self.state), "HELPER_DECISIONS_FOR": "Leaked"}):
+            config.write_text('HELPER_DECISIONS_FOR="Mason"\n', encoding="utf-8")
+            with patch.object(status, "refresh", side_effect=AssertionError("read Herdr")):
+                output, polled = watch()
+            self.assertIn("Decisions for Mason\n1. Approve A\n", output)
+            self.assertTrue(polled, "Kata wakes need the schedule poll in the decisions view")
+            config.write_text('HELPER_KATA_PROJECT=""\n', encoding="utf-8")
+            with patch.object(status, "refresh", return_value="LOCAL FIELD STATUS\nIN MOTION\n"):
+                output, _ = watch()
+            self.assertIn("IN MOTION", output)
+            self.assertNotIn("Decisions", output)
+
+
 class MonitorTests(unittest.TestCase):
     def setUp(self):
         import desktop

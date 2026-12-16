@@ -144,6 +144,25 @@ plugin supplies its own config and state paths. Both read spawn defaults
 from the shared `helper.conf` by default. Legacy Field Status notes, Keep
 pins and team mailbox state stay with the legacy plugin.
 
+### Decisions-only Field Status
+
+Set `HELPER_DECISIONS_FOR="Name"` in `helper.conf` to replace the Field
+Status pane with the date and time, then a numbered "Decisions for Name"
+list. Leave it empty to keep the full view. The pane picks up a change
+without a restart. Lantern keeps the list in `decisions.json` in its private
+state directory:
+
+```json
+{"decisions": [{"id": "fw-policy", "ask": "Approve firewall policy v2.14",
+                "from": "SOC 2", "since": "2026-12-16T14:40:00+00:00"}]}
+```
+
+Lantern updates it with `field_status.py decision set <id> "<ask>" --from
+"<agent or project>"` (`--since` for an older ask, `--first` to list it
+first) and `decision clear <id>`. A missing file or an empty list shows
+"Nothing needs you". A file the pane can't read says so instead. `refresh`
+and the review commands are unchanged.
+
 ### Optional Kata integration
 
 Kata is off by default. With the project and runtime empty, Field Status

@@ -211,7 +211,12 @@ Use `revert --layout NAME` only with a known target.
 Do not use the legacy `field-status pane` or `plan-usage pane` commands
 in the desktop app.
 Use the existing field_status.py note command with LANTERN_HERD_STATE_DIR
-for important notes, exact user actions, and keep pins. Locate field_status.py and
+for important notes, exact user actions, and keep pins.
+When helper.conf sets HELPER_DECISIONS_FOR, Field Status shows only the
+date, time and that person's decisions, not notes. Record each decision
+they must make with `decision set <id> "<the ask in a few words>" --from
+"<agent or project>"`, most important first, and `decision clear <id>` once
+answered. Locate field_status.py and
 lantern-app-read (lantern-app-read.cmd on Windows) beside $LANTERN_DESKTOP_COMMAND.
 Use Python 3.9 or newer to run field_status.py. Pass `--herdr <path-to-lantern-app-read>`
 for every read or review command. Register each new assignment with

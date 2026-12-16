@@ -1275,6 +1275,13 @@ def main() -> int:
     note.add_argument("operation", choices=("set", "clear"))
     note.add_argument("id", help="stable monitor or task ID")
     note.add_argument("text", nargs="?", help="exact note or verified task summary; required for set")
+    decision = sub.add_parser("decision", help="set or clear a decision the user must make")
+    decision.add_argument("operation", choices=("set", "clear"))
+    decision.add_argument("id", help="stable decision ID")
+    decision.add_argument("ask", nargs="?", help="the ask in a few words; required for set")
+    decision.add_argument("--from", dest="source", default="", help="agent or project that needs the decision")
+    decision.add_argument("--since", default="", help="ISO-8601 time with offset; default now, or kept on update")
+    decision.add_argument("--first", action="store_true", help="list this decision first")
     args = parser.parse_args()
     if not args.state_dir:
         parser.error("--state-dir or LANTERN_HERD_STATE_DIR is required")
@@ -1308,6 +1315,10 @@ def main() -> int:
                 else:
                     data[group].pop(key, None)
                 write_json(state_dir / "field-status-notes.json", data)
+            return 0
+        if args.command == "decision":
+            import decisions
+            decisions.change(state_dir, args.operation, args.id, args.ask, args.source, args.since, args.first)
             return 0
         if args.command == "pane":
             wrapper = Path(__file__).resolve().with_name("herdr")
@@ -1393,15 +1404,23 @@ def main() -> int:
                 feed.projects = ProjectFeed(state_dir, binary, args.timeout)
                 feed.inbox = InboxFeed(state_dir, binary, args.timeout)
             feed.runtime = tracked_chat(state_dir, binary)
+            import decisions
+            person = decisions.Person(state_dir)
+            colors = not args.plain and "NO_COLOR" not in os.environ
             old_body = None
             with Readout() as screen:
                 while not screen.stop.is_set():
                     now = datetime.now(timezone.utc)
                     try:
-                        output = refresh(state_dir, binary, args.timeout, now,
-                                         not args.plain and "NO_COLOR" not in os.environ, feed.poll(), feed.alerts,
-                                         tasks=feed.runtime, project=feed.projects.poll() if feed.projects else None,
-                                         inbox=feed.inbox.poll() if feed.inbox else None)
+                        name = person()
+                        if name:
+                            # Kata wakes are sent from this poll, so it runs even though the view drops its rows.
+                            feed.poll()
+                            output = decisions.view(state_dir, name, now, colors, shutil.get_terminal_size((88, 24)).columns)
+                        else:
+                            output = refresh(state_dir, binary, args.timeout, now, colors, feed.poll(), feed.alerts,
+                                             tasks=feed.runtime, project=feed.projects.poll() if feed.projects else None,
+                                             inbox=feed.inbox.poll() if feed.inbox else None)
                     except (RuntimeError, ValueError, OSError) as exc:
                         output = f"FIELD STATUS unavailable: {exc}\n"
                     body = output.split("\n", 1)[1] if "\n" in output else output
