@@ -628,10 +628,12 @@ def chat() -> int | None:
     for filename in ("CLAUDE.md", "AGENTS.md", "GEMINI.md"):
         (work / filename).write_text(prompt, encoding="utf-8")
     kind, binary = helper_command(config)
-    # The full instructions live in the workdir files. A batch command
-    # line cannot carry the multiline prompt through cmd.exe.
-    initial_prompt = "Read the full Lantern instructions in this folder." if batch_command(binary) else prompt
-    args = helper_argv(config, initial_prompt)
+    # cmd.exe cannot carry multiline prompts. For native Windows helpers,
+    # reserve headroom below CreateProcess's 32,767 UTF-16 unit limit.
+    fallback = "Read the full Lantern instructions in this folder."
+    args = helper_argv(config, fallback if batch_command(binary) else prompt)
+    if os.name == "nt" and len(subprocess.list2cmdline(args).encode("utf-16-le")) > 32_000 * 2:
+        args = helper_argv(config, fallback)
     if kind == "claude":
         install_claude_hooks(work, monitor=mode == "lantern")
     for name in list(os.environ):
