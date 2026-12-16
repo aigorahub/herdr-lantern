@@ -62,3 +62,9 @@ HELPER_KATA_PROJECT=""
 # In Kata record mode, show requests for this exact actor or actor/teammate
 # under NEEDS YOU. Leave empty to skip inbox reads.
 # HELPER_KATA_INBOX=""
+
+# Desktop Lantern: show only the date, time and "Decisions for <name>"
+# in Field Status.
+# Lantern keeps the list with field_status.py decision set|clear.
+# Leave empty for the full view. Older plugins reject this key.
+# HELPER_DECISIONS_FOR=""

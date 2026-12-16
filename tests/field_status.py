@@ -844,6 +844,233 @@ class FieldStatusTests(unittest.TestCase):
             self.assertNotEqual(proc.returncode, 0)
 
 
+# chmod can't take away access on Windows or from root.
+PERMISSIONS = os.name != "nt" and os.geteuid() != 0
+
+
+class DecisionsTests(unittest.TestCase):
+    """The decisions-only view: what the file says, how Lantern edits it, and the watcher wiring."""
+
+    def setUp(self):
+        import decisions
+        self.decisions = decisions
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.state = Path(tmp.name)
+        self.path = self.state / "decisions.json"
+
+    def view(self, width=60, now=NOW):
+        return self.decisions.view(self.state, "Mason", now, False, width)
+
+    def main(self, *args):
+        with patch.object(sys, "argv", ["field", "--state-dir", str(self.state), *args]), \
+                redirect_stderr(io.StringIO()) as err:
+            return status.main(), err.getvalue()
+
+    def test_file_problems_never_read_as_nothing_needed(self):
+        unreadable = {
+            "zero bytes": "",
+            "truncated": '{"decisions": [',
+            "not an object": "[]",
+            "no list": '{"decisions": {}}',
+            "deeply nested": '{"decisions": ' + "[" * 100000,
+            "not utf-8": b"\xff\xfe",
+            "directory": True,
+        }
+        if hasattr(os, "mkfifo"):
+            unreadable["fifo"] = "fifo"
+        if os.name != "nt":
+            unreadable["dangling link"] = "link"
+        cases = {"missing": (None, "Nothing needs you"), "empty list": ('{"decisions": []}', "Nothing needs you")}
+        cases.update((name, (content, self.decisions.UNREADABLE)) for name, content in unreadable.items())
+        for name, (content, expected) in cases.items():
+            with self.subTest(name):
+                if self.path.is_dir() and not self.path.is_symlink():
+                    self.path.rmdir()
+                elif os.path.lexists(self.path):
+                    self.path.unlink()
+                if content is True:
+                    self.path.mkdir()
+                elif content == "fifo":
+                    os.mkfifo(self.path)
+                elif content == "link":
+                    self.path.symlink_to(self.state / "gone.json")
+                elif isinstance(content, bytes):
+                    self.path.write_bytes(content)
+                elif content is not None:
+                    self.path.write_text(content, encoding="utf-8")
+                # A FIFO read would block forever, so a regression must fail rather than hang.
+                result = []
+                worker = threading.Thread(target=lambda: result.append(self.view()), daemon=True)
+                worker.start()
+                worker.join(5)
+                self.assertTrue(result, "view blocked")
+                lines = result[0].splitlines()
+                self.assertEqual(lines[:3], ["Thu Sep 24, 2026 · 12:00 PM ET", "", "Decisions for Mason"])
+                self.assertEqual(lines[3:], [expected])
+        if PERMISSIONS:
+            self.path.unlink()
+            status.write_json(self.path, {"decisions": [{"id": "a", "ask": "Approve A", "since": "2026-09-24T13:40:00Z"}]})
+            self.state.chmod(0)
+            try:
+                lines = self.view().splitlines()
+            finally:
+                self.state.chmod(0o700)
+            self.assertEqual(lines[3:], [self.decisions.UNREADABLE], "a permission error read as no file")
+
+    def test_one_bad_decision_never_hides_the_others(self):
+        status.write_json(self.path, {"decisions": [
+            {"id": "fw", "ask": "Approve firewall policy\x1b[31m v2.14", "from": "SOC 2", "since": "2026-09-24T13:40:00Z"},
+            {"id": "blank", "ask": " \x1b ", "since": "2026-09-24T13:40:00Z"},
+            "not a decision",
+            {"id": "edge", "ask": "Sign the edge case", "from": 3, "since": "0001-01-01T00:00:00+14:00"},
+            {"id": "zone", "ask": "Pick a vendor", "since": "2026-09-24T09:00"},
+            {"id": "pr", "ask": "OK the merge of herdr-lantern's decisions view once review is clean",
+             "since": "2026-09-14T09:00:00-04:00"},
+        ]})
+        lines = self.view(width=40).splitlines()[3:]
+        self.assertNotIn("\x1b", "".join(lines))
+        self.assertTrue(lines[0].startswith("1. Approve firewall policy"), lines)
+        self.assertEqual(lines[1], "   SOC 2 · since 9:40 AM")
+        self.assertEqual(lines[2:4], ["2. Sign the edge case", "3. Pick a vendor"])
+        self.assertTrue(lines[4].startswith("4. OK the merge"), lines)
+        self.assertTrue(all(line.startswith("   ") and len(line) <= 40 for line in lines[5:-1]), lines)
+        self.assertEqual(lines[-2], "   since Sep 14")
+        self.assertIn("2 more decisions", lines[-1])
+
+    def test_decision_command_keeps_ids_order_since_and_hand_edits(self):
+        long_a, long_b = "x" * 90 + "-a", "x" * 90 + "-b"
+        self.assertEqual(self.main("decision", "set", long_a, "Approve A", "--from", "SOC 2")[0], 0)
+        self.assertEqual(self.main("decision", "set", long_b, "Approve B", "--since", "2026-09-20T10:00:00-04:00")[0], 0)
+        self.assertEqual(self.main("decision", "set", "c", "Approve C", "--first")[0], 0)
+        first = status.read_json(self.path, {})["decisions"]
+        self.assertEqual([item["id"] for item in first], ["c", long_a, long_b])
+        self.assertEqual(first[2]["since"], "2026-09-20T10:00:00-04:00")
+        self.assertIsNotNone(status.parse_schedule_time(first[1]["since"]).tzinfo)
+        self.assertEqual(self.main("decision", "set", long_a, "Approve A now")[0], 0)
+        updated = status.read_json(self.path, {})["decisions"]
+        self.assertEqual([item["id"] for item in updated], ["c", long_a, long_b])
+        self.assertEqual((updated[1]["ask"], updated[1]["since"]), ("Approve A now", first[1]["since"]))
+        self.assertEqual(self.main("decision", "clear", long_b)[0], 0)
+        self.assertEqual(self.main("decision", "clear", "missing")[0], 0)
+        self.assertEqual([item["id"] for item in status.read_json(self.path, {})["decisions"]], ["c", long_a])
+        self.assertEqual(self.main("decision", "set", "d")[0], 1)
+        self.assertEqual(self.main("decision", "set", "d", "Ask", "--since", "tomorrow")[0], 1)
+        hand = {"id": "hand", "note": "kept as written"}
+        status.write_json(self.path, {"decisions": [hand]})
+        self.assertEqual(self.main("decision", "set", "e", "Approve E")[0], 0)
+        self.assertEqual(status.read_json(self.path, {})["decisions"][0], hand)
+        self.path.write_text('{"decisions": [', encoding="utf-8")
+        code, err = self.main("decision", "set", "d", "Approve D")
+        self.assertEqual(code, 1)
+        self.assertIn("unreadable", err)
+        self.assertEqual(self.path.read_text(encoding="utf-8"), '{"decisions": [')
+
+    def test_legacy_watch_keeps_notes_and_agents_with_shared_decisions_setting(self):
+        binary = self.state / "herdr"
+        shutil.copyfile(Path(__file__).parent / "fixtures" / "field_status_herdr", binary)
+        binary.chmod(0o755)
+        (self.state / "helper.conf").write_bytes(b'HELPER_DECISIONS_FOR="Mason"\n')
+        status.write_json(self.state / "field-status-notes.json", {"needs_you": {"date": "Pick a date"}})
+        with patch.dict(os.environ, {"LANTERN_CONFIG_DIR": str(self.state)}), patch.object(status, "Readout") as readout:
+            screen = readout.return_value.__enter__.return_value
+            screen.stop.is_set.side_effect = [False, True]
+            self.assertEqual(self.main("--herdr", str(binary), "--plain", "watch")[0], 0)
+        frame = screen.draw.call_args.args[0]
+        self.assertIn("Pick a date", frame)
+        self.assertIn("Fixture Lantern Home", frame)
+        self.assertNotIn("Decisions for", frame)
+
+    def test_bad_home_keeps_custom_name_until_a_valid_home_selects_the_default(self):
+        home = self.state / "home.json"
+        custom = self.state / "custom"
+        custom.mkdir()
+        (custom / "helper.conf").write_bytes(b'HELPER_DECISIONS_FOR="Chris"\n')
+        (self.state / "helper.conf").write_bytes(b'HELPER_DECISIONS_FOR="Alex"\n')
+        person = self.decisions.Person(self.state)
+        with patch.dict(os.environ, {"LANTERN_CONFIG_DIR": str(self.state)}):
+            status.write_json(home, {"config": str(custom)})
+            self.assertEqual(person(), "Chris")
+            for content in (b'{"config":', b'[]', b'{"config": 42}'):
+                with self.subTest(content=content):
+                    home.write_bytes(content)
+                    self.assertEqual(person(), "Chris")
+            status.write_json(home, {"terminal": "t1"})
+            self.assertEqual(person(), "Alex")
+
+    @unittest.skipUnless(PERMISSIONS, "requires non-root POSIX file permissions")
+    def test_unreadable_helper_file_keeps_name_until_setting_is_cleared(self):
+        config = self.state / "helper.conf"
+        config.write_bytes(b'HELPER_DECISIONS_FOR="Chris"\n')
+        person = self.decisions.Person(self.state)
+        with patch.dict(os.environ, {"LANTERN_CONFIG_DIR": str(self.state)}):
+            self.assertEqual(person(), "Chris")
+            config.chmod(0)
+            try:
+                self.assertEqual(person(), "Chris")
+            finally:
+                config.chmod(0o600)
+            config.write_bytes(b"")
+            self.assertEqual(person(), "")
+
+    def test_watch_follows_live_config_and_never_reads_herdr_for_decisions(self):
+        import desktop
+
+        folder = self.state / "config"
+        folder.mkdir()
+        self.addCleanup(folder.chmod, 0o700)
+        config = folder / "helper.conf"
+        status.write_json(self.path, {"decisions": [{"id": "a", "ask": "Approve A", "since": "2026-09-24T13:40:00Z"}]})
+        off = 'HELPER_DECISIONS_FOR=""\n####\n'
+        on = 'HELPER_DECISIONS_FOR="Mason"\n'
+        self.assertEqual(len(off), len(on))
+
+        def replace(text):
+            # Same size and mtime as the file it replaces, as an atomic rewrite within one second can be.
+            before = config.stat()
+            fresh = folder / "helper.conf.new"
+            fresh.write_text(text, encoding="utf-8")
+            os.utime(fresh, ns=(before.st_atime_ns, before.st_mtime_ns))
+            os.replace(fresh, config)
+
+        def to_directory():
+            config.unlink()
+            config.mkdir()
+            width[0] = 23
+
+        full = [status.render([], {}, NOW, False, width) for width in (60, 23)]
+        self.assertNotEqual(full[0].splitlines()[0], full[1].splitlines()[0])
+        self.assertEqual(full[0].splitlines()[1:], full[1].splitlines()[1:])
+        steps = iter([lambda: None, lambda: replace(on), to_directory,
+                      lambda: folder.chmod(0) if PERMISSIONS else None, lambda: None])
+        width = [60]
+        config.write_text(off, encoding="utf-8")
+        argv = ["field", "--state-dir", str(self.state), "--herdr", str(desktop.READER), "--plain", "watch"]
+        # A home opened before its config path was saved has no "config" in home.json.
+        with patch.dict(os.environ, {"LANTERN_CONFIG_DIR": str(folder), "HELPER_DECISIONS_FOR": "Leaked"}), \
+                patch.object(status, "datetime", wraps=datetime) as clock, \
+                patch.object(status.shutil, "get_terminal_size", side_effect=lambda *_: os.terminal_size((width[0], 24))), \
+                patch.object(sys, "argv", argv), patch.object(status, "Readout") as readout, \
+                patch.object(status.ScheduleFeed, "poll", return_value=None) as poll, \
+                patch.object(status, "refresh", side_effect=full) as refresh:
+            clock.now.return_value = NOW
+            screen = readout.return_value.__enter__.return_value
+            screen.stop.is_set.side_effect = [False] * 5 + [True]
+            screen.wait.side_effect = lambda _: next(steps)()
+            self.assertEqual(status.main(), 0)
+        frames = [call[0][0] for call in screen.draw.call_args_list]
+        self.assertEqual(len(frames), 3, "Only the decisions view redraws for a heading-only resize")
+        self.assertIn("IN MOTION", frames[0])
+        self.assertIn("Decisions for Mason\n1. Approve A\n", frames[-1])
+        # A narrower pane changes only the clock line, and that alone must redraw.
+        self.assertIn(",", frames[1].splitlines()[0])
+        self.assertNotIn(",", frames[-1].splitlines()[0])
+        self.assertEqual(frames[1].splitlines()[1:], frames[-1].splitlines()[1:])
+        # The directory and unreadable-folder frames keep the decisions view instead of falling back to Herdr.
+        self.assertEqual(refresh.call_count, 2)
+        self.assertGreaterEqual(poll.call_count, 5, "Kata wakes need the schedule poll in the decisions view")
+
+
 class MonitorTests(unittest.TestCase):
     def setUp(self):
         import desktop

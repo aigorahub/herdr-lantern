@@ -4,6 +4,15 @@ All notable changes to Lantern, by Elves are documented here.
 
 ## [Unreleased]
 
+## [0.23.0] - 2026-12-16
+
+### Added
+
+- Set `HELPER_DECISIONS_FOR="Name"` to turn the Field Status pane into the
+  date and time plus a numbered "Decisions for Name" list. Lantern keeps the
+  list with `field_status.py decision set|clear`. The full view stays the
+  default.
+
 ## [0.22.0] - 2026-12-15
 
 ### Added
