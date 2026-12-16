@@ -1423,8 +1423,8 @@ def main() -> int:
                                              inbox=feed.inbox.poll() if feed.inbox else None)
                     except (RuntimeError, ValueError, OSError) as exc:
                         output = f"FIELD STATUS unavailable: {exc}\n"
-                    body = output.split("\n", 1)[1] if "\n" in output else output
-                    signature = (body, eastern(now).strftime("%Y%m%d%H%M"))
+                    # The whole frame counts: a resize can change only the clock line.
+                    signature = (output, eastern(now).strftime("%Y%m%d%H%M"))
                     if signature != old_body:
                         screen.draw(output)
                         old_body = signature

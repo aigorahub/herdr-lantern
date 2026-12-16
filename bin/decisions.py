@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 from datetime import datetime, timezone
 from pathlib import Path
@@ -10,36 +11,31 @@ import field_status as field
 
 FILE = "decisions.json"
 SETTING = "HELPER_DECISIONS_FOR"
-UNREADABLE = "Can't read decisions.json. Ask Lantern to fix it."
+UNREADABLE = "Can't read decisions; ask Lantern."
 
 
-def load(path: Path) -> list[dict]:
-    """Return the decisions in their saved order. Raise ValueError or OSError for a file that can't be trusted."""
-    try:
-        text = path.read_text(encoding="utf-8")
-    except FileNotFoundError:
+def read_items(path: Path) -> list:
+    """Return the saved items as written. Raise ValueError or OSError when the file itself can't be read."""
+    if not os.path.lexists(path):
         return []
-    data = json.loads(text)
+    # A dangling link, a directory, or a FIFO (which would block the read) is a problem, not an empty list.
+    if not path.is_file():
+        raise ValueError("decisions.json is not a regular file")
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except RecursionError:
+        raise ValueError("decisions.json is nested too deeply") from None
     items = data.get("decisions") if isinstance(data, dict) else None
     if not isinstance(items, list):
         raise ValueError("decisions must be a list")
-    decisions = []
-    for item in items:
-        if not isinstance(item, dict) or not all(isinstance(item.get(key), str) for key in ("id", "ask", "since")):
-            raise ValueError("each decision needs an id, ask and since")
-        source = item.get("from", "")
-        if not isinstance(source, str):
-            raise ValueError("decision from must be text")
-        decision = {"id": field.clean(item["id"]), "ask": field.clean(item["ask"], 240),
-                    "from": field.clean(source, 60), "since": field.parse_schedule_time(item["since"])}
-        if not decision["id"] or not decision["ask"]:
-            raise ValueError("decision id and ask must not be empty")
-        decisions.append(decision)
-    return decisions
+    return items
 
 
-def since_text(since: datetime, now: datetime) -> str:
-    local, today = field.eastern(since), field.eastern(now)
+def since_text(value: object, now: datetime) -> str:
+    try:
+        local, today = field.eastern(field.parse_schedule_time(value)), field.eastern(now)
+    except (TypeError, ValueError, OverflowError):
+        return ""  # An odd time drops only the time, never the decision.
     if local.date() == today.date():
         return "since " + local.strftime("%I:%M %p").lstrip("0")
     day = f"{local:%b} {local.day}"
@@ -53,21 +49,33 @@ def view(state_dir: Path, name: str, now: datetime, colors: bool, width: int) ->
     lines = [stamp if len(stamp) <= width else field.eastern(now).strftime("%b %d %I:%M %p ET"), "",
              field.color(f"Decisions for {name}", "purple", colors)]
     try:
-        # Deep nesting and times near the calendar's ends fail here; the watcher must keep running.
-        decisions = [(item["ask"], " · ".join(filter(None, (item["from"], since_text(item["since"], now)))))
-                     for item in load(state_dir / FILE)]
-    except (OSError, ValueError, OverflowError, RecursionError):
+        items = read_items(state_dir / FILE)
+    except (OSError, ValueError):
         lines.append(field.color(UNREADABLE, "red", colors))
         return "\n".join(lines) + "\n"
-    if not decisions:
+    shown, skipped = [], 0
+    for item in items:
+        ask = item.get("ask") if isinstance(item, dict) else None
+        ask = field.clean(ask, 240) if isinstance(ask, str) else ""
+        if not ask:
+            skipped += 1
+            continue
+        source = item.get("from")
+        source = field.clean(source, 60) if isinstance(source, str) else ""
+        shown.append((ask, " · ".join(filter(None, (source, since_text(item.get("since"), now))))))
+    if not shown and not skipped:
         lines.append("Nothing needs you")
-    for number, (ask, detail) in enumerate(decisions, 1):
+    for number, (ask, detail) in enumerate(shown, 1):
         prefix = f"{number}. "
         indent = " " * len(prefix)
         for part in field.wrap_cells(ask, width - len(prefix)):
             lines.append(prefix + part)
             prefix = indent
-        lines.append(indent + detail)
+        if detail:
+            lines.append(indent + detail)
+    if skipped:
+        more = "1 more decision" if skipped == 1 else f"{skipped} more decisions"
+        lines.append(field.color(f"{more} can't be read; ask Lantern.", "red", colors))
     return "\n".join(lines) + "\n"
 
 
@@ -81,63 +89,53 @@ def config_path(state_dir: Path) -> Path:
 
 
 class Person:
-    """HELPER_DECISIONS_FOR from helper.conf, re-read only when the file changes because each read runs a shell."""
+    """HELPER_DECISIONS_FOR, read fresh on every redraw. A failed read keeps the last view."""
 
     def __init__(self, state_dir: Path):
         self.state_dir = state_dir
-        self.stamp = None
         self.name = ""
 
     def __call__(self) -> str:
+        import kata_runtime
         try:
             path = config_path(self.state_dir)
-        except (OSError, ValueError):
-            return self.name
-        try:
-            info = path.stat()
-            stamp = (path, info.st_mtime_ns, info.st_size)
-        except OSError:
-            stamp = (path, None, None)
-        if stamp != self.stamp:
-            import kata_runtime
-            try:
-                name = kata_runtime.read_settings(path).get(SETTING, "")
-            except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
-                return self.name  # Keep the last view and read again next time.
-            self.stamp, self.name = stamp, field.clean(name, 40)
+            # The shell parser reads a directory as an empty config, which would silently switch views.
+            if os.path.lexists(path) and not path.is_file():
+                raise ValueError("helper.conf is not a regular file")
+            self.name = field.clean(kata_runtime.read_settings(path).get(SETTING, ""), 40)
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+            pass
         return self.name
 
 
 def change(state_dir: Path, operation: str, ident: str, ask: str | None = None, source: str = "",
            since: str = "", first: bool = False) -> None:
-    ident = field.clean(ident)
-    if not ident:
+    if not ident.strip():
         raise ValueError("decision id must not be empty")
     path = state_dir / FILE
     with field.state_lock(state_dir):
         try:
             # Refuse to rewrite a file this command can't read, so a hand edit is never lost.
-            current = load(path)
+            items = read_items(path)
         except (OSError, ValueError) as exc:
             raise ValueError(f"{path} is unreadable; fix or remove it first ({exc})") from None
-        index = next((i for i, item in enumerate(current) if item["id"] == ident), None)
+        index = next((i for i, item in enumerate(items) if isinstance(item, dict) and item.get("id") == ident), None)
         if operation == "clear":
             if index is None:
                 return
-            current.pop(index)
+            items.pop(index)
         else:
-            ask = field.clean(ask, 240)
+            ask = field.clean(ask, None)
             if not ask:
                 raise ValueError("decision set requires the ask")
             if since:
-                stamp = field.parse_schedule_time(since)
-            elif index is not None:
-                stamp = current[index]["since"]
+                stamp = field.parse_schedule_time(since).isoformat()
+            elif index is not None and isinstance(items[index].get("since"), str):
+                stamp = items[index]["since"]
             else:
-                stamp = datetime.now(timezone.utc).replace(microsecond=0)
-            item = {"id": ident, "ask": ask, "from": field.clean(source, 60), "since": stamp}
+                stamp = datetime.now(timezone.utc).replace(microsecond=0).isoformat()
+            item = {"id": ident, "ask": ask, "from": field.clean(source, None), "since": stamp}
             if index is not None:
-                current.pop(index)
-            current.insert(0 if first else len(current) if index is None else index, item)
-        field.write_json(path, {"decisions": [dict(item, since=item["since"].isoformat()) for item in current]})
-
+                items.pop(index)
+            items.insert(0 if first else len(items) if index is None else index, item)
+        field.write_json(path, {"decisions": items})

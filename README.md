@@ -146,10 +146,10 @@ pins and team mailbox state stay with the legacy plugin.
 
 ### Decisions-only Field Status
 
-Set `HELPER_DECISIONS_FOR="Name"` in `helper.conf` to replace the Field
-Status pane with the date and time, then a numbered "Decisions for Name"
-list. Leave it empty to keep the full view. The pane picks up a change
-without a restart. Lantern keeps the list in `decisions.json` in its private
+In desktop Lantern, set `HELPER_DECISIONS_FOR="Name"` in `helper.conf` to
+replace the Field Status pane with the date and time, then a numbered
+"Decisions for Name" list. Leave it empty to keep the full view. The pane
+picks up a change without a restart. Lantern keeps the list in `decisions.json` in its private
 state directory:
 
 ```json
@@ -160,8 +160,9 @@ state directory:
 Lantern updates it with `field_status.py decision set <id> "<ask>" --from
 "<agent or project>"` (`--since` for an older ask, `--first` to list it
 first) and `decision clear <id>`. A missing file or an empty list shows
-"Nothing needs you". A file the pane can't read says so instead. `refresh`
-and the review commands are unchanged.
+"Nothing needs you". A file the pane can't read says so instead. A decision
+with an odd time shows without it, and one without an ask is counted on a
+line below the others. `refresh` and the review commands are unchanged.
 
 ### Optional Kata integration
 

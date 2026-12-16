@@ -63,7 +63,8 @@ HELPER_KATA_PROJECT=""
 # under NEEDS YOU. Leave empty to skip inbox reads.
 # HELPER_KATA_INBOX=""
 
-# Show only the date, time and "Decisions for <name>" in Field Status.
+# Desktop Lantern: show only the date, time and "Decisions for <name>"
+# in Field Status.
 # Lantern keeps the list with field_status.py decision set|clear.
 # Leave empty for the full view. Older plugins reject this key.
 # HELPER_DECISIONS_FOR=""
