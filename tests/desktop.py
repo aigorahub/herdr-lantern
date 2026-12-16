@@ -1543,7 +1543,7 @@ bad process information
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.addCleanup(os.chdir, Path.cwd())
-        os.chdir(tmp.name)
+        os.chdir(Path(tmp.name).resolve())
         notice = ["Field Status in t2 runs older Lantern code"]
         for reused in (False, True):
             with self.subTest(reused=reused):
