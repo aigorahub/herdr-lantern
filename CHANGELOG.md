@@ -4,20 +4,53 @@ All notable changes to Lantern, by Elves are documented here.
 
 ## [Unreleased]
 
+## [0.22.0] - 2026-12-15
+
 ### Added
 
-- Right-click a Herdr desktop tab to copy its terminal ID. On macOS,
-  Command-click copies it without switching tabs. Lantern uses copies
-  of the layout and its mods. The tab-copy command restores the original.
+- Desktop Lantern can use a local Kata project to track assignments (#121).
+  Run `lantern-app kata on --project acme` to opt in. Check settings with
+  `lantern-app kata status`, diagnose problems with `lantern-app kata doctor [REF]`
+  and turn tracking off with `lantern-app kata off`. The legacy Herdr plugin
+  keeps its existing workflow.
+- Field Status shows open and ready issues, parent progress and work that
+  needs attention. Add `--inbox ADDRESS` to show requests under NEEDS YOU
+  without clearing them. Ask Lantern to take an existing issue or group
+  new assignments under a parent.
+- Ask Lantern to wake the idle chat for unfinished work or a locally
+  confirmed reminder. Field Status records each run before sending a wake.
+  For recurring tasks that should continue while Lantern is closed, ask
+  Lantern to schedule child issues under an open parent in Kata.
+- SCHEDULES shows enabled jobs, pauses, recent runs and available delivery
+  details, including in the existing herdr-kata monitor mode.
+- Right-click a Herdr Desktop tab to copy its terminal ID. On macOS,
+  Command-click copies it without switching tabs.
+
+Thanks to @salmonumbrella for the Kata work in #130, #131, #132, #133,
+#135, #136, #137, #138, #139 and #140.
 
 ### Fixed
 
-- Lantern recognizes supported personal Copy terminal ID menus in Herdr
-  Desktop and upgrades older menus so a disappearing copy row cannot
-  change which action runs. Each managed copy keeps its original layout
-  for rollback. Lantern skips mod panes without terminals and preserves
-  Unicode paths in herdr-app, hc and bridged snapshot replies on Windows.
-  Thanks to @nicksainato (#134).
+- Lantern recognizes supported personal Copy terminal ID menus and upgrades
+  older menus so a disappearing copy row cannot change which action runs.
+  Each managed copy keeps its original layout for rollback. Desktop skips
+  mod panes without terminals and preserves Unicode paths in herdr-app,
+  hc and bridged snapshot replies on Windows. Thanks to @nicksainato for
+  the Desktop fixes from #134 integrated through #142.
+- Desktop chat and Field Status share the same settings and state even when
+  `LANTERN_CONFIG_DIR` or `LANTERN_DESKTOP_STATE_DIR` is relative.
+  Lantern accepts Windows line endings
+  and preserves ANSI settings alongside new UTF-8 values. Windows helpers
+  read long prompts from the workdir when the launch command would be too long.
+- Record mode verifies the local daemon, project and issue identities.
+  Complete requires matching evidence from a new done close. Two panes
+  cannot reuse one close. Unconfigured chats keep local reviews.
+- The chat checks that its Kata identity matches the inbox address before
+  replying to a request or clearing it without a reply.
+- Before delivery Lantern rechecks the configuration, schedule, running
+  observation and foreground helper. Windows looks up native Kata tools
+  on PATH. Field Status discards stale inbox requests, marks partial
+  counts and reads the latest runs together when Kata provides them.
 
 ## [0.21.0] - 2026-12-12
 

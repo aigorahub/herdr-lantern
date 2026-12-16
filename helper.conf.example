@@ -47,7 +47,18 @@ HELPER_PERMISSION="smart"
 # Extra CLI tokens appended before the prompt. Unquoted words only.
 HELPER_EXTRA_ARGS=""
 
-# Desktop app only: enable the Kata monitor for this project.
-# Enroll the project in herdr-kata with a default_checkout first.
-# Empty keeps the existing monitoring behavior.
+# Optional desktop Kata integration. Leave the project and runtime empty for local reviews.
+# Project alone uses the external herdr-kata monitor. Enroll it with a default_checkout first.
 HELPER_KATA_PROJECT=""
+
+# For record mode, run lantern-app kata on --project NAME with a dedicated local project.
+# This also saves HELPER_KATA_PROJECT_UID. Stop any herdr-kata job before switching.
+# Older plugins reject the new keys even when empty. Upgrade or use a separate config.
+# Exit the helper and run lantern-app open after switching. Check lantern-app kata status.
+# Wakes need Field Status open and the foreground helper reporting idle.
+# Named zones on Windows need Python tzdata. Use lantern-app kata off to clear settings.
+# HELPER_KATA_RUNTIME=""
+
+# In Kata record mode, show requests for this exact actor or actor/teammate
+# under NEEDS YOU. Leave empty to skip inbox reads.
+# HELPER_KATA_INBOX=""

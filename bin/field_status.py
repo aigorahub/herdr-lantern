@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import textwrap
+import threading
 import time
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
@@ -22,7 +23,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple, Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from terminal_readout import Readout
+from terminal_readout import Readout, fit as fit_cells
 
 if TYPE_CHECKING:
     from desktop import World
@@ -104,9 +105,13 @@ def write_json(path: Path, data: dict) -> None:
 
 
 def resolve_herdr(explicit: str) -> str:
-    for candidate in (explicit, os.environ.get("HERDR_REAL", ""), os.environ.get("HERDR_BIN_PATH", ""), shutil.which("herdr") or ""):
-        if candidate and (Path(candidate).is_file() or shutil.which(candidate)):
+    for candidate in (explicit, os.environ.get("HERDR_REAL"), os.environ.get("HERDR_BIN_PATH"), "herdr"):
+        if not candidate:
+            continue
+        if os.path.dirname(candidate) and Path(candidate).is_file():
             return candidate
+        if executable := shutil.which(candidate):
+            return os.path.abspath(executable)
     raise RuntimeError("Herdr binary unavailable")
 
 
@@ -372,8 +377,12 @@ def record_outcome(row: dict, data: dict, task_id: str, token: str,
         raise ValueError("stale outcome token; read pending again")
     if not evidence.strip() or not summary.strip():
         raise ValueError("outcome requires evidence and summary")
-    data["outcomes"][row["pane_id"]] = {"token": token, "task": task_id, "status": status,
-                                        "evidence": evidence.strip(), "summary": clean(summary, 180)}
+    previous = data["outcomes"].get(row["pane_id"], {})
+    outcome = {"token": token, "task": task_id, "status": status,
+               "evidence": evidence.strip(), "summary": clean(summary, 180)}
+    if "closed_at" in previous:
+        outcome["closed_at"] = previous["closed_at"]
+    data["outcomes"][row["pane_id"]] = outcome
 
 
 def notes(state_dir: Path) -> dict:
@@ -516,18 +525,33 @@ def done_summary(row: dict, note_data: dict) -> str:
 
 
 def append_note_section(lines: list[str], title: str, actions: dict, shade: str,
-                        width: int, colors: bool) -> None:
+                        width: int, colors: bool, extra=(), columns=88) -> None:
     lines.append(color(title, shade, colors))
-    if not actions:
+    if not actions and not extra:
         lines.append("• None")
     for action in actions.values():
         lines.extend(textwrap.wrap("• " + clean(action, 180), width=width,
                                    subsequent_indent="  ", break_long_words=False))
+    lines.extend(fit_cells("• " + row, columns) for row in extra or ())
     lines.append("")
 
 
+def wrap_cells(text, width):
+    while text:
+        part = fit_cells(text, width)
+        if not part:
+            return
+        if len(part) < len(text) and text[len(part)] != " ":
+            part = part.rpartition(" ")[0] or part
+        yield part.rstrip()
+        text = text[len(part):].lstrip()
+
+
 def render(rows: list[dict], note_data: dict, now: datetime, colors: bool = True,
-           width: int = 88, home_pane_id: str = "", *, warning: Optional[str] = None) -> str:
+           width: int = 88, home_pane_id: str = "", *, warning: Optional[str] = None,
+           schedules: Optional[list[str]] = None, alerts=(), tasks: bool = False, project=None, inbox=None) -> str:
+    columns = width
+    schedule_width = max(2, width - 2)
     width = max(38, width)
     local_time = eastern(now)
     stamp = local_time.strftime("%a %b %d, %Y · %I:%M %p ET")
@@ -541,8 +565,24 @@ def render(rows: list[dict], note_data: dict, now: datetime, colors: bool = True
     if warning_text:
         lines.append(color(fit(warning_text, width), "red", colors))
     lines.append("")
-    append_note_section(lines, "IMPORTANT", note_data.get("important", {}), "red", width, colors)
-    append_note_section(lines, "NEEDS YOU", note_data.get("needs_you", {}), "purple", width, colors)
+    important = dict(note_data.get("important", {}))
+    important.update(enumerate(alerts))
+    append_note_section(lines, "IMPORTANT", important, "red", width, colors)
+    append_note_section(lines, "NEEDS YOU", note_data.get("needs_you", {}), "purple", width, colors, inbox, columns)
+    if schedules is not None:
+        lines.append(color("SCHEDULES", "blue", colors))
+        if not schedules:
+            lines.append("• None")
+        for schedule in schedules:
+            prefix = "• "
+            for part in wrap_cells(schedule, schedule_width):
+                lines.append(prefix + part)
+                prefix = "  "
+        lines.append("")
+    if project:
+        lines.extend(color(line, "blue", colors) for line in wrap_cells(project[0], columns))
+        lines.extend(fit_cells(row, columns) for row in project[1:])
+        lines.append("")
     ordered = sorted(rows, key=lambda item: (ORDER.get(item["raw_status"], 4), item["sort_index"]))
     for title, shade, selected in (
         ("IN MOTION", "yellow", [row for row in ordered if section_for(row, note_data, home_pane_id) == "IN MOTION"]),
@@ -556,11 +596,16 @@ def render(rows: list[dict], note_data: dict, now: datetime, colors: bool = True
             lines.append("• None")
         for row in selected:
             name = display_name(row)
-            lines.append(f"• {color(fit(name, width - 2), 'yellow', colors)}")
+            stopped = title in ("DONE", "NOT COMPLETE", "VERIFICATION PENDING")
+            suffix = ""
+            if stopped and tasks and row.get("task"):
+                suffix = " · " + fit(clean(row["task"]), width // 2)
+            label = fit(name, width - 2 - len(suffix)) + suffix
+            lines.append(f"• {color(label, 'yellow', colors)}")
             tab = clean(row.get("tab"))
             if useful_tab_detail(tab, name):
                 lines.append("  " + fit(tab, width - 2))
-            if title in ("DONE", "NOT COMPLETE", "VERIFICATION PENDING"):
+            if stopped:
                 lines.extend(textwrap.wrap("  " + done_summary(row, note_data), width=width,
                                            subsequent_indent="  ", break_long_words=False))
         lines.append("")
@@ -582,9 +627,381 @@ def state_lock(state_dir: Path):
         lock.close()
 
 
-def refresh(state_dir: Path, binary: str, timeout: float, now: datetime, colors: bool) -> str:
+def kata_text(value: object) -> str:
+    return clean("".join(c if c.isprintable() else " " for c in str(value or "")))
+
+
+def parse_schedule_time(value: str) -> datetime:
+    # Older Python requires exactly three or six fractional digits and an explicit offset.
+    value = re.sub(r"\.(\d+)", lambda m: "." + m[1][:6].ljust(6, "0"), value)
+    stamp = datetime.fromisoformat(value.replace("Z", "+00:00"))
+    if stamp.tzinfo is None:
+        raise ValueError("Missing schedule time zone")
+    return stamp
+
+
+def schedule_time(value: str) -> str:
+    local = eastern(parse_schedule_time(value))
+    today = eastern(datetime.now(timezone.utc)).date()
+    return local.strftime("%H:%M" if local.date() == today else "%b %d %H:%M")
+
+
+def duration_text(seconds: int) -> str:
+    if type(seconds) is not int or seconds <= 0:
+        raise ValueError("Invalid duration")
+    return f"{seconds}s" if seconds % 60 else f"{seconds // 60}m"
+
+
+def schedule_text(trigger: dict) -> str:
+    kind = trigger["kind"]
+    if kind == "cron":
+        expression = trigger["cron"].strip()
+        if expression.startswith(("TZ=", "CRON_TZ=")):
+            return expression
+        clock = re.fullmatch(r"([0-9]{1,2}) ([0-9]{1,2}) \* \* (1-5|\*)", expression)
+        if clock:
+            days = "daily" if clock[3] == "*" else "weekdays"
+            expression = f"{days} {int(clock[2]):02}:{int(clock[1]):02}"
+        return expression + " " + (trigger.get("timezone") or "UTC")
+    if kind == "interval":
+        return "every " + duration_text(trigger["interval_seconds"])
+    if kind in ("issue-scheduled", "issue-deadline"):
+        lead = trigger.get("lead_seconds")
+        prefix = duration_text(lead) + " before " if lead else ""
+        return prefix + kind + " " + trigger["issue_uid"]
+    if kind == "once":
+        return "once " + schedule_time(trigger["at"])
+    return kind
+
+
+def tracked_chat(state_dir: Path, binary: str) -> bool:
+    import desktop
+
+    try:
+        return desktop.reads(binary) and bool(read_json(state_dir / "chat-start.json", {}).get("project"))
+    except (OSError, ValueError):
+        return False
+
+
+def next_time(spec, trigger):
+    import kata_runtime
+    now = time.time()
+    instant = kata_runtime.next_after(spec, now)
+    if instant is None:
+        return "no later time"
+    if trigger["kind"] == "cron":
+        local = datetime.fromtimestamp(instant, spec[0])
+        pattern = "%a %b %d %H:%M" if instant - now >= 6 * 86400 else "%a %H:%M"
+        return "next " + local.strftime(pattern) + " " + kata_text(trigger["timezone"])
+    return "next " + schedule_time(datetime.fromtimestamp(instant, timezone.utc).isoformat()) + " ET"
+
+
+def kata_display(state_dir: Path, binary: str) -> tuple[str | None, bool | None, str, str]:
+    import desktop
+    import kata_runtime
+
+    if desktop.reads(binary):
+        try:
+            settings = kata_runtime.home_settings(state_dir, check_opt_in=True, tracked=tracked_chat(state_dir, binary))
+            project = settings.get("HELPER_KATA_PROJECT", "")
+            mode = settings.get("HELPER_KATA_RUNTIME", "")
+            if mode not in ("", "lantern") or (mode and not project.strip()):
+                return None, None, "", ""
+            if project.strip():
+                uid = settings.get("HELPER_KATA_PROJECT_UID", "")
+                if mode and not uid:
+                    start = desktop.read_state(state_dir / "chat-start.json")
+                    if start.get("project") == project:
+                        uid = start.get("project_uid", "")
+                return project, mode == "lantern", settings.get("HELPER_KATA_INBOX", ""), uid
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+            return None, tracked_chat(state_dir, binary), "", ""
+    elif binary == str(desktop.READER):
+        return None, False, "", ""
+    return "", False, "", ""
+
+
+def native_delivery(delivery: dict) -> str:
+    import kata_runtime
+
+    state = delivery.get("state")
+    if state not in ("active", "behind", "paused", "error"):
+        state = "unknown"
+    parts = ["Kata", state]
+    reason = delivery.get("reason")
+    if reason in ("not_owning_hub", "project_paused", "job_deleted", "disabled",
+                  "parent_missing", "parent_deleted", "parent_not_open"):
+        parts.append(reason.replace("_", " "))
+    if "next_due_at" in delivery:
+        try:
+            parts.append("next " + schedule_time(delivery["next_due_at"]) + " ET")
+        except (TypeError, ValueError, OverflowError, OSError):
+            parts.append("next unknown")
+    pending = delivery.get("pending")
+    if isinstance(pending, dict):
+        count = pending.get("count")
+        if type(count) is int and 0 <= count <= 2**63 - 1:
+            plus = "+" if pending.get("more") is True else ""
+            parts.append(f"{count}{plus} pending")
+    elif pending is None and state in ("active", "behind"):
+        parts.append("0 pending")
+    child = delivery.get("last_child")
+    if isinstance(child, dict):
+        uid = child.get("uid")
+        if isinstance(uid, str) and re.fullmatch(kata_runtime.ULID, uid):
+            parts.append("last child " + uid)
+    return " · ".join(parts)
+
+
+def kata_schedules(state_dir: Path, binary: str, timeout: float, feed=None) -> list[str] | None:
+    import kata_runtime
+
+    project, runtime, address, uid = kata_display(state_dir, binary)
+    if feed:
+        feed.observe(project, runtime, address, uid)
+    if runtime is None:
+        return ["invalid Kata settings: check HELPER_KATA_RUNTIME and HELPER_KATA_PROJECT"]
+    if project is None:
+        return ["unknown: Kata did not answer"] if runtime else None
+    if feed:
+        feed.runtime = runtime
+        feed.pending = False
+    if not project:
+        if feed:
+            feed.alerts = []
+        return None
+    try:
+        kata = kata_runtime.Kata.local(project, 3 * timeout, uid) if runtime else kata_runtime.Kata(project, 3 * timeout)
+        target = block = ""
+        if feed and runtime:
+            target = read_json(state_dir / "kata-target.json", {}).get("target")
+        data = kata.catalog()
+        if target:
+            block = kata_runtime.tick(kata, state_dir, data, target, feed)
+        elif feed and feed.runtime:
+            block = "restart the Lantern chat"
+        rows = ["Project paused"] if data.get("project_pause") is not None else []
+        if block and not target:
+            rows.append("blocked: " + block)
+        for job in data["jobs"]:
+            definition = job["definition"]
+            schedule = schedule_text(definition["trigger"])
+            if not all(isinstance(value, str) and kata_text(value) for value in (job["name"], schedule)):
+                raise ValueError("Invalid Kata schedule")
+            if job["uid"] in kata.native_jobs and isinstance(job.get("delivery"), dict):
+                rows.append(f"{kata_text(job['name'])} · {kata_text(schedule)} · {native_delivery(job['delivery'])}")
+                continue
+            run = kata.latest(data, job["uid"])
+            last = "no runs yet"
+            if run is not None:
+                label = run["status"]
+                if not isinstance(label, str) or not kata_text(label):
+                    raise ValueError("Invalid Kata run status")
+                summary = run.get("summary") or {}
+                version = summary.get("version")
+                if (label == "failed" and type(version) is int and version == 1
+                        and summary.get("message", "").partition("\n")[0].strip() == "reason: not_delivered"):
+                    label = "not delivered"
+                last = f"last run {schedule_time(run['created_at'])} {kata_text(label)}"
+            detail = ""
+            options = definition.get("options", {})
+            if feed and feed.runtime and options.get("adapter") == "lantern":
+                if not options.get("executor"):
+                    detail = "unassigned"
+                elif options["executor"] != target:
+                    detail = "runs on another Lantern"
+                elif job["uid"] in feed.reasons:
+                    detail = kata_text(feed.reasons[job["uid"]])
+                elif job["uid"] in feed.specs:
+                    detail = next_time(feed.specs[job["uid"]], definition["trigger"])
+                    if block:
+                        detail += " · blocked: " + block
+                elif block:
+                    detail = "blocked: " + block
+                else:
+                    detail = "next " + eastern(datetime.now(timezone.utc) + timedelta(minutes=1)).strftime("%H:%M ET")
+            suffix = f" · {detail}" if detail else ""
+            rows.append(f"{kata_text(job['name'])} · {kata_text(schedule)}{suffix} · {last}")
+        if feed:
+            feed.alerts = kata_runtime.alerts(kata, target) if target else []
+        return rows
+    except (OSError, RuntimeError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
+        return ["unknown: Kata did not answer"]
+
+
+class MinuteFeed:
+    def __init__(self, now):
+        self.now = now
+        self.worker = None
+        self.rows = None
+        self.next_read = 0
+
+    def poll(self) -> list[str] | None:
+        if (self.worker is None or not self.worker.is_alive()) and self.now() >= self.next_read:
+            self.start()
+        return self.rows
+
+    def start(self):
+        self.worker = threading.Thread(target=self.update, daemon=True)
+        self.worker.start()
+
+
+class ScopedFeed(MinuteFeed):
+    unavailable = None
+
+    def __init__(self, state, binary, timeout, now=time.monotonic):
+        super().__init__(now)
+        self.state, self.binary, self.timeout = state, binary, timeout
+        self.scope = self.good = None
+        self.lock = threading.Lock()
+        self.generation = 0
+
+    def observe(self, project, runtime, address, uid):
+        scope = self.key(project, address, uid) if project and runtime else None
+        with self.lock:
+            unknown = project is None and (runtime or self.scope is not None or self.rows is self.unavailable)
+            if scope != self.scope:
+                self.good = None
+                self.rows = self.unavailable
+                self.scope = scope
+                self.generation += 1
+            if scope is None:
+                self.rows = self.unavailable if unknown else None
+            return self.generation, scope
+
+    def update(self, display=None):
+        try:
+            generation, scope = self.observe(*(display or kata_display(self.state, self.binary)))
+            if not scope:
+                return
+            try:
+                rows = self.read(scope)
+            except Exception:
+                rows = None
+            self.observe(*kata_display(self.state, self.binary))
+            with self.lock:
+                # Schedules can observe a switch away and back during the two reads.
+                if generation != self.generation:
+                    return
+                if rows is not None:
+                    self.good = (self.now(), rows)
+                    self.good_wall = time.time()
+                    self.rows = rows
+                else:
+                    self.rows = self.stale(scope)
+        finally:
+            self.next_read = self.now() + 60
+
+
+class ProjectFeed(ScopedFeed):
+    def key(self, project, address, uid):
+        return project, uid
+
+    def read(self, scope):
+        import kata_runtime
+        project, uid = scope
+        return kata_runtime.project_rows(project, self.timeout, uid)
+
+    def stale(self, scope):
+        project, _ = scope
+        rows = [f"PROJECT {kata_text(project)} · unknown: Kata did not answer"]
+        if self.good:
+            timestamp, previous = self.good
+            rows.append(f"  Last read {int((self.now() - timestamp) // 60)}m ago")
+            rows.extend(previous[1:])
+        return rows
+
+
+class InboxFeed(ScopedFeed):
+    unavailable = ["Kata inbox · unknown"]
+    max_age = 120
+    refresh_due = False
+
+    def age(self):
+        # Linux monotonic time excludes suspend. A backwards wall clock cannot prove freshness.
+        wall = time.time() - self.good_wall
+        return max(wall, self.now() - self.good[0]) if wall >= 0 else self.max_age
+
+    def poll(self):
+        with self.lock:
+            if self.good and self.age() >= self.max_age:
+                self.generation += 1
+                self.good = None
+                self.rows = self.stale(self.scope)
+                self.refresh_due = True
+        # A worker from before suspend may still be setting its next deadline.
+        if self.refresh_due and (self.worker is None or not self.worker.is_alive()):
+            self.next_read = 0
+            self.refresh_due = False
+        return super().poll()
+
+    def key(self, project, address, uid):
+        return (project, address, uid) if address else None
+
+    def read(self, scope):
+        import kata_runtime
+        project, address, uid = scope
+        return kata_runtime.inbox_rows(project, address, self.timeout, uid)
+
+    def stale(self, scope):
+        if self.good:
+            age = self.age()
+            if age < self.max_age:
+                return [f"Kata inbox · last read {int(age // 60)}m ago", *self.good[1]]
+        return self.unavailable
+
+
+class ScheduleFeed(MinuteFeed):
+    def __init__(self, read, now=time.monotonic):
+        super().__init__(now)
+        self.read = read
+        self.projects = None
+        self.inbox = None
+        self.runtime = self.pending = False
+        self.specs = {}
+        self.reasons = {}
+        self.alerts = []
+        self.due = None
+        self.last_poll = time.time()
+        self.started = self.last_poll
+        self.read_minute = int(self.started // 60)
+
+    def observe(self, project, runtime, address, uid):
+        for feed in (self.projects, self.inbox):
+            if feed:
+                feed.observe(project, runtime, address, uid)
+
+    def update(self):
+        try:
+            self.rows = self.read()
+        except Exception:
+            self.rows = ["unknown: Kata did not answer"]
+        finally:
+            wall = time.time()
+            delay = (1 - wall) % 60 if self.runtime else 60
+            if self.runtime and wall // 60 > self.read_minute:
+                delay = 0
+            self.next_read = self.now() + (min(delay, 5) if self.pending else delay)
+
+    def poll(self) -> list[str] | None:
+        wall = time.time()
+        if wall - self.last_poll > 15 or wall < self.last_poll:
+            self.started = wall
+            if self.runtime:
+                self.next_read = 0
+        self.last_poll = wall
+        return super().poll()
+
+    def start(self):
+        minute = self.read_minute = int(self.last_poll // 60)
+        self.due = minute if minute * 60 > self.started else None
+        super().start()
+
+
+def refresh(state_dir: Path, binary: str, timeout: float, now: datetime, colors: bool,
+            schedules: list[str] | None = None, alerts=(), tasks: bool = False, project=None, inbox=None) -> str:
     with state_lock(state_dir):
-        return refresh_locked(state_dir, binary, timeout, now, colors)
+        return refresh_locked(state_dir, binary, timeout, now, colors, schedules, alerts, tasks, project, inbox)
 
 
 def live_field(state_dir: Path, binary: str, timeout: float, now: datetime) -> Field:
@@ -639,13 +1056,15 @@ def live_field(state_dir: Path, binary: str, timeout: float, now: datetime) -> F
     return Field(rows, agents, home_pane_id, home_terminal, world)
 
 
-def refresh_locked(state_dir: Path, binary: str, timeout: float, now: datetime, colors: bool) -> str:
+def refresh_locked(state_dir: Path, binary: str, timeout: float, now: datetime, colors: bool,
+                   schedules: list[str] | None = None, alerts=(), tasks: bool = False, project=None, inbox=None) -> str:
     note_data = notes(state_dir)
     field = live_field(state_dir, binary, timeout, now)
     # The viewport clips at the measured width even below render's layout floor.
     columns = shutil.get_terminal_size((88, 24)).columns
     return render(field.rows, note_data, now, colors, columns, field.home_pane_id,
-                  warning=machine_warning(field.rows, width=columns))
+                  warning=machine_warning(field.rows, width=columns), schedules=schedules, alerts=alerts, tasks=tasks,
+                  project=project, inbox=inbox)
 
 
 def running_children(terminals: dict[str, dict]) -> dict[str, str]:
@@ -902,36 +1321,87 @@ def main() -> int:
         if args.command == "reap":
             return reap(state_dir, binary, args.timeout, args.pane, args.yes)
         if args.command in ("task", "outcome", "pending"):
+            import kata_runtime
+
+            def current():
+                live = live_field(state_dir, binary, args.timeout, datetime.now(timezone.utc))
+                return live.rows, acceptance_state(state_dir)
+
+            def review(rows, data):
+                record_outcome(find_agent(rows, args.pane), data, args.task, args.token,
+                               args.status, args.evidence, args.summary)
+
+            path = state_dir / "field-status-outcomes.json"
+            project = ""
+            if args.command == "task":
+                if not args.task_id.strip():
+                    raise ValueError("task ID must not be empty")
+                task = {"id": args.task_id, "generation": uuid.uuid4().hex}
+                bound = kata_runtime.task_project(state_dir, binary, task)
+                if bound:
+                    task["project"] = bound
+                    kata_runtime.register(state_dir, task)
             with state_lock(state_dir):
-                refresh_locked(state_dir, binary, args.timeout, datetime.now(timezone.utc), False)
-                rows = read_json(state_dir / "field-status-rows.json", {"rows": []})["rows"]
-                data = acceptance_state(state_dir)
+                rows, data = current()
                 if args.command == "pending":
                     home = clean(read_json(state_dir / "views.json", {}).get("home_pane_id"))
                     pending = pending_rows(rows, home)
                     print(json.dumps(pending, sort_keys=True))
                     return 3 if pending else 0
-                row = find_agent(rows, args.pane)
                 if args.command == "task":
-                    if not args.task_id.strip():
-                        raise ValueError("task ID must not be empty")
-                    data["tasks"][args.pane] = {"id": args.task_id, "generation": uuid.uuid4().hex}
+                    find_agent(rows, args.pane)
+                    if bound != kata_runtime.task_project(state_dir, binary, task):
+                        raise ValueError("Project changed. Register the task again.")
+                    data["tasks"][args.pane] = task
                     data["outcomes"].pop(args.pane, None)
                 else:
-                    record_outcome(row, data, args.task, args.token, args.status, args.evidence, args.summary)
-                write_json(state_dir / "field-status-outcomes.json", data)
+                    previous = data["outcomes"].get(args.pane)
+                    review(rows, data)
+                    if args.status == "complete":
+                        task = data["tasks"][args.pane]
+                        project = kata_runtime.task_project(state_dir, binary, task)
+                if not project:
+                    write_json(path, data)
+                    return 0
+
+            # Release the state lock during Kata I/O, then check the live turn again.
+            proof = data["outcomes"][args.pane]["evidence"]
+            closed = kata_runtime.closed_done(project, task, proof, (previous or {}).get("closed_at"))
+            with state_lock(state_dir):
+                rows, data = current()
+                if (project != kata_runtime.task_project(state_dir, binary, task)
+                        or previous != data["outcomes"].get(args.pane)):
+                    raise ValueError("Project or review changed; verify the task again")
+                review(rows, data)
+                # A reassignment can move the same issue to another pane during the read.
+                closes = data.setdefault("kata_closes", {}).setdefault(task["project_uid"], {})
+                last = closes.get(task["issue_uid"])
+                if last and closed <= parse_schedule_time(last):
+                    raise ValueError("Kata has no new done close. Complete not recorded")
+                closes[task["issue_uid"]] = closed.isoformat()
+                data["outcomes"][args.pane]["closed_at"] = closed.isoformat()
+                write_json(path, data)
                 return 0
         if args.command == "watch":
+            import desktop
             if args.interval <= 0:
                 parser.error("--interval must be positive")
             from lantern_views import record_watcher
             record_watcher(state_dir, "field")
+            feed = ScheduleFeed(lambda: kata_schedules(state_dir, binary, args.timeout, feed))
+            if desktop.reads(binary):
+                feed.projects = ProjectFeed(state_dir, binary, args.timeout)
+                feed.inbox = InboxFeed(state_dir, binary, args.timeout)
+            feed.runtime = tracked_chat(state_dir, binary)
             old_body = None
             with Readout() as screen:
                 while not screen.stop.is_set():
                     now = datetime.now(timezone.utc)
                     try:
-                        output = refresh(state_dir, binary, args.timeout, now, not args.plain and "NO_COLOR" not in os.environ)
+                        output = refresh(state_dir, binary, args.timeout, now,
+                                         not args.plain and "NO_COLOR" not in os.environ, feed.poll(), feed.alerts,
+                                         tasks=feed.runtime, project=feed.projects.poll() if feed.projects else None,
+                                         inbox=feed.inbox.poll() if feed.inbox else None)
                     except (RuntimeError, ValueError, OSError) as exc:
                         output = f"FIELD STATUS unavailable: {exc}\n"
                     body = output.split("\n", 1)[1] if "\n" in output else output
@@ -941,7 +1411,14 @@ def main() -> int:
                         old_body = signature
                     screen.wait(args.interval)
         else:
-            print(refresh(state_dir, binary, args.timeout, datetime.now(timezone.utc), not args.plain), end="")
+            project, tasks, address, uid = kata_display(state_dir, binary)
+            inbox = InboxFeed.unavailable if project is None and tasks else None
+            if tasks and address:
+                feed = InboxFeed(state_dir, binary, args.timeout)
+                feed.update((project, tasks, address, uid))
+                inbox = feed.rows
+            print(refresh(state_dir, binary, args.timeout, datetime.now(timezone.utc), not args.plain,
+                          tasks=tasks, inbox=inbox), end="")
             rows = read_json(state_dir / "field-status-rows.json", {"rows": []})["rows"]
             home = clean(read_json(state_dir / "views.json", {}).get("home_pane_id"))
             if pending_rows(rows, home):

@@ -3,7 +3,7 @@
 
 helper_known_key() {
     case $1 in
-    HELPER_AGENT | HELPER_PROVIDER | HELPER_MODEL | HELPER_EFFORT | HELPER_CWD | HELPER_SPAWN_KIND | HELPER_SPAWN_MODEL | HELPER_SPAWN_EFFORT | HELPER_PERMISSION | HELPER_EXTRA_ARGS | HELPER_KATA_PROJECT)
+    HELPER_AGENT | HELPER_PROVIDER | HELPER_MODEL | HELPER_EFFORT | HELPER_CWD | HELPER_SPAWN_KIND | HELPER_SPAWN_MODEL | HELPER_SPAWN_EFFORT | HELPER_PERMISSION | HELPER_EXTRA_ARGS | HELPER_KATA_PROJECT | HELPER_KATA_PROJECT_UID | HELPER_KATA_RUNTIME | HELPER_KATA_INBOX)
         return 0
         ;;
     *)
@@ -50,8 +50,10 @@ helper_parse_conf() {
     # Reads KEY=value lines into the current shell. Unknown keys / unsafe
     # values fail. Does not source the file.
     _helper_conf=$1
+    _helper_cr=$(printf '\r')
     _helper_line=
     while IFS= read -r _helper_line || [ -n "$_helper_line" ]; do
+        _helper_line=${_helper_line%"$_helper_cr"}
         case $_helper_line in
         '' | \#*) continue ;;
         esac
@@ -84,6 +86,9 @@ helper_parse_conf() {
         HELPER_PERMISSION) HELPER_PERMISSION=$_helper_unquoted ;;
         HELPER_EXTRA_ARGS) HELPER_EXTRA_ARGS=$_helper_unquoted ;;
         HELPER_KATA_PROJECT) HELPER_KATA_PROJECT=$_helper_unquoted ;;
+        HELPER_KATA_PROJECT_UID) HELPER_KATA_PROJECT_UID=$_helper_unquoted ;;
+        HELPER_KATA_RUNTIME) HELPER_KATA_RUNTIME=$_helper_unquoted ;;
+        HELPER_KATA_INBOX) HELPER_KATA_INBOX=$_helper_unquoted ;;
         esac
     done <"$_helper_conf"
     return 0

@@ -3,8 +3,10 @@ from __future__ import annotations
 
 import ctypes
 import json
+import locale
 import os
 from pathlib import Path
+import re
 import runpy
 import shlex
 import shutil
@@ -65,16 +67,22 @@ class CoreError(RuntimeError):
 
 
 def state_dir() -> Path:
-    return runtime.private_dir(Path(os.environ.get(
-        "LANTERN_DESKTOP_STATE_DIR", str(Path.home() / ".local/state/herdr/plugins/aigora.lantern/desktop"))))
+    return runtime.private_dir(state_path())
+
+
+def state_path() -> Path:
+    path = Path(os.environ.get(
+        "LANTERN_DESKTOP_STATE_DIR", str(Path.home() / ".local/state/herdr/plugins/aigora.lantern/desktop")))
+    # Keep the final symlink visible to private_dir even across working directory changes.
+    return path.absolute()
 
 
 def config_dir() -> Path:
     return Path(os.environ.get("LANTERN_CONFIG_DIR", str(Path.home() / ".config/herdr/plugins/config/aigora.lantern")))
 
 
-def instance_id(state: Path) -> str:
-    return runtime.digest([str(state.resolve()), str(config_dir().resolve())])
+def instance_id(state: Path, preferences: Path | None = None) -> str:
+    return runtime.digest([str(state.resolve()), str(preferences or config_dir().resolve())])
 
 
 def desktop_launch(*args: str) -> list[str]:
@@ -91,13 +99,25 @@ def native_command(argv: list[str]) -> list[str] | str:
     return windows_command(argv, os.environ.get("COMSPEC", "cmd.exe")) if os.name == "nt" else argv
 
 
-def run(argv: list[str], timeout: float = 15) -> str:
-    encoding = "utf-8" if argv[0] in (APP, HC) or argv[1:] == ["api", "snapshot"] else None
-    result = subprocess.run(native_command(argv), capture_output=True, text=True, encoding=encoding,
+def decode_setting(value: bytes) -> str:
+    # An ANSI file can contain UTF-8 values added by a later edit.
+    try:
+        return value.decode("utf-8")
+    except UnicodeDecodeError:
+        return value.decode(locale.getpreferredencoding(False))
+
+
+def run(argv: list[str], timeout: float = 15, *, config_output=False) -> str:
+    protocol = argv[0] in (APP, HC) or argv[1:] == ["api", "snapshot"] or argv[1:3] == ["get", "--json"]
+    encoding = "utf-8" if protocol and not config_output else None
+    result = subprocess.run(native_command(argv), capture_output=True, text=not config_output, encoding=encoding,
                             timeout=timeout, check=False)
+    output = (result.stderr or result.stdout) if result.returncode else result.stdout
+    if config_output:
+        output = "\0".join(map(decode_setting, output.split(b"\0")))
     if result.returncode:
-        raise RuntimeError(field.clean(result.stderr or result.stdout or f"{argv[0]} failed", 400))
-    return result.stdout
+        raise RuntimeError(field.clean(output or f"{argv[0]} failed", 400))
+    return output
 
 
 def core_calls(calls: list[tuple[str, dict]], timeout: float = 10) -> list[dict]:
@@ -144,7 +164,8 @@ def bridge(terminal: dict) -> tuple[str, str] | None:
 def reads(binary: str) -> bool:
     """Whether a readout's Herdr command is this checkout's desktop reader."""
     try:
-        return Path(binary).resolve() == READER.resolve()
+        path = Path(binary).resolve()
+        return path == READER.resolve() or (READER.suffix == ".cmd" and path == READER.with_suffix("").resolve())
     except (OSError, RuntimeError):
         return False
 
@@ -434,16 +455,167 @@ def read_model(args: list[str]) -> None:
         raise RuntimeError("This adapter is read only; use herdr-app and hc for native actions")
 
 
-def read_config(path: Path) -> dict[str, str]:
+def read_config(path: Path, *, inherit_project=True, shell="sh") -> dict[str, str]:
     if not path.exists():
         return {}
     keys = ["HELPER_AGENT", "HELPER_MODEL", "HELPER_PROVIDER", "HELPER_EFFORT", "HELPER_CWD",
             "HELPER_SPAWN_KIND", "HELPER_SPAWN_MODEL", "HELPER_SPAWN_EFFORT", "HELPER_PERMISSION", "HELPER_EXTRA_ARGS",
-            "HELPER_KATA_PROJECT"]
+            "HELPER_KATA_PROJECT", "HELPER_KATA_PROJECT_UID", "HELPER_KATA_RUNTIME", "HELPER_KATA_INBOX"]
     # The legacy parser is the configuration contract for both backends.
-    script = '. "$1"; helper_parse_conf "$2" || exit 1; printf "%s\\0" ' + " ".join('"$' + key + '"' for key in keys)
-    values = run(["sh", "-c", script, "lantern-config", str(ROOT / "lib.sh"), str(path)]).split("\0")
+    # The legacy chat may inherit a project from its launching shell.
+    fallback = "$HELPER_KATA_PROJECT" if inherit_project else ""
+    # BSD tr rejects ANSI bytes in a UTF-8 locale before we can decode each setting.
+    script = (f'project={fallback}; unset HELPER_KATA_RUNTIME HELPER_KATA_PROJECT HELPER_KATA_PROJECT_UID HELPER_KATA_INBOX; '
+              '. "$1"; helper_parse_conf "$2" || exit 1; '
+              '[ -n "$HELPER_KATA_RUNTIME" ] || HELPER_KATA_PROJECT=${HELPER_KATA_PROJECT-$project}; '
+              'printf "%s\\0" ' + " ".join('"$' + key + '"' for key in keys))
+    if sys.platform != "win32":
+        script = "export LC_ALL=C; " + script
+    values = run([shell, "-c", script, "lantern-config", str(ROOT / "lib.sh"), str(path)], config_output=True).split("\0")
     return dict(zip(keys, values))
+
+
+def kata_settings(config):
+    return {"project": config.get("HELPER_KATA_PROJECT", ""), "runtime": config.get("HELPER_KATA_RUNTIME", "")}
+
+
+def kata_chat_status(config):
+    from kata_runtime import Kata, bound_helper, executable
+
+    try:
+        state = state_dir()
+        home = read_state(state / "home.json")
+        start = read_state(state / "chat-start.json")
+        address = home.get("terminal")
+        saved = start.get("kata")
+        if (not address or address != start.get("terminal") or not isinstance(saved, dict)
+                or not all(isinstance(saved.get(key), str) for key in ("project", "runtime"))
+                or home.get("instance") not in (None, instance_id(state))):
+            return "unknown"
+        terminal = json.loads(run([executable("hc"), "get", "--json", address], timeout=5))
+        if (terminal["address"] == address and terminal["state"] == "live"
+                and ("created_ms" not in start or start["created_ms"] == terminal["created_ms"])
+                and active_helper(terminal, config, home.get("helper_binary"))):
+            if saved != kata_settings(config):
+                return "restart to apply"
+            if saved["runtime"] == "lantern":
+                uid = Kata.local(saved["project"], 5).resolve_project()
+                if start.get("project_uid") != uid or (config.get("HELPER_KATA_PROJECT_UID") or uid) != uid:
+                    return "project changed. Verify the project and restart the chat"
+                if not bound_helper(terminal, home.get("helper_binary"), start):
+                    return "restart the Lantern chat"
+            return "current"
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
+        pass
+    return "unknown"
+
+
+def active_project(selector):
+    from kata_runtime import Kata, installed
+
+    if not installed():
+        raise RuntimeError("Install the Kata CLI and put kata (kata.exe on Windows) on PATH")
+    kata = Kata.local(None, 5)
+    try:
+        project = kata.read("projects", "show", operand=selector).get("project")
+        if isinstance(project, dict) and project.get("active") is True:
+            name, uid = project.get("name"), project.get("uid")
+            if isinstance(uid, str) and uid.strip() and isinstance(name, str) and name.strip():
+                if selector != name and re.fullmatch(r"[+-]?[0-9]+", selector.strip()):
+                    raise RuntimeError("Kata resolved a numeric ID. Use the project's name instead.")
+                # Match helper_conf_value_ok before starting an edit.
+                if not name.isprintable() or any(c in name for c in "$`;|&<>(){}\"'"):
+                    raise RuntimeError("Unsafe project name for helper.conf")
+                if not re.fullmatch("[a-zA-Z0-9_-]+", uid):
+                    raise RuntimeError("Invalid Kata project UID")
+                return name, uid
+    except (OSError, ValueError, subprocess.SubprocessError):
+        pass
+    try:
+        projects = kata.read("projects", "list")["projects"]
+        names = [field.kata_text(p["name"]) for p in projects if isinstance(p, dict)
+                 and p.get("active") is True and isinstance(p.get("name"), str)]
+        choices = ", ".join(names) or "none"
+    except (OSError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
+        choices = "unavailable"
+    raise RuntimeError("Could not verify an active Kata project. Active projects: " + choices)
+
+
+def kata_print(message):
+    try:
+        print(message)
+    except UnicodeEncodeError:
+        print(message.encode("ascii", "backslashreplace").decode("ascii"))
+
+
+def valid_inbox(address):
+    return (bool(address) and not address.startswith("-") and address.isprintable()
+            and address == address.strip() and len(address.encode()) <= 128
+            and not any(c in address for c in "$`;|&<>(){}\"'"))
+
+
+def kata_command(args):
+    from kata_runtime import Kata, executable, read_settings
+    from onboard_apply import edit_config
+
+    conf = config_dir() / "helper.conf"
+    if args[:1] == ["doctor"] and len(args) <= 2:
+        from kata_doctor import diagnose
+        diagnose(conf, state_path(), args[1] if len(args) == 2 else None)
+        return
+    if args == ["status"]:
+        config = read_settings(conf, inherit_project=True)
+        settings = kata_settings(config)
+        project, mode = settings["project"], settings["runtime"]
+        label = "herdr-kata monitor" if project.strip() else "off"
+        if mode:
+            label = "Kata record" if mode == "lantern" and project.strip() else (
+                'invalid: HELPER_KATA_RUNTIME must be empty or "lantern" with a project')
+        version = "unavailable"
+        if label != "off":
+            try:
+                value = Kata(None, 5).read("version").get("version")
+                if isinstance(value, str) and field.kata_text(value):
+                    version = field.kata_text(value)
+            except (OSError, ValueError, subprocess.SubprocessError):
+                pass
+        kata_print(f"mode: {label}\nproject: {field.kata_text(project) or '-'}\nKata version: {version}")
+        if config.get("HELPER_KATA_INBOX"):
+            address = config["HELPER_KATA_INBOX"]
+            kata_print("inbox: " + (address if valid_inbox(address) else "invalid"))
+        print("chat:", kata_chat_status(config))
+        return
+    if args == ["off"]:
+        if conf.exists():
+            # The v0.21.0 plugin rejects unknown keys even when their values are empty.
+            edit_config(conf, {"HELPER_KATA_PROJECT": ""}, shell=executable("sh"),
+                        remove=("HELPER_KATA_RUNTIME", "HELPER_KATA_INBOX", "HELPER_KATA_PROJECT_UID"))
+        kata_print("mode: off · project: - · start a new Lantern chat")
+        return
+    options = args[3:]
+    replace = options[:1] == ["--replace-monitor"] or options[-1:] == ["--replace-monitor"]
+    if replace:
+        options.remove("--replace-monitor")
+    if (args[:2] != ["on", "--project"] or len(args) < 3 or not args[2].strip()
+            or (options and (len(options) != 2 or options[0] != "--inbox" or options[1].startswith("--")))):
+        raise RuntimeError("Usage: lantern-app kata on --project P [--inbox ADDRESS] [--replace-monitor] | off | status | doctor [REF]")
+    address = options[1] if options else ""
+    if options and not valid_inbox(address):
+        raise RuntimeError("Use a printable inbox address safe for helper.conf (1 to 128 UTF-8 bytes)")
+    name, uid = active_project(args[2])
+
+    def guard(path):
+        settings = kata_settings(read_settings(path, inherit_project=True))
+        if settings["project"].strip() and not settings["runtime"] and not replace:
+            raise RuntimeError("Stop the herdr-kata job first, then use --replace-monitor to replace its monitor")
+
+    changes = {"HELPER_KATA_PROJECT": name, "HELPER_KATA_PROJECT_UID": uid, "HELPER_KATA_RUNTIME": "lantern"}
+    if options:
+        changes["HELPER_KATA_INBOX"] = address
+    edit_config(conf, changes, guard, shell=executable("sh"))
+    if replace:
+        print("Stop any existing herdr-kata job. Lantern cannot stop it for you.")
+    kata_print(f"mode: Kata record · project: {name} · start a new Lantern chat")
 
 
 def helper_command(config: dict[str, str]) -> tuple[str, str]:
@@ -499,7 +671,7 @@ def helper_argv(config: dict[str, str], prompt: str) -> list[str]:
     return args
 
 
-def install_claude_hooks(work: Path) -> None:
+def install_claude_hooks(work: Path, monitor: bool = False) -> None:
     folder = runtime.private_dir(work / ".claude")
     path = folder / "settings.local.json"
     settings = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
@@ -507,10 +679,14 @@ def install_claude_hooks(work: Path) -> None:
     argv = [sys.executable, str(ROOT / "bin/agent_status.py")]
     command = cmd_command_line(argv) if os.name == "nt" else shlex.join(argv)
     events = {"SessionStart": "idle", "UserPromptSubmit": "working",
-              "PreToolUse": "working", "Notification": "blocked", "Stop": "done"}
+              "PreToolUse": "working", "Notification": "blocked", "Stop": "idle" if monitor else "done"}
     for event, state in events.items():
         entries = hooks.setdefault(event, [])
         report = {"type": "command", "command": command + " " + state}
+        if event == "Stop":
+            old = command + (" done" if monitor else " idle")
+            entries[:] = [entry for entry in entries if entry != {
+                "matcher": "", "hooks": [{"type": "command", "command": old}]}]
         if not any(report in entry.get("hooks", []) for entry in entries):
             entries.append({"matcher": "permission_prompt|elicitation_dialog" if event == "Notification" else "",
                             "hooks": [report]})
@@ -518,35 +694,50 @@ def install_claude_hooks(work: Path) -> None:
 
 
 def chat() -> int | None:
-    record_start(state_dir(), "chat")
     preferences = config_dir().resolve()
     config = read_config(preferences / "helper.conf")
     state = state_dir()
+    record_start(state, "chat", config)
     work = runtime.private_dir(state / "workdir")
     prompt = (ROOT / "desktop-prompt.md").read_text(encoding="utf-8")
-    prompt += "\nSaved settings: " + json.dumps({k: v for k, v in config.items() if k not in {"HELPER_EXTRA_ARGS", "HELPER_KATA_PROJECT"}})
+    prompt += "\nSaved settings: " + json.dumps({k: v for k, v in config.items()
+                                               if k != "HELPER_EXTRA_ARGS" and not k.startswith("HELPER_KATA_")})
     prompt += f"\nModel routing: {ROOT / 'bin/model-route'}\nPreflight: {ROOT / 'bin/model-preflight'}\n"
     prompt += f"\nLantern config directory (LANTERN_CONFIG_DIR): {preferences}\n"
     prompt += f"\nSaved Codex reset helper: {ROOT / 'bin/codex_resets.py'}\n"
     prompt += "\n" + (ROOT / "guidance.md").read_text(encoding="utf-8") + "\n"
     prompt += "\n" + (ROOT / "manager-duty.md").read_text(encoding="utf-8") + "\n"
-    if config.get("HELPER_KATA_PROJECT"):
+    mode = config.get("HELPER_KATA_RUNTIME", "")
+    if mode:
+        if mode != "lantern" or not config.get("HELPER_KATA_PROJECT", "").strip():
+            raise RuntimeError('HELPER_KATA_RUNTIME must be empty or "lantern" with a Kata project')
+        import kata_runtime
+        target = kata_runtime.bind(state, config["HELPER_KATA_PROJECT"], config.get("HELPER_KATA_PROJECT_UID"))
+        os.environ["KATA_CLOSE_TRANSCRIPT_ENABLED"] = "false"
+        os.environ["LANTERN_MONITOR_PROMPT"] = str(ROOT / "kata-runtime.md")
+        prompt += "\n" + (ROOT / "kata-runtime.md").read_text(encoding="utf-8")
+        prompt += "\nKata project and Lantern target: " + json.dumps(
+            {"project": config["HELPER_KATA_PROJECT"], "target": target}) + "\n"
+        prompt += "\n" + (ROOT / "kata-tasks.md").read_text(encoding="utf-8")
+    elif config.get("HELPER_KATA_PROJECT"):
         prompt += "\n" + (ROOT / "kata-monitor.md").read_text(encoding="utf-8")
         prompt += "\nKata project and wake target: " + json.dumps({"project": config["HELPER_KATA_PROJECT"],
                                                                    "target": "lantern-" + instance_id(state)[:16]}) + "\n"
     for filename in ("CLAUDE.md", "AGENTS.md", "GEMINI.md"):
         (work / filename).write_text(prompt, encoding="utf-8")
     kind, binary = helper_command(config)
-    # The full instructions live in the workdir files. A batch command
-    # line cannot carry the multiline prompt through cmd.exe.
-    initial_prompt = "Read the full Lantern instructions in this folder." if batch_command(binary) else prompt
-    args = helper_argv(config, initial_prompt)
-    if kind == "claude":
-        install_claude_hooks(work)
+    # cmd.exe cannot carry multiline prompts. For native Windows helpers,
+    # reserve headroom below CreateProcess's 32,767 UTF-16 unit limit.
+    fallback = "Read the full Lantern instructions in this folder."
+    args = helper_argv(config, fallback if batch_command(binary) else prompt)
+    if os.name == "nt" and len(subprocess.list2cmdline(args).encode("utf-16-le")) > 32_000 * 2:
+        args = helper_argv(config, fallback)
+    if kind == "claude" and not (os.name == "nt" and mode == "lantern"):
+        install_claude_hooks(work, monitor=mode == "lantern")
     for name in list(os.environ):
         if name.startswith("HERDR_") and name != "HERDR_APP_HOME":
             os.environ.pop(name, None)
-    os.environ.update(LANTERN_CONFIG_DIR=str(preferences),
+    os.environ.update(LANTERN_CONFIG_DIR=str(preferences), LANTERN_DESKTOP_STATE_DIR=str(state),
                       LANTERN_DESKTOP_COMMAND=str(launcher("lantern-app")),
                       LANTERN_HERD_STATE_DIR=str(state), LANTERN_TEAM_STATE_DIR=str(state),
                       LANTERN_TEAM_MAILBOX=str(ROOT / "bin/team_mailbox.py"))
@@ -592,9 +783,11 @@ def active_helper(terminal: dict, config: dict, binary: str | None = None) -> bo
     return str(Path(__file__).resolve()) in argv and "chat" in argv
 
 
-def record_start(state: Path, role: str) -> None:
-    field.write_json(state / (role + "-start.json"), {"terminal": os.environ.get("HC_TERMINAL_ID"),
-                     "pid": os.getpid(), "start": runtime.process_start(os.getpid())})
+def record_start(state: Path, role: str, config=None) -> None:
+    record = {"terminal": os.environ.get("HC_TERMINAL_ID"), "pid": os.getpid(), "start": runtime.process_start(os.getpid())}
+    if role == "chat":
+        record["kata"] = kata_settings(config or {})
+    field.write_json(state / (role + "-start.json"), record)
 
 
 def starting(terminal: dict, state: Path | None = None, role: str = "chat") -> bool:
@@ -980,8 +1173,9 @@ def open_home() -> dict:
     if not lock.acquire():
         raise RuntimeError("Lantern is already opening")
     try:
-        config = read_config(config_dir() / "helper.conf")
-        instance = instance_id(state)
+        preferences = config_dir().resolve()
+        config = read_config(preferences / "helper.conf")
+        instance = instance_id(state, preferences)
         inventory = json.loads(run([APP, "ls"]))
         terminals = core("terminal.list")["terminals"]
         record = field.read_json(state / "home.json", {})
@@ -1000,6 +1194,7 @@ def open_home() -> dict:
             if record.get("terminal") != home["address"]:
                 record = {"terminal": home["address"]}
             record["instance"] = instance
+            record["config"] = str(preferences)
             record["helper_binary"] = binary or (home.get("foreground") or {}).get("argv", [""])[0]
             run([HC, "label", home["address"], "lantern.instance=" + instance,
                  "lantern.helper=" + record["helper_binary"]])
@@ -1012,14 +1207,14 @@ def open_home() -> dict:
             if "herdr-kata.agent" in home.get("labels", {}):
                 labels.append("herdr-kata.agent=")
             run(labels)
-        argv = desktop_launch("chat", str(state), str(config_dir()))
+        argv = desktop_launch("chat", str(state), str(preferences))
         space = next((s for s in inventory["spaces"] if s["name"].lower() in {"lantern", "🔥 lantern"}
                       and not s.get("machine")), None)
         if space:
             made = app("tab.new", space=space["id"], name="Lantern", folder=str(state), argv=argv)
         else:
             made = app("space.new", name="lantern", tab="Lantern", folder=str(state), argv=argv)
-        record = dict(made, instance=instance, helper_binary=helper_binary)
+        record = dict(made, instance=instance, helper_binary=helper_binary, config=str(preferences))
         field.write_json(state / "home.json", record)
         run([HC, "label", made["terminal"], "lantern.desktop=home", "lantern.instance=" + instance,
              "lantern.helper=" + helper_binary])
@@ -1108,6 +1303,14 @@ def main() -> int:
             print(json.dumps(read_world().view))
         elif command == "open":
             print(json.dumps(open_home()))
+        elif command == "kata":
+            kata_command(args)
+        elif command == "kata-schedule":
+            import kata_runtime
+            kata_runtime.trust(state_dir(), args)
+        elif command == "kata-report":
+            import kata_runtime
+            kata_runtime.report(state_dir(), args)
         elif command == "chat":
             if args:
                 os.environ["LANTERN_DESKTOP_STATE_DIR"] = args[0]
@@ -1116,14 +1319,15 @@ def main() -> int:
         elif command in DESKTOP_VIEWS:
             if args:
                 os.environ["LANTERN_DESKTOP_STATE_DIR"] = args[0]
-            record_start(state_dir(), command)
+            state = state_dir()
+            record_start(state, command)
             os.environ["LANTERN_VIEW_SCOPE"] = "local"
-            record = field.read_json(state_dir() / "home.json", {})
+            record = field.read_json(state / "home.json", {})
             if record.get("pane"):
                 os.environ["HERDR_PANE_ID"] = record["pane"]
-            watch_readout(watcher_args(command, state_dir(), sys.executable))
+            watch_readout(watcher_args(command, state, sys.executable))
         else:
-            raise RuntimeError("Usage: lantern-app [open|install|tab-copy|snapshot|chat|field|system|usage|read-model]")
+            raise RuntimeError("Usage: lantern-app [open|install|tab-copy|snapshot|chat|kata|kata-schedule|kata-report|field|system|usage|read-model]")
         return 0
     except (RuntimeError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         print("lantern-app: " + field.clean(exc, 400), file=sys.stderr)

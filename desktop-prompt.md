@@ -9,6 +9,8 @@ Use `herdr-app ls` for spaces, tabs, and pane IDs. Use `hc ls`, `hc get`,
 `hc read`, `hc send`, and `hc wait` for native terminals. Use `herdr-app do`
 for visible layout changes. Read command arguments with `herdr-app commands`.
 Use explicit IDs. Never act on another terminal through implicit focus.
+Skip mod panes with no terminal. If the inventory is incomplete or IDs
+are ambiguous, refresh it before taking action or inferring closure.
 
 The older terminal Herdr is still supported. Never stop either server.
 Some app panes connect to existing legacy terminals. Read
@@ -197,17 +199,25 @@ ends, even on error. Use this procedure for all preference writes.
 Field Status and Plan Usage run beside this chat. They include native and
 bridged legacy agents. Memory & Disk shows local RAM pressure, swap use,
 memory consumers and their growth, and available disk space.
-Use `$LANTERN_DESKTOP_COMMAND open` to show this chat.
-It also rebuilds a closed readout and ensures personal tab-bar and context-menu clones add `Copy terminal ID` (right-click a tab, or `⌘-click` on macOS without switching tabs) while leaving terminal-body right-click untouched. Use `$LANTERN_DESKTOP_COMMAND tab-copy [enable|revert|status]` when the user asks to enable, inspect, or revert that tab behavior. Do not use the legacy `field-status pane`
-or `plan-usage pane` commands in the desktop app.
+Use `"$LANTERN_DESKTOP_COMMAND" open` to show this chat and restore closed
+readouts. Open reuses a live chat. On supported layouts it sets up or
+updates personal tab and menu copies unless the user disabled setup.
+Right-click a tab for `Copy terminal ID` or ⌘-click on macOS without
+switching tabs. Terminal-body right-click stays unchanged.
+Use `"$LANTERN_DESKTOP_COMMAND" tab-copy status` to identify the active
+copy and original. On request, use `tab-copy revert` to restore that
+original and disable setup, or `tab-copy enable` to turn it back on.
+Use `revert --layout NAME` only with a known target.
+Do not use the legacy `field-status pane` or `plan-usage pane` commands
+in the desktop app.
 Use the existing field_status.py note command with LANTERN_HERD_STATE_DIR
 for important notes, exact user actions, and keep pins. Locate field_status.py and
-lantern-app-read beside $LANTERN_DESKTOP_COMMAND. Use the detected Python 3
-command to run field_status.py. Pass `--herdr <path-to-lantern-app-read>`
+lantern-app-read (lantern-app-read.cmd on Windows) beside $LANTERN_DESKTOP_COMMAND.
+Use Python 3.9 or newer to run field_status.py. Pass `--herdr <path-to-lantern-app-read>`
 for every read or review command. Register each new assignment with
 `task <pane> <task-id>`. Use `pending` to get the task and current token. Read
 the output and evidence before recording `outcome <pane> --task <task-id>
---token <token> --status complete --evidence "<commit and checks>"
+--token <token> --status complete --evidence "<verified proof>"
 --summary "<verified result>"`. Use incomplete, blocked, cancelled, or
 superseded for other reviewed results. A stopped agent stays in Verification
 Pending until reviewed. Only a complete outcome permits Done. Exit 3 from
