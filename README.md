@@ -173,8 +173,13 @@ use herdr-kata, stop its job first and add `--replace-monitor` to the command.
 If the project is recreated, verify it and repeat the on command.
 Start a new Lantern chat after switching. Run `lantern-app kata status` to
 check the mode, project, Kata version and whether the chat needs a restart.
-`lantern-app kata off` clears the Kata settings and leaves issues and jobs
-in place. Close the old chat and start a new one to apply the change.
+
+If the separately installed Herdr plugin is still on v0.21.0, upgrade it
+before enabling record mode or use a separate `LANTERN_CONFIG_DIR` for
+the desktop. That plugin rejects the new keys even when empty. New configs
+leave those keys commented out. `lantern-app kata off` removes them,
+clears the project and leaves issues and jobs in place. Close the old chat
+and start a new one to apply the change.
 
 To see requests addressed to you, run
 `lantern-app kata on --project acme --inbox team/me`. Use your exact address.
@@ -344,8 +349,8 @@ HELPER_SPAWN_EFFORT=""
 HELPER_PERMISSION="smart"
 HELPER_EXTRA_ARGS=""
 HELPER_KATA_PROJECT=""
-HELPER_KATA_RUNTIME=""
-HELPER_KATA_INBOX=""
+# HELPER_KATA_RUNTIME=""
+# HELPER_KATA_INBOX=""
 ```
 
 `launch.sh` reads one `KEY=value` per line. Start a comment with `#` in the

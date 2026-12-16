@@ -202,8 +202,8 @@ It also rebuilds a closed readout and ensures personal tab-bar and context-menu 
 or `plan-usage pane` commands in the desktop app.
 Use the existing field_status.py note command with LANTERN_HERD_STATE_DIR
 for important notes, exact user actions, and keep pins. Locate field_status.py and
-lantern-app-read beside $LANTERN_DESKTOP_COMMAND. Use the detected Python 3
-command to run field_status.py. Pass `--herdr <path-to-lantern-app-read>`
+lantern-app-read (lantern-app-read.cmd on Windows) beside $LANTERN_DESKTOP_COMMAND.
+Use the detected Python 3 command to run field_status.py. Pass `--herdr <path-to-lantern-app-read>`
 for every read or review command. Register each new assignment with
 `task <pane> <task-id>`. Use `pending` to get the task and current token. Read
 the output and evidence before recording `outcome <pane> --task <task-id>

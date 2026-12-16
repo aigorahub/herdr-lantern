@@ -356,7 +356,7 @@ class DesktopTests(unittest.TestCase):
                     desktop.kata_command(["doctor"])
                     self.assertEqual(set(seen), {"sh.exe", "kata.exe", "hc.exe"})
                     desktop.kata_command(["off"])
-                    self.assertIn(b'HELPER_KATA_RUNTIME=""', conf.read_bytes())
+                    self.assertEqual(conf.read_bytes(), b'HELPER_KATA_PROJECT=""\r\n')
                     os.environ["LANTERN_HC_BIN"] = str(root / "custom.exe")
                     (root / "custom.exe").touch()
                     self.assertEqual(kata_runtime.windows_tool("hc"), str(root / "custom.exe"))
@@ -373,6 +373,8 @@ class DesktopTests(unittest.TestCase):
 
     @patch("kata_runtime.windows_tool", lambda name: name)
     def test_kata_switch(self):
+        from onboard_apply import apply
+
         real_run = subprocess.run
         calls = []
         project = dict(name="acme", uid="p", active=True)
@@ -405,6 +407,9 @@ class DesktopTests(unittest.TestCase):
             conf = Path(tmp) / "helper.conf"
             self.kata("off")
             self.assertFalse(conf.exists())
+            apply(conf, "", "", "")
+            for key in ("HELPER_KATA_RUNTIME", "HELPER_KATA_INBOX", "HELPER_KATA_PROJECT_UID"):
+                self.assertNotIn(key.encode(), [line.partition(b"=")[0] for line in conf.read_bytes().splitlines()])
             original = b'HELPER_SPAWN_KIND="codex"\r\nHELPER_KATA_PROJECT="monitor"\r\nHELPER_KATA_RUNTIME=""\r\n'
             conf.write_bytes(original)
             which.return_value = None
@@ -440,6 +445,7 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual((settings["HELPER_KATA_PROJECT"], settings["HELPER_KATA_RUNTIME"]), ("", ""))
             self.assertEqual(settings["HELPER_KATA_PROJECT_UID"], "")
             self.assertNotIn(b"HELPER_KATA_INBOX=", conf.read_bytes())
+            self.assertEqual(conf.read_bytes(), b'HELPER_SPAWN_KIND="codex"\r\nHELPER_KATA_PROJECT=""\r\n')
             for save_after in ("lantern-config", "onboard"):
                 with self.subTest(save_after=save_after):
                     conf.write_bytes(b'HELPER_MODEL="one"\n')
@@ -496,6 +502,7 @@ class DesktopTests(unittest.TestCase):
             self.assertIn(b'HELPER_KATA_INBOX="team/me"\r\n', conf.read_bytes())
             self.kata("off")
             self.assertEqual(desktop.read_config(conf)["HELPER_KATA_INBOX"], "")
+            self.assertEqual(conf.read_bytes(), b'HELPER_KATA_PROJECT=""\r\n')
 
     def test_kata_status(self):
         real_run = subprocess.run
@@ -536,6 +543,13 @@ class DesktopTests(unittest.TestCase):
             desktop.field.write_json(state / "chat-start.json", dict(terminal="t1", project_uid="old",
                                      kata=dict(project="acme", runtime="lantern")))
             self.assertIn("project changed", self.kata("status"))
+            start = dict(terminal="t1", project_uid="new", pid=os.getpid(), start=desktop.runtime.process_start(os.getpid()),
+                         kata=dict(project="acme", runtime="lantern"))
+            desktop.field.write_json(state / "chat-start.json", start)
+            home["foreground"]["pid"] = os.getpid()
+            self.assertIn("chat: current", self.kata("status"))
+            desktop.field.write_json(state / "chat-start.json", dict(start, start="stale"))
+            self.assertIn("restart", self.kata("status"))
             home["state"] = "exited"
             self.assertIn("chat: unknown", self.kata("status"))
             home["state"] = "live"

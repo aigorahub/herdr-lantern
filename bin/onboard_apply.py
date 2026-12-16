@@ -31,7 +31,7 @@ def config_lock(conf: Path):
         lock.close()
 
 
-def edit_config(conf: Path, pairs: dict[str, str], guard=None, *, shell="sh") -> None:
+def edit_config(conf: Path, pairs: dict[str, str], guard=None, *, shell="sh", remove=()) -> None:
     with config_lock(conf):
         original = conf.read_bytes() if conf.exists() else None
         # Only the lock owner can publish. A shell that outlives this process
@@ -39,17 +39,22 @@ def edit_config(conf: Path, pairs: dict[str, str], guard=None, *, shell="sh") ->
         with tempfile.TemporaryDirectory(dir=conf.parent) as directory:
             draft = Path(directory) / "helper.conf"
             source = original if original is not None else (ROOT / "helper.conf.example").read_bytes()
+            if remove:
+                keys = tuple(key.encode() + b"=" for key in remove)
+                source = b"\n".join(line for line in source.split(b"\n") if not line.startswith(keys))
             draft.write_bytes(source)
             if guard:
                 guard(draft)
             script = '. "$1" && helper_parse_conf "$2" || exit 1; shift; '
+            if sys.platform != "win32" and "HELPER_KATA_PROJECT" in pairs:
+                script = "export LC_ALL=C; " + script
             if pairs:
                 script += 'helper_conf_set_keys "$@"'
             subprocess.run([shell, "-c", script, "onboard", (ROOT / "lib.sh").as_posix(),
                             draft.as_posix(), *(arg for pair in pairs.items() for arg in pair)], check=True)
-            if pairs and b"\r\n" in source:
+            if pairs and b"\r\n" in (original or source):
                 draft.write_bytes(draft.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
-            if pairs or original is None:
+            if pairs or remove or original is None:
                 # A manual editor does not take apply.lock.
                 if (conf.read_bytes() if conf.exists() else None) != original:
                     raise RuntimeError("helper.conf changed during the edit. Retry with the new settings.")

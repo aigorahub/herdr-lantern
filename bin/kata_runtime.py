@@ -78,7 +78,7 @@ def bind(state: Path, project: str, expected_uid=None) -> str:
     return target
 
 
-def configured(path):
+def configured(path, *, tracked=False):
     if not path.exists():
         return False
     keys = (b"HELPER_KATA_PROJECT", b"HELPER_KATA_RUNTIME")
@@ -89,15 +89,24 @@ def configured(path):
             if len(value) >= 2 and value[:1] in (b'"', b"'") and value[:1] == value[-1:]:
                 value = value[1:-1]
             values[key] = value.strip() if key == b"HELPER_KATA_PROJECT" else value
-    return any(values.values())
+    # A tracked chat needs a parse error if a broken file lost all its Kata keys.
+    return any(values.values()) or (tracked and not values)
 
 
-def home_settings(state: Path, *, check_opt_in=False) -> dict:
-    config = field.read_json(state / "home.json", {}).get("config")
+def home_settings(state: Path, *, check_opt_in=False, tracked=False, fallback=False) -> dict:
+    try:
+        config = field.read_json(state / "home.json", {}).get("config")
+    except (OSError, ValueError):
+        if not fallback:
+            raise
+        directory = desktop.config_dir()
+        if not (directory / "helper.conf").is_file():
+            raise
+        config = str(directory)
     if not isinstance(config, str) or not config.strip():
         return {}
     path = Path(config) / "helper.conf"
-    if check_opt_in and not configured(path):
+    if check_opt_in and not configured(path, tracked=tracked):
         return {}
     return read_settings(path)
 
@@ -109,7 +118,7 @@ def task_project(state: Path, binary: str, task: dict) -> str:
         start = desktop.read_state(state / "chat-start.json")
         bound = start.get("project")
         unbound = not bound and not task.get("project")
-        settings = home_settings(state, check_opt_in=unbound)
+        settings = home_settings(state, check_opt_in=unbound, fallback=unbound)
         if not settings and not unbound:
             raise ValueError("Missing Kata configuration")
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):

@@ -698,7 +698,7 @@ def kata_display(state_dir: Path, binary: str) -> tuple[str | None, bool | None,
 
     if desktop.reads(binary):
         try:
-            settings = kata_runtime.home_settings(state_dir)
+            settings = kata_runtime.home_settings(state_dir, check_opt_in=True, tracked=tracked_chat(state_dir, binary))
             project = settings.get("HELPER_KATA_PROJECT", "")
             mode = settings.get("HELPER_KATA_RUNTIME", "")
             if mode not in ("", "lantern") or (mode and not project.strip()):

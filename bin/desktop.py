@@ -160,7 +160,8 @@ def bridge(terminal: dict) -> tuple[str, str] | None:
 def reads(binary: str) -> bool:
     """Whether a readout's Herdr command is this checkout's desktop reader."""
     try:
-        return Path(binary).resolve() == READER.resolve()
+        path = Path(binary).resolve()
+        return path == READER.resolve() or (READER.suffix == ".cmd" and path == READER.with_suffix("").resolve())
     except (OSError, RuntimeError):
         return False
 
@@ -408,10 +409,13 @@ def read_config(path: Path, *, inherit_project=True, shell="sh") -> dict[str, st
     # The legacy parser is the configuration contract for both backends.
     # The legacy chat may inherit a project from its launching shell.
     fallback = "$HELPER_KATA_PROJECT" if inherit_project else ""
+    # BSD tr rejects ANSI bytes in a UTF-8 locale before we can decode each setting.
     script = (f'project={fallback}; unset HELPER_KATA_RUNTIME HELPER_KATA_PROJECT HELPER_KATA_PROJECT_UID HELPER_KATA_INBOX; '
               '. "$1"; helper_parse_conf "$2" || exit 1; '
               '[ -n "$HELPER_KATA_RUNTIME" ] || HELPER_KATA_PROJECT=${HELPER_KATA_PROJECT-$project}; '
               'printf "%s\\0" ' + " ".join('"$' + key + '"' for key in keys))
+    if sys.platform != "win32":
+        script = "export LC_ALL=C; " + script
     values = run([shell, "-c", script, "lantern-config", str(ROOT / "lib.sh"), str(path)], config_output=True).split("\0")
     return dict(zip(keys, values))
 
@@ -421,7 +425,7 @@ def kata_settings(config):
 
 
 def kata_chat_status(config):
-    from kata_runtime import Kata, executable
+    from kata_runtime import Kata, bound_helper, executable
 
     try:
         state = state_dir()
@@ -443,6 +447,8 @@ def kata_chat_status(config):
                 uid = Kata.local(saved["project"], 5).resolve_project()
                 if start.get("project_uid") != uid or (config.get("HELPER_KATA_PROJECT_UID") or uid) != uid:
                     return "project changed. Verify the project and restart the chat"
+                if not bound_helper(terminal, home.get("helper_binary"), start):
+                    return "restart the Lantern chat"
             return "current"
     except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
         pass
@@ -526,15 +532,9 @@ def kata_command(args):
         return
     if args == ["off"]:
         if conf.exists():
-            changes = {"HELPER_KATA_PROJECT": "", "HELPER_KATA_RUNTIME": ""}
-
-            def clear_optional(path):
-                config = read_settings(path, inherit_project=True)
-                for key in ("HELPER_KATA_INBOX", "HELPER_KATA_PROJECT_UID"):
-                    if config.get(key):
-                        changes[key] = ""
-
-            edit_config(conf, changes, clear_optional, shell=executable("sh"))
+            # The v0.21.0 plugin rejects unknown keys even when their values are empty.
+            edit_config(conf, {"HELPER_KATA_PROJECT": ""}, shell=executable("sh"),
+                        remove=("HELPER_KATA_RUNTIME", "HELPER_KATA_INBOX", "HELPER_KATA_PROJECT_UID"))
         kata_print("mode: off · project: - · start a new Lantern chat")
         return
     options = args[3:]

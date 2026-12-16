@@ -209,10 +209,12 @@ for guide in README.md howto.html docs/index.html; do
         example {
             sub(/^.*<pre>/, "")
             end = sub(/<\/pre>.*$/, "")
+            if (/^HELPER_KATA_(RUNTIME|INBOX|PROJECT_UID)=/) exit 1
+            sub(/^# HELPER_KATA_/, "HELPER_KATA_")
             print
             if (end) exit
         }
-    ' "$root/$guide" >"$tmp"
+    ' "$root/$guide" >"$tmp" || fail "$guide must comment out desktop-only keys for the v0.21.0 plugin"
     (
         HELPER_KATA_PROJECT=missing
         HELPER_KATA_RUNTIME=missing

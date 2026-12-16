@@ -309,6 +309,20 @@ class FieldStatusTests(unittest.TestCase):
             status.write_json(state / "home.json", {"config": tmp})
             reader = str(desktop.READER)
             self.assertIsNone(status.kata_schedules(state, reader, 5))
+            (state / "helper.conf").write_bytes((BIN.parent / "helper.conf.example").read_bytes())
+            schedules = status.ScheduleFeed(lambda: status.kata_schedules(state, reader, 5, schedules))
+            projects = schedules.projects = status.ProjectFeed(state, reader, 5)
+            inbox = schedules.inbox = status.InboxFeed(state, reader, 5)
+            for _ in range(2):
+                for feed in (schedules, projects, inbox):
+                    feed.update()
+                    self.assertIsNone(feed.rows)
+            world = desktop.World({}, dict(tabs=[], agents=[], workspaces=[]), {})
+            with patch.object(sys, "argv", ["field", "--state-dir", tmp, "--herdr", reader, "refresh"]), \
+                    patch.object(desktop, "read_world", return_value=world), redirect_stdout(io.StringIO()):
+                self.assertEqual(status.main(), 0)
+            run.assert_not_called()
+            (state / "helper.conf").write_bytes(b'HELPER_KATA_PROJECT="sample"\n')
             with patch.object(desktop, "read_config", side_effect=RuntimeError("invalid helper.conf")):
                 self.assertIsNone(status.kata_schedules(state, reader, 5))
             for project in ("", "   "):
@@ -1249,8 +1263,11 @@ class MonitorTests(unittest.TestCase):
                     redirect_stderr(io.StringIO()):
                 return status.main()
 
-        for broken in (False, True):
-            if broken:
+        for broken in ("missing", "chat", "home"):
+            if broken == "home":
+                status.write_json(start, dict(terminal="t1", kata=dict(project="", runtime="")))
+                (self.state / "home.json").write_text("{")
+            elif broken == "chat":
                 start.write_text("{")
             else:
                 start.unlink()
@@ -1283,7 +1300,7 @@ class MonitorTests(unittest.TestCase):
                 for ref in ("abcd", "k3x9"):
                     self.assertEqual(" · " + ref in output.getvalue(), enabled)
 
-    def proof_review(self):
+    def proof_review(self, reader=None):
         # Each proof scenario represents a distinct close of the same issue.
         self.now += 2
         pane = "w3:p1"
@@ -1294,13 +1311,15 @@ class MonitorTests(unittest.TestCase):
         reply = dict(kata_api_version=1, project_uid="p", issue=issue)
 
         def show(argv, **kwargs):
+            if reader and reader in argv and argv[-1] == "list":
+                return subprocess.CompletedProcess(argv, 0, json.dumps(dict(result=world.view)))
             if argv[0] == "sh" or argv[1] in ("health", "projects"):
                 return self.command(argv, **kwargs)
             self.assertEqual(argv, ["kata", "--project=sample", "show", "k3x9", "--json"])
             return subprocess.CompletedProcess(argv, 0, json.dumps(reply).encode())
 
         def run(*args):
-            argv = ["field", "--state-dir", str(self.state), "--herdr", str(self.desktop.READER), *args]
+            argv = ["field", "--state-dir", str(self.state), "--herdr", reader or str(self.desktop.READER), *args]
             with patch.object(sys, "argv", argv), patch.object(self.desktop, "read_world", return_value=world), \
                     patch.object(subprocess, "run", show), redirect_stderr(io.StringIO()) as err, \
                     redirect_stdout(io.StringIO()) as out:
@@ -1328,6 +1347,13 @@ class MonitorTests(unittest.TestCase):
 
         self.assertEqual(run("task", pane, "k3x9"), (0, ""))
         return reply, outcome
+
+    def test_windows_desktop_readers_both_require_close_evidence(self):
+        with patch.object(self.desktop, "READER", BIN / "lantern-app-read.cmd"):
+            for name in ("lantern-app-read.cmd", "lantern-app-read"):
+                with self.subTest(name):
+                    _, outcome = self.proof_review(str(BIN / name))
+                    outcome("verified locally", error="no comparable proof")
 
     def test_complete_rejects_unknown_api_and_replaced_project_or_issue(self):
         reply, outcome = self.proof_review()
