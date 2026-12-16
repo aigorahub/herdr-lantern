@@ -230,6 +230,33 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(world.server, desktop.server_identity(2))
         self.assertEqual([agent["pane_id"] for agent in world.view["agents"]], ["p1"])
 
+    def test_mod_pane_with_null_terminal_is_not_queried_or_counted_as_a_terminal(self):
+        inventory = self.inventory()
+        mod = {"pane": "p-mod", "terminal": None, "mod": "changes"}
+        inventory["spaces"][0]["tabs"][0]["terminals"].insert(0, mod)
+        with patch.object(self, "inventory", return_value=inventory), \
+                patch.object(desktop.subprocess, "run", side_effect=self.core_replies()):
+            world = desktop.read_world()
+            self.assertEqual([pane["pane_id"] for pane in world.view["panes"]], ["p1", "p2"])
+            self.assertIsNone(desktop.locate(inventory, None))
+            self.assertEqual(desktop.locate(inventory, "t1")[2]["pane"], "p1")
+            # An incomplete terminal row must still fail the read.
+            del mod["mod"]
+            with self.assertRaises(RuntimeError):
+                desktop.read_world()
+
+    def test_desktop_reads_utf8_paths_when_system_encoding_is_ansi(self):
+        path = "C:/Users/Renée/🔥\u2028logs"
+
+        def reply(argv, **kwargs):
+            output = path if argv[1:] == ["ls"] else json.dumps({"id": 1, "result": {"cwd": path}}, ensure_ascii=False)
+            decoded = output.encode("utf-8").decode(kwargs.get("encoding") or "cp1252")
+            return subprocess.CompletedProcess(argv, 0, decoded, "")
+
+        with patch.object(desktop.subprocess, "run", side_effect=reply):
+            self.assertEqual(desktop.run([desktop.APP, "ls"]), path)
+            self.assertEqual(desktop.core("terminal.get", terminal="t1")["cwd"], path)
+
     def test_finished_pane_is_left_out_and_an_unknown_terminal_still_fails_the_read(self):
         inventory = self.inventory()
         inventory["spaces"][0]["tabs"].append({"id": "tab2", "name": "ended", "terminals": [
@@ -1195,6 +1222,145 @@ export default class TerminalsBar extends View {
             self.assertFalse((home / "mods/my-menu").exists())
             self.assertFalse((home / "mods/my-tabs").exists())
             self.assertFalse((home / "layouts/my-main.json").exists())
+
+    def test_tab_copy_recognizes_personal_inline_menu_mod_without_repatching(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            home, state = root / "herdr-app", root / "state"
+            state.mkdir()
+            self.seed_herdr_app_home(home)
+            (home / "layouts/my-main.json").write_text(json.dumps({
+                "id": "root",
+                "cloned_from": {"name": "main", "version": "0.1.15"},
+                "type": "row",
+                "children": [
+                    {"id": "work", "type": "column", "children": [
+                        {"id": "tabs", "type": "block", "content": {"mod": "my-tabs"}},
+                    ]},
+                ],
+            }))
+            (home / "mods/my-tabs").mkdir()
+            (home / "mods/my-tabs/main.js").write_text("""import { View, div } from "gpui-kit";
+import { spaces, panes, run, openOverlay, window, notify } from "herdr";
+function tabAddress(tabId) {
+  const own = panes().filter(p => p.tab === tabId && p.terminal);
+  return (own.find(p => p.focused) ?? own[0])?.terminal ?? null;
+}
+function copyAddress(tabId, cx) {
+  const address = tabAddress(tabId);
+  if (!address) return;
+  cx.write_to_clipboard(address);
+  notify({ title: `Copied ${address}` });
+}
+export default class Tabs extends View {
+  render() {
+    const space = spaces()[0];
+    const item = (c) => div()
+      .on_mouse_down("left", (e, cx) => { cx.stop_propagation(); if (e.modifiers.platform) { copyAddress(c.id, cx); return; } })
+      .on_mouse_down("right", (_e, cx) => { cx.stop_propagation(); openOverlay({ mod: "my-menu", kind: "popup", width: 200, props: { tab: "tab", target: { id: c.id, space: space.id } } }); });
+    return div().children((space?.tabs ?? []).map(item));
+  }
+}
+""", encoding="utf-8")
+            (home / "mods/my-menu").mkdir()
+            menu = home / "mods/my-menu/main.js"
+            menu.write_text("""import { View, div } from "gpui-kit";
+import { run, props, closeOverlay, panes, notify } from "herdr";
+function items(p, git) {
+  const tg = p?.target ?? {};
+  switch (p?.tab) {
+    case "tab": {
+      const own = panes().filter((pane) => pane.tab === tg.id && pane.terminal);
+      const address = (own.find((pane) => pane.focused) ?? own[0])?.terminal;
+      return [
+        ...(address ? [["Copy terminal ID", "copy", { address }]] : []),
+        ["Rename", "tab.rename", { id: tg.id }],
+        ["Close", "tab.close", { id: tg.id }],
+      ];
+    }
+    case "space":
+      return [];
+    default:
+      return [];
+  }
+}
+function shortcut(name, args) {
+  if (name === "copy") return "⌘ click";
+  return "";
+}
+export default class Menu extends View {
+  choose(i, cx) {
+    const it = items(props(), this.git)[i];
+    if (!it) return;
+    closeOverlay(props()?.overlay);
+    if (it[1] === "copy") { cx.write_to_clipboard(it[2].address); notify({ title: `Copied ${it[2].address}` }); }
+    else run(it[1], it[2]);
+  }
+  render() {
+    const list = items(props(), this.git);
+    return div().on_key_down((e, cx) => { if (e.key === "enter") this.choose(this.at, cx); })
+      .children(list.map((it, i) => div().on_click((_e, cx) => this.choose(i, cx))));
+  }
+}
+""", encoding="utf-8")
+            active = {"layout": "my-main", "errors": []}
+
+            def fake_run(argv, timeout=15):
+                if argv == [desktop.APP, "status"]:
+                    return json.dumps(active)
+                raise AssertionError(argv)
+
+            stale = desktop.tab_copy.tab_copy_status(state, fake_run, desktop.APP, home=home)
+            self.assertFalse(stale["enabled"])
+            self.assertTrue(stale["needs_update"])
+            self.assertEqual(stale["original_layout"], "main")
+            old = menu.read_text(encoding="utf-8")
+            bound = desktop.tab_copy.patch_menu_js(old)
+            self.assertEqual(bound.count("Copy terminal ID"), 1)
+            menu.write_text(bound, encoding="utf-8")
+            status = desktop.tab_copy.tab_copy_status(state, fake_run, desktop.APP, home=home)
+            self.assertTrue(status["enabled"])
+            self.assertEqual(status["original_layout"], "main")
+            self.assertEqual(status["revert_command"], "herdr-app do layout.switch --name main")
+            enabled = desktop.tab_copy.enable_tab_copy(state, fake_run, self.fail, desktop.APP, home=home)
+            self.assertEqual(enabled["status"], "already_enabled")
+            self.assertEqual(desktop.tab_copy.auto_enable_tab_copy(state, fake_run, self.fail, desktop.APP, home=home), [])
+
+    def test_tab_copy_patches_braced_tab_case_with_preamble(self):
+        source = """import { View, div } from "gpui-kit";
+import { run, props, closeOverlay, window, panes } from "herdr";
+function items(p, git) {
+  const tg = p?.target ?? {};
+  switch (p?.tab) {
+    case "tab": {
+      const canClose = Boolean(tg.id);
+      return [
+        ["Rename", "tab.rename", { id: tg.id }],
+        ...(canClose ? [["Close", "tab.close", { id: tg.id }]] : []),
+      ];
+    }
+    default:
+      return [];
+  }
+}
+function shortcut(name, args) {
+  return "";
+}
+export default class Menu extends View {
+  choose(i, cx) {
+    const it = items(props(), this.git)[i];
+    if (!it) return;
+    closeOverlay(props()?.overlay);
+    run(it[1], it[2]);
+  }
+}
+"""
+        patched = desktop.tab_copy.patch_menu_js(source)
+        self.assertTrue(desktop.tab_copy.is_menu_mod_patched(patched))
+        self.assertIn("const canClose = Boolean(tg.id);", patched)
+        self.assertIn("const address = tabAddress(tg.id);", patched)
+        self.assertIn('"Copy terminal ID"', patched)
+        self.assertEqual(desktop.tab_copy.patch_menu_js(patched), patched)
 
     def test_tab_copy_open_reports_a_desktop_timeout_as_a_notice(self):
         with tempfile.TemporaryDirectory() as tmp:

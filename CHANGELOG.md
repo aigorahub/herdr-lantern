@@ -10,6 +10,13 @@ All notable changes to Lantern, by Elves are documented here.
   Command-click copies it without switching tabs. Lantern uses copies
   of the layout and its mods. The tab-copy command restores the original.
 
+### Fixed
+
+- Herdr Desktop now recognizes personal Copy terminal ID menus and upgrades
+  older menus so a disappearing copy row cannot change which action runs.
+  Lantern skips mod panes without terminals and reads Unicode paths correctly
+  on Windows. Thanks to @nicksainato (#134).
+
 ## [0.21.0] - 2026-12-12
 
 ### Added
