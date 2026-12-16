@@ -53,21 +53,20 @@ def view(state_dir: Path, name: str, now: datetime, colors: bool, width: int) ->
     lines = [stamp if len(stamp) <= width else field.eastern(now).strftime("%b %d %I:%M %p ET"), "",
              field.color(f"Decisions for {name}", "purple", colors)]
     try:
-        decisions = load(state_dir / FILE)
-    except (OSError, ValueError):
+        # Deep nesting and times near the calendar's ends fail here; the watcher must keep running.
+        decisions = [(item["ask"], " · ".join(filter(None, (item["from"], since_text(item["since"], now)))))
+                     for item in load(state_dir / FILE)]
+    except (OSError, ValueError, OverflowError, RecursionError):
         lines.append(field.color(UNREADABLE, "red", colors))
         return "\n".join(lines) + "\n"
     if not decisions:
         lines.append("Nothing needs you")
-    for number, decision in enumerate(decisions, 1):
+    for number, (ask, detail) in enumerate(decisions, 1):
         prefix = f"{number}. "
         indent = " " * len(prefix)
-        for part in field.wrap_cells(decision["ask"], width - len(prefix)):
+        for part in field.wrap_cells(ask, width - len(prefix)):
             lines.append(prefix + part)
             prefix = indent
-        detail = since_text(decision["since"], now)
-        if decision["from"]:
-            detail = decision["from"] + " · " + detail
         lines.append(indent + detail)
     return "\n".join(lines) + "\n"
 
@@ -104,7 +103,7 @@ class Person:
             try:
                 name = kata_runtime.read_settings(path).get(SETTING, "")
             except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
-                name = ""  # An unreadable config keeps the full view, as before this setting existed.
+                return self.name  # Keep the last view and read again next time.
             self.stamp, self.name = stamp, field.clean(name, 40)
         return self.name
 

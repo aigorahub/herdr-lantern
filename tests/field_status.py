@@ -877,6 +877,9 @@ class DecisionsTests(unittest.TestCase):
             "blank ask": (json.dumps({"decisions": [{"id": "a", "ask": " \x1b ", "since": since}]}), False),
             "bad from": (json.dumps({"decisions": [{"id": "a", "ask": "Approve", "since": since, "from": 3}]}), False),
             "not utf-8": (b"\xff\xfe", False),
+            "since at the calendar's edge": (json.dumps({"decisions": [
+                {"id": "a", "ask": "Approve", "since": "0001-01-01T00:00:00+14:00"}]}), False),
+            "deeply nested": ('{"decisions": ' + "[" * 100000, False),
             "directory": (True, False),
         }
         for name, (content, nothing) in cases.items():
