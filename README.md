@@ -2,7 +2,7 @@
 
 ![Lantern, illuminating your herd](assets/lantern-banner.jpeg)
 
-**v0.21.0** is a [Herdr](https://herdr.dev) plugin (`aigora.lantern`).
+**v0.22.0** is a [Herdr](https://herdr.dev) plugin (`aigora.lantern`).
 
 From the team that brought you [Elves](https://github.com/aigorahub/elves).
 
@@ -124,7 +124,9 @@ status reporting. Restart an existing Claude chat to load these hooks.
 Desktop readouts currently show local spaces. They omit remote app spaces
 and keep local work visible. The legacy plugin keeps its remote support.
 Use `LANTERN_CONFIG_DIR` to select another helper configuration directory.
-Use `LANTERN_DESKTOP_STATE_DIR` to select separate private desktop state.
+Lantern resolves a relative path from the folder where you run `open`.
+Use the same directory for the configuration commands and `open`.
+Give each configuration its own private `LANTERN_DESKTOP_STATE_DIR`.
 The checkout must stay available while its desktop sessions run.
 
 Field Status and Plan Usage include the agents whose panes sit in a tab of a
@@ -142,44 +144,63 @@ plugin supplies its own config and state paths. Both read spawn defaults
 from the shared `helper.conf` by default. Legacy Field Status notes, Keep
 pins and team mailbox state stay with the legacy plugin.
 
-For a recurring monitor with herdr-kata, leave `HELPER_KATA_RUNTIME` empty and set `HELPER_KATA_PROJECT` in
-`helper.conf` to a Kata project enrolled in herdr-kata with a
-`default_checkout`. This requires a herdr-kata release supporting
-`persistent_agent`. The setting takes effect the next time the desktop chat starts,
-and the helper must report its status to herdr-core.
-Lantern uses one Kata job for its packs and removes it when monitoring stops.
-Kata owns the schedule. The herdr-kata worker delivers the wake. The job
-forbids overlap and selects only the latest missed run. A run record alone
-does not confirm delivery. In this mode Field Status only observes work. With the project set, desktop Field Status uses the Kata CLI
-once a minute to list enabled schedules, any project pause, and the creation
-time (ET) and status of each wake job’s latest run. Field Status reads these
-results together when Kata includes them in the job list. Older versions
-of Kata may require a separate read for each job. Windows needs `kata.exe` on
-`PATH`. If the read fails, SCHEDULES shows `unknown: Kata did not answer`.
-After upgrading, run `lantern-app open` to give an existing home its config path.
-If the chat dies without stopping, the job stays in Kata and its runs end not delivered
-(nothing is typed anywhere) until the chat is reopened and adopts it, or the user
-deletes or pauses it with `kata cron job delete` or Kata’s own tools.
-Leave the setting empty to keep the existing behavior.
-Turning the setting off does not remove an existing job; ask the chat to stop
-monitoring first, or delete the job in Kata.
+### Optional Kata integration
 
-To use Kata as your desktop project record, run
-`lantern-app kata on --project acme` with the name of an existing local
-project. Lantern checks the selected local daemon and saves the project UID
-in `HELPER_KATA_PROJECT_UID` and the name in
-`HELPER_KATA_PROJECT` with `HELPER_KATA_RUNTIME="lantern"`. If you already
-use herdr-kata, stop its job first and add `--replace-monitor` to the command.
-If the project is recreated, verify it and repeat the on command.
-Start a new Lantern chat after switching. Run `lantern-app kata status` to
-check the mode, project, Kata version and whether the chat needs a restart.
+Kata is off by default. With the project and runtime empty, Field Status
+makes no Kata calls and reviews stay local. Only the desktop uses these
+settings. Install the Kata CLI on `PATH` for either mode. On Windows use
+`kata.exe` and keep Git Bash’s `sh.exe` and `hc.exe` on `PATH`.
 
-If the separately installed Herdr plugin is still on v0.21.0, upgrade it
-before enabling record mode or use a separate `LANTERN_CONFIG_DIR` for
-the desktop. That plugin rejects the new keys even when empty. New configs
-leave those keys commented out. `lantern-app kata off` removes them,
-clears the project and leaves issues and jobs in place. Close the old chat
-and start a new one to apply the change.
+**Before upgrading a shared config**, check the separately installed
+Herdr plugin. Lantern 0.21.0 rejects the new desktop keys even when empty.
+Upgrade the plugin or use a separate `LANTERN_CONFIG_DIR` for the desktop
+before enabling record mode. New configs leave these keys commented out.
+
+#### Track a local project
+
+Replace `acme` with the name of an existing project on a ready local Kata
+daemon. Use a dedicated project and separate desktop state on each machine.
+
+```sh
+lantern-app kata on --project acme
+lantern-app kata status
+```
+
+Lantern saves the project name and UID in `HELPER_KATA_PROJECT` and
+`HELPER_KATA_PROJECT_UID` and sets `HELPER_KATA_RUNTIME="lantern"`.
+If you already use herdr-kata, stop its job first and add
+`--replace-monitor` to the on command. Lantern cannot stop that job for you.
+
+Start a new chat after switching. Running `lantern-app open` while the old
+chat is live reuses it. Exit the helper first, then run `lantern-app open`.
+Check `lantern-app kata status` for the mode, project, CLI version and chat
+state. If the project is recreated, verify it and run the on command again.
+
+To disable tracking, run `lantern-app kata off` and start a new chat.
+This clears the project and removes the desktop-only assignments from
+`helper.conf`. Existing issues and jobs stay in Kata. Pause or delete
+recurring tasks separately if you want delivery to stop.
+
+#### Existing herdr-kata monitor
+
+For the external monitor, set only `HELPER_KATA_PROJECT` in `helper.conf`
+and leave the runtime empty. Enroll the project in herdr-kata with a
+`default_checkout` and a worker that supports `persistent_agent`. Start a
+new chat with a helper that reports status to herdr-core. Lantern uses one
+job for unfinished work. The worker delivers wakes, forbids overlap and
+selects only the latest missed run. Field Status only observes this mode.
+A run record alone does not confirm delivery. If the chat dies, reopen it
+to adopt the job or pause or delete the job in Kata. Ask the chat to stop
+monitoring before turning the setting off.
+
+With a project set in either mode, desktop Field Status checks for enabled
+schedules, a project pause and each wake job’s latest run time (ET) and
+status every minute. It uses the job list when available. Older versions
+of Kata may require a separate read per job. A failed read shows
+`unknown: Kata did not answer`. After upgrading, run `lantern-app open`
+to give an existing home its config path.
+
+#### Requests and project status in record mode
 
 To see requests addressed to you, run
 `lantern-app kata on --project acme --inbox team/me`. Use your exact address.
@@ -209,15 +230,19 @@ fails, Lantern stops. When a request needs several new assignments, Lantern
 groups them under a parent. A row showing `3/5` means three of its five
 children are closed. Lantern closes the parent when all are done.
 
-Use one local Kata daemon, with a separate desktop state directory on each
-machine. Replicas and other execution policies cannot deliver wakes.
+#### Wakes and recurring tasks in record mode
 
-The helper must report `idle` to Herdr between turns. Lantern installs a
+Wakes require local execution in `all` mode on an unpaused project.
+Replicas cannot deliver wakes.
+
+The original helper must be in the foreground and report `idle` to Herdr
+between turns. Lantern installs a
 Stop hook for Claude Code on macOS and Linux in Kata record mode.
 Native Windows Claude and other helpers need their own integration to
-report `idle`. Wakes stay blocked without that report. A `done` status cannot trigger a wake.
+report `idle`. Wakes stay blocked without that report.
+A `done` status cannot trigger a wake.
 
-For unfinished work the chat creates one every-minute job. Field Status
+For unfinished recurring work the chat creates one every-minute job. Field Status
 records the run in Kata before typing a fixed wake into its own idle,
 reporting chat. It skips busy and missed minutes. Closing Field Status
 pauses wakes until `lantern-app open`. Disable the job in Kata to stop
@@ -247,6 +272,8 @@ and shows the state, next due time (ET), pending count and newest child’s
 full issue ID. A `+` means there may be more pending. You can see these
 details even with only `HELPER_KATA_PROJECT` set.
 
+#### Completing tracked work
+
 In Kata record mode, the chat finds or creates a Kata issue per
 assignment. Desktop Field Status shows its short ID beside stopped
 work, or a temporary work key if registration failed. Kata receives the
@@ -258,7 +285,7 @@ Lantern checks the labeled issue with `kata show` for a done close in the
 same project newer than registration and any previously accepted close,
 even on another pane. Registration binds the project and issue UIDs.
 After upgrading, restart the chat and register any unbound assignments
-again before closing them.
+again before closing them. A temporary work key cannot authorize Complete.
 The commit SHA, PR URL or test command must exactly match one of the
 evidence items Kata recorded for that close. Register a new issue for
 follow-up work.
