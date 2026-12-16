@@ -300,10 +300,13 @@ def run_uid(project_uid, target, key, job_uid):
 
 
 def ours(run, target, project_uid, statuses=("running",)):
+    # A ULID timestamp holds at most 12 decimal digits of epoch seconds.
+    key, job = run.get("occurrence_key"), run.get("job_uid")
     return (run.get("actor") == "lantern" and run.get("executor_label") == target
-            and run["status"] in statuses and run.get("teammate") is None
-            and re.fullmatch(r"(minute|at):[0-9]+", run["occurrence_key"])
-            and run["uid"] == run_uid(project_uid, target, run["occurrence_key"], run["job_uid"]))
+            and run.get("status") in statuses and run.get("teammate") is None
+            and isinstance(job, str) and job and isinstance(key, str)
+            and re.fullmatch(r"(minute|at):[0-9]{1,12}", key)
+            and run.get("uid") == run_uid(project_uid, target, key, job))
 
 
 def chat(state):
@@ -515,11 +518,12 @@ def runs(kata, statuses, target):
         page = kata("run", "list", "--status=" + statuses, "--executor-label=" + target, "--limit=100", *cursor)
         filters = page.get("filters")
         if filters is not None and (filters.get("executor_label") != [target]
-                                    or filters.get("status") != statuses.split(",")):
+                                    or not isinstance(filters.get("status"), list)
+                                    or set(filters["status"]) != set(statuses.split(","))):
             raise ValueError("Wrong Kata run filters")
         if not isinstance(page["runs"], list):
             raise ValueError("Invalid run list")
-        yield from page["runs"]
+        yield from (run for run in page["runs"] if isinstance(run, dict))
         if not page.get("next_before_uid"):
             return
         cursor = ["--before-uid=" + page["next_before_uid"]]
@@ -533,16 +537,20 @@ def alerts(kata, target):
         return [f"Lantern wake at {field.schedule_time(kata.expired)} got no report"]
     project_uid = kata.project_uid or kata.authority()[0]
     for run in runs(kata, "failed,succeeded", target):
-        if not run.get("occurrence_key") or not run.get("job_uid") or not ours(
-                run, target, project_uid, ("failed", "succeeded")):
+        if not ours(run, target, project_uid, ("failed", "succeeded")):
             continue
         if run["status"] == "succeeded":
             break
         summary = run.get("summary") or {}
-        if (type(summary.get("version")) is int and summary["version"] == 1
+        if (isinstance(summary, dict) and type(summary.get("version")) is int and summary["version"] == 1
                 and summary.get("message") == "reason: no_result"):
-            if time.time() - field.parse_schedule_time(run["ended_at"]).timestamp() < 3600:
-                return [f"Lantern wake at {field.schedule_time(run['created_at'])} got no report"]
+            try:
+                ended = field.parse_schedule_time(run.get("ended_at")).timestamp()
+                created = field.schedule_time(run.get("created_at"))
+            except (TypeError, ValueError, OverflowError, OSError):
+                continue
+            if time.time() - ended < 3600:
+                return [f"Lantern wake at {created} got no report"]
             break
     return []
 
