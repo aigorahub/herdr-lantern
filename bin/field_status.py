@@ -1412,20 +1412,26 @@ def main() -> int:
             with Readout() as screen:
                 while not screen.stop.is_set():
                     now = datetime.now(timezone.utc)
+                    rendered_decisions = False
                     try:
                         name = person() if person else ""
                         if name:
                             # Kata wakes are sent from this poll, so it runs even though the view drops its rows.
                             feed.poll()
                             output = decisions.view(state_dir, name, now, colors, shutil.get_terminal_size((88, 24)).columns)
+                            rendered_decisions = True
                         else:
                             output = refresh(state_dir, binary, args.timeout, now, colors, feed.poll(), feed.alerts,
                                              tasks=feed.runtime, project=feed.projects.poll() if feed.projects else None,
                                              inbox=feed.inbox.poll() if feed.inbox else None)
                     except (RuntimeError, ValueError, OSError) as exc:
                         output = f"FIELD STATUS unavailable: {exc}\n"
-                    # The whole frame counts: a resize can change only the clock line.
-                    signature = (output, eastern(now).strftime("%Y%m%d%H%M"))
+                    if rendered_decisions:
+                        # A resize can change only the decisions clock line.
+                        body = output
+                    else:
+                        body = output.split("\n", 1)[1] if "\n" in output else output
+                    signature = (body, eastern(now).strftime("%Y%m%d%H%M"))
                     if signature != old_body:
                         screen.draw(output)
                         old_body = signature

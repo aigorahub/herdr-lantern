@@ -1038,29 +1038,37 @@ class DecisionsTests(unittest.TestCase):
             config.mkdir()
             width[0] = 23
 
-        steps = iter([lambda: replace(on), to_directory, lambda: folder.chmod(0) if PERMISSIONS else None, lambda: None])
+        full = [status.render([], {}, NOW, False, width) for width in (60, 23)]
+        self.assertNotEqual(full[0].splitlines()[0], full[1].splitlines()[0])
+        self.assertEqual(full[0].splitlines()[1:], full[1].splitlines()[1:])
+        steps = iter([lambda: None, lambda: replace(on), to_directory,
+                      lambda: folder.chmod(0) if PERMISSIONS else None, lambda: None])
         width = [60]
         config.write_text(off, encoding="utf-8")
         argv = ["field", "--state-dir", str(self.state), "--herdr", str(desktop.READER), "--plain", "watch"]
         # A home opened before its config path was saved has no "config" in home.json.
         with patch.dict(os.environ, {"LANTERN_CONFIG_DIR": str(folder), "HELPER_DECISIONS_FOR": "Leaked"}), \
+                patch.object(status, "datetime", wraps=datetime) as clock, \
                 patch.object(status.shutil, "get_terminal_size", side_effect=lambda *_: os.terminal_size((width[0], 24))), \
                 patch.object(sys, "argv", argv), patch.object(status, "Readout") as readout, \
                 patch.object(status.ScheduleFeed, "poll", return_value=None) as poll, \
-                patch.object(status, "refresh", return_value="LOCAL FIELD STATUS\nIN MOTION\n") as refresh:
+                patch.object(status, "refresh", side_effect=full) as refresh:
+            clock.now.return_value = NOW
             screen = readout.return_value.__enter__.return_value
-            screen.stop.is_set.side_effect = [False, False, False, False, True]
+            screen.stop.is_set.side_effect = [False] * 5 + [True]
             screen.wait.side_effect = lambda _: next(steps)()
             self.assertEqual(status.main(), 0)
         frames = [call[0][0] for call in screen.draw.call_args_list]
+        self.assertEqual(len(frames), 3, "Only the decisions view redraws for a heading-only resize")
         self.assertIn("IN MOTION", frames[0])
         self.assertIn("Decisions for Mason\n1. Approve A\n", frames[-1])
         # A narrower pane changes only the clock line, and that alone must redraw.
         self.assertIn(",", frames[1].splitlines()[0])
         self.assertNotIn(",", frames[-1].splitlines()[0])
+        self.assertEqual(frames[1].splitlines()[1:], frames[-1].splitlines()[1:])
         # The directory and unreadable-folder frames keep the decisions view instead of falling back to Herdr.
-        self.assertEqual(refresh.call_count, 1)
-        self.assertGreaterEqual(poll.call_count, 4, "Kata wakes need the schedule poll in the decisions view")
+        self.assertEqual(refresh.call_count, 2)
+        self.assertGreaterEqual(poll.call_count, 5, "Kata wakes need the schedule poll in the decisions view")
 
 
 class MonitorTests(unittest.TestCase):
