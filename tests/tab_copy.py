@@ -128,6 +128,37 @@ handlers.up({}, cx);
 
 
 class TabCopyTests(unittest.TestCase):
+    def test_tab_popup_ignores_examples_and_refuses_two_live_targets(self):
+        popup = next(line.strip() for line in INLINE_TABS.splitlines() if "openOverlay({" in line)
+        example = popup.replace('"menu"', '"example"')
+        for prefix in ("// " + example, "const example = `" + example + "`;", "/* " + example + " */"):
+            with self.subTest(prefix=prefix):
+                source = INLINE_TABS.replace(popup, prefix + "\n      " + popup)
+                self.assertEqual(copy.find_tab_menu_mod(source), "menu")
+                patched = copy.patch_tab_js(source, "my-menu")
+                self.assertIn(prefix, patched)
+                if shutil.which("node"):
+                    self.assertEqual(events(patched, COMMAND_CLICK + '''
+function openOverlay(options) { calls.push(options.mod); }
+handlers.right({modifiers:{}}, cx);
+'''), ["t7", "my-menu"])
+        duplicate = INLINE_TABS.replace(popup, "if (e.modifiers.shift) " + example + " else " + popup)
+        with self.assertRaises(copy.TabCopyUnsupported):
+            copy.patch_tab_js(duplicate, "my-menu")
+
+    def test_only_the_live_herdr_import_can_supply_panes_and_notify(self):
+        statement = MENU.splitlines()[0]
+        alias = MENU.replace("panes,", "panes as getPanes,").replace("panes()", "getPanes()")
+        for prefix in ("// " + statement, "const example = '" + statement + "';"):
+            with self.subTest(prefix=prefix):
+                with self.assertRaises(copy.TabCopyUnsupported):
+                    copy.patch_menu_js(prefix + "\n" + alias)
+                patched = copy.patch_menu_js(prefix + "\n" + MENU)
+                self.assertTrue(patched.startswith(prefix + "\n"))
+                self.assertIn("notify", patched.splitlines()[1])
+        with self.assertRaises(copy.TabCopyUnsupported):
+            copy.patch_menu_js('import { spaces } from "herdr";\n' + MENU)
+
     def test_braced_case_with_missing_or_conflicting_bindings_is_rejected(self):
         renamed = MENU.replace("tg", "target")
         shadowed = MENU.replace('case "tab": {', 'case "tab": { const tg = p.other;')
@@ -187,8 +218,8 @@ menu.enter();
     const it = items(props(), this.git)[i];''', '''choose(itemOrIndex, cx) {
     const it = Array.isArray(itemOrIndex) ? itemOrIndex : items(props(), this.git)[itemOrIndex];''')
         tabs = INLINE_TABS.replace('mod: "menu"', 'mod: "my-menu"')
-        for menu, auto in ((PRIOR, True), (generated, False)):
-            with self.subTest(auto=auto), tempfile.TemporaryDirectory() as tmp:
+        for menu, auto in ((PRIOR, True), (generated, False), (generated, True)):
+            with self.subTest(auto=auto, generated=menu == generated), tempfile.TemporaryDirectory() as tmp:
                 home = Path(tmp)
                 state = home / "state"
                 state.mkdir()
@@ -205,7 +236,12 @@ menu.enter();
                     (state / "tab-copy.json").write_text(json.dumps({
                         "active_layout": "my-main", "original_layout": "main",
                         "tab_mod": "my-tabs", "menu_mod": "my-menu", "disabled": False}))
-                original = "my-main" if auto else "main"
+                elif menu == generated:
+                    # Older Lantern kept only the second install's record.
+                    (state / "tab-copy.json").write_text(json.dumps({
+                        "active_layout": "my-terminals", "original_layout": "terminals",
+                        "tab_mod": "my-terminals-bar", "menu_mod": "menu-lantern", "disabled": False}))
+                original = "main" if menu == generated else "my-main"
                 active = {"layout": "my-main"}
 
                 def run(argv):

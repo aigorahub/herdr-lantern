@@ -26,10 +26,10 @@ TAB_ADDRESS_FN = """function tabAddress(tabId) {
   return (own.find(p => p.focused) ?? own[0])?.terminal ?? null;
 }"""
 
-HERDR_IMPORT_RE = re.compile(r'import\s*\{([^}]+)\}\s*from\s*["\']herdr["\']\s*;?')
+HERDR_IMPORT_RE = re.compile(r"""\bimport\s*\{([^}]+)\}\s*from\s*["']herdr["'](?:[ \t]*;)?""")
 TAB_OVERLAY_RE = re.compile(
-    r'(openOverlay\(\s*\{\s*mod:\s*)"([^"]+)"([^{}]*?props:\s*\{\s*tab:\s*"tab")',
-    re.DOTALL,
+    r"""\bopenOverlay\(\s*\{\s*mod:\s*(?P<mod>[^,{}]+?)\s*,"""
+    r"""[^{}]*?\bprops:\s*\{\s*tab:\s*["']tab["']""",
 )
 
 
@@ -119,66 +119,77 @@ def find_tabs_block(node: object) -> dict | None:
     return None
 
 
-def find_tab_menu_mod(tab_js: str) -> str:
-    match = TAB_OVERLAY_RE.search(tab_js)
-    if not match:
+# Restrict edits to the menu and event-handler shapes Herdr ships. Ignore
+# delimiters in comments and string contents, preserving source offsets.
+_LITERALS = re.compile(r"""//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`""", re.S)
+
+
+def _structure(js: str) -> str:
+    # Keep only the two literal selectors. Other strings occupy their original
+    # spans so a verified mod name can be read or replaced in the source.
+    def mask(match):
+        token = match[0]
+        if token.startswith("/"):
+            return " " * len(token)
+        if token[1:-1] in ("tab", "herdr"):
+            return token
+        return token[0] + "~" * (len(token) - 2) + token[-1]
+
+    return _LITERALS.sub(mask, js)
+
+
+def _tab_popup(js: str) -> re.Match[str]:
+    matches = list(TAB_OVERLAY_RE.finditer(_structure(js)))
+    if not matches:
         raise TabCopyUnsupported("Tab bar mod has no tab context-menu popup")
-    return match.group(2)
+    if len(matches) != 1 or not re.fullmatch(r"""["'][^"']+["']""", matches[0]["mod"]):
+        raise TabCopyUnsupported("Ambiguous tab context-menu popup")
+    return matches[0]
+
+
+def find_tab_menu_mod(tab_js: str) -> str:
+    start, end = _tab_popup(tab_js).span("mod")
+    return tab_js[start + 1:end - 1]
 
 
 def rewrite_tab_menu_overlay(tab_js: str, menu_mod: str) -> str:
-    def replace(match: re.Match[str]) -> str:
-        tail = re.sub(
-            r"\bwidth:\s*(\d+)\b",
-            lambda m: f"width: {max(230, int(m.group(1)))}",
-            match.group(3),
-            count=1,
-        )
-        return f'{match.group(1)}"{menu_mod}"{tail}'
-
-    updated, count = TAB_OVERLAY_RE.subn(replace, tab_js, count=1)
-    if count != 1:
-        raise TabCopyUnsupported("Tab bar mod has no tab context-menu popup")
-    return updated
+    popup = _tab_popup(tab_js)
+    start, end = popup.span("mod")
+    width = re.compile(r"\bwidth:\s*(\d+)\b").search(popup.string, end, popup.end())
+    if width and int(width[1]) < 230:
+        tab_js = tab_js[:width.start(1)] + "230" + tab_js[width.end(1):]
+    return tab_js[:start] + json.dumps(menu_mod, ensure_ascii=False) + tab_js[end:]
 
 
-def ensure_herdr_imports(js: str, required: tuple[str, ...]) -> tuple[str, str]:
-    match = HERDR_IMPORT_RE.search(js)
-    if not match:
-        raise TabCopyUnsupported('Missing import from "herdr"')
-    raw_items = [item.strip() for item in match.group(1).split(",") if item.strip()]
-    exported_to_local: dict[str, str] = {}
-    for item in raw_items:
-        parts = re.split(r"\s+as\s+", item, maxsplit=1)
+def _herdr_import(js: str) -> tuple[re.Match[str], dict[str, str]]:
+    matches = list(HERDR_IMPORT_RE.finditer(_structure(js)))
+    if len(matches) != 1:
+        raise TabCopyUnsupported('Expected one named import from "herdr"')
+    match = matches[0]
+    exported_to_local = {}
+    for item in match[1].split(","):
+        if not item.strip():
+            continue
+        parts = re.split(r"\s+as\s+", item.strip(), maxsplit=1)
         if parts[0] in ("panes", "notify") and parts[0] != parts[-1]:
             raise TabCopyUnsupported(f"Cannot patch aliased Herdr import: {parts[0]}")
         exported_to_local[parts[0]] = parts[-1]
-    for name in required:
-        if name not in exported_to_local:
-            raw_items.append(name)
-            exported_to_local[name] = name
-    win_fn = exported_to_local.get("window", "window")
-    statement = f'import {{ {", ".join(raw_items)} }} from "herdr";'
-    updated = js[:match.start()] + statement + js[match.end():]
-    return updated, win_fn
+    return match, exported_to_local
 
 
-def insert_tab_address(js: str) -> str:
+def _with_tab_address(js: str) -> tuple[str, str]:
+    match, imports = _herdr_import(js)
     code = _code(js)
     if re.search(r"\btabAddress\b", code):
         if not _known_tab_helper(code):
             raise TabCopyUnsupported("Conflicting tabAddress binding")
-        return js
-    match = HERDR_IMPORT_RE.search(js)
-    if not match:
-        raise TabCopyUnsupported('Missing import from "herdr"')
-    insert_at = match.end()
-    return js[:insert_at] + "\n\n" + TAB_ADDRESS_FN + js[insert_at:]
-
-
-# Restrict edits to the menu and event-handler shapes Herdr ships. Ignore
-# delimiters in comments and string contents, preserving source offsets.
-_LITERALS = re.compile(r"""//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`""", re.S)
+    else:
+        js = js[:match.end()] + "\n\n" + TAB_ADDRESS_FN + js[match.end():]
+    missing = [name for name in ("panes", "notify", "window") if name not in imports]
+    if missing:
+        pos = match.start(1)
+        js = js[:pos] + " " + ", ".join(missing) + "," + js[pos:]
+    return js, imports.get("window", "window")
 
 
 def _code(js: str) -> str:
@@ -268,7 +279,7 @@ def _terminal_lookup(code: str, target: str, script: str, use: str) -> bool:
 _BOUND_CHOOSE = re.compile(r"\bchoose\s*\(\s*it\s*,\s*cx\s*\)\s*\{")
 _INDEX_CHOOSE = re.compile(
     r"\bchoose\s*\(\s*(i|itemOrIndex)\s*,\s*cx\s*\)\s*\{\s*const\s+it\s*=\s*"
-    r"(?:Array\.isArray\(\s*\1\s*\)\s*\?\s*\1\s*:\s*)?"
+    r"(?P<tuple_or_index>Array\.isArray\(\s*\1\s*\)\s*\?\s*\1\s*:\s*)?"
     r"items\(\s*props\(\)\s*,\s*this\.git\s*\)\s*\[\s*\1\s*\]\s*;")
 _CLOSE_OVERLAY = r"closeOverlay\(\s*props\(\)\??\.overlay\s*\)\s*;"
 _COPY_COMMAND = re.compile(r"""["'`]copy["'`]""")
@@ -280,8 +291,11 @@ _COPY_WRITE = re.compile(
     r"\s*cx\.write_to_clipboard\(\s*address\s*\))\s*;?")
 
 
-def _has_menu_copy(code: str) -> bool:
+def _has_menu_copy(js: str) -> bool:
+    code = _code(js)
     try:
+        if "panes" not in _herdr_import(js)[1]:
+            return False
         start, array, end = _tab_menu(code)
         choose = _BOUND_CHOOSE.search(code) or _INDEX_CHOOSE.search(code)
         if not choose:
@@ -365,7 +379,7 @@ def _bound_choices(js: str) -> bool:
 
 
 def is_menu_mod_patched(menu_js: str) -> bool:
-    return _has_menu_copy(_code(menu_js)) and _bound_choices(menu_js)
+    return _has_menu_copy(menu_js) and _bound_choices(menu_js)
 
 
 def _copies_terminal(gesture: str, target: str, script: str) -> bool:
@@ -400,6 +414,8 @@ def is_tab_copy_gesture_present(tab_js: str) -> bool:
     left = r"""\.on_mouse_down\(\s*["']left["']\s*,\s*\(\s*e\s*,\s*cx\s*\)\s*=>\s*\{"""
     modifier = r"e\.modifiers\??\.platform"
     try:
+        if "panes" not in _herdr_import(tab_js)[1]:
+            return False
         for m in re.finditer(left, code):
             end = _end(code, m.end() - 1)
             handler = code[m.end():end]
@@ -430,13 +446,11 @@ def is_tab_mod_patched(tab_js: str, menu_mod: str) -> bool:
 
 def patch_menu_js(source: str) -> str:
     source = source.replace("\r\n", "\n")
-    code = _code(source)
-    if _has_menu_copy(code):
+    if _has_menu_copy(source):
         return _bind_menu_choice(source)
-    if _COPY_COMMAND.search(code):
+    if _COPY_COMMAND.search(_code(source)):
         raise TabCopyUnsupported("Cannot verify the existing copy command and focused terminal lookup")
-    js, win_fn = ensure_herdr_imports(source, ("panes", "notify", "window"))
-    js = insert_tab_address(js)
+    js, win_fn = _with_tab_address(source)
     code = _code(js)
     start, array, end = _tab_menu(code)
     if "Copy terminal ID" in code[start:end]:
@@ -517,14 +531,13 @@ def _bind_menu_choice(js: str) -> str:
 def patch_tab_js(source: str, menu_mod: str) -> str:
     source = source.replace("\r\n", "\n")
     js = rewrite_tab_menu_overlay(source, menu_mod)
-    if is_tab_copy_gesture_present(js):
+    if is_tab_mod_patched(js, menu_mod):
         return js
     code = _code(js)
     if "write_to_clipboard" in code and re.search(r"e\.modifiers\??\.platform", code):
         raise TabCopyUnsupported("Cannot verify that Command-click copies the focused terminal without selecting the tab")
 
-    js, win_fn = ensure_herdr_imports(js, ("panes", "notify", "window"))
-    js = insert_tab_address(js)
+    js, win_fn = _with_tab_address(js)
     js = re.sub(
         r"(this\.pressed\s*=\s*null\s*;)(?!\s*this\.copyPress)",
         r"\1 this.copyPress = false;",
@@ -686,8 +699,7 @@ def _installation(layout: str, tab_mod: str, tab_js: str, menu_mod: str, menu_js
     if (layout in shipped_layouts or tab_mod in shipped_mods or menu_mod in shipped_mods
             or not is_tab_mod_patched(tab_js, menu_mod)):
         return "absent"
-    code = _code(menu_js)
-    if not _has_menu_copy(code):
+    if not _has_menu_copy(menu_js):
         return "absent"
     return "enabled" if _bound_choices(menu_js) else "needs_update"
 
@@ -772,9 +784,12 @@ def enable_tab_copy(state: Path, run_fn: Callable[[list[str]], str],
             result["revert_command"] = f"herdr-app do layout.switch --name {original}"
         return result
 
-    # Personal mods can be shared by several layouts. Patch only new clones.
-    # A managed upgrade should still revert to the pre-Lantern layout.
-    original = _original(record, active_layout, source_tab_mod, source_menu_mod) or active_layout
+    # Older Lantern saved only its latest install. Its generated handler
+    # distinguishes a displaced clone from a user's own index-based menu.
+    choose = _INDEX_CHOOSE.search(_code(menu_js)) if installed == "needs_update" else None
+    generated = choose is not None and choose[1] == "itemOrIndex" and choose["tuple_or_index"] is not None
+    original = _original(record, active_layout, source_tab_mod, source_menu_mod, tree if generated else None)
+    original = check_name(original or active_layout)
     planned_menu = free_mod_name(home, source_menu_mod, "menu", shipped_mods)
     planned_tab = free_mod_name(home, source_tab_mod, "tabs", shipped_mods)
     target_layout = free_layout_name(home, active_layout, shipped_layouts)
