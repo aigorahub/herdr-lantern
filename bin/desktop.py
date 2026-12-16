@@ -460,7 +460,8 @@ def kata_print(message):
 
 
 def valid_inbox(address):
-    return (bool(address) and address.isprintable() and address == address.strip() and len(address.encode()) <= 128
+    return (bool(address) and not address.startswith("-") and address.isprintable()
+            and address == address.strip() and len(address.encode()) <= 128
             and not any(c in address for c in "$`;|&<>(){}\"'"))
 
 
@@ -493,7 +494,13 @@ def kata_command(args):
         return
     if args == ["off"]:
         if conf.exists():
-            edit_config(conf, {"HELPER_KATA_PROJECT": "", "HELPER_KATA_RUNTIME": "", "HELPER_KATA_INBOX": ""})
+            changes = {"HELPER_KATA_PROJECT": "", "HELPER_KATA_RUNTIME": ""}
+
+            def clear_inbox(path):
+                if read_config(path).get("HELPER_KATA_INBOX"):
+                    changes["HELPER_KATA_INBOX"] = ""
+
+            edit_config(conf, changes, clear_inbox)
         kata_print("mode: off · project: - · start a new Lantern chat")
         return
     options = args[3:]
@@ -513,8 +520,10 @@ def kata_command(args):
         if settings["project"].strip() and not settings["runtime"] and not replace:
             raise RuntimeError("Stop the herdr-kata job first, then use --replace-monitor to replace its monitor")
 
-    edit_config(conf, {"HELPER_KATA_PROJECT": name, "HELPER_KATA_RUNTIME": "lantern",
-                       "HELPER_KATA_INBOX": address}, guard)
+    changes = {"HELPER_KATA_PROJECT": name, "HELPER_KATA_RUNTIME": "lantern"}
+    if options:
+        changes["HELPER_KATA_INBOX"] = address
+    edit_config(conf, changes, guard)
     if replace:
         print("Stop any existing herdr-kata job. Lantern cannot stop it for you.")
     kata_print(f"mode: Kata record · project: {name} · start a new Lantern chat")

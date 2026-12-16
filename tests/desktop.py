@@ -360,11 +360,13 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(settings["HELPER_KATA_PROJECT"], "acme")
             self.assertEqual(settings["HELPER_KATA_RUNTIME"], "lantern")
             self.assertEqual(settings["HELPER_SPAWN_KIND"], "codex")
+            self.assertNotIn(b"HELPER_KATA_INBOX=", conf.read_bytes())
             calls.clear()
             self.kata("off")
             self.assertFalse(calls)
             settings = desktop.read_config(conf)
             self.assertEqual((settings["HELPER_KATA_PROJECT"], settings["HELPER_KATA_RUNTIME"]), ("", ""))
+            self.assertNotIn(b"HELPER_KATA_INBOX=", conf.read_bytes())
             for save_after in ("lantern-config", "onboard"):
                 with self.subTest(save_after=save_after):
                     conf.write_bytes(b'HELPER_MODEL="one"\n')
@@ -413,6 +415,8 @@ class DesktopTests(unittest.TestCase):
             self.kata(*args, "team/me", "--replace-monitor")
             self.assertIn(b'HELPER_KATA_INBOX="team/me"\r\n', conf.read_bytes())
             self.assertIn("inbox: team/me", self.kata("status"))
+            self.kata("on", "--project", "acme")
+            self.assertIn(b'HELPER_KATA_INBOX="team/me"\r\n', conf.read_bytes())
             self.kata("off")
             self.assertEqual(desktop.read_config(conf)["HELPER_KATA_INBOX"], "")
 

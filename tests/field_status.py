@@ -909,7 +909,7 @@ class MonitorTests(unittest.TestCase):
         with patch.object(self.desktop, "read_world", return_value=world), \
                 patch.object(shutil, "get_terminal_size", return_value=os.terminal_size((40, 24))):
             output = status.refresh(self.state, reader, 5, NOW, False, inbox=feed.poll())
-        self.assertEqual(self.inbox_calls, [["kata", "--project=sample", "inbox", "--for", "team/me", "--json"]])
+        self.assertEqual(self.inbox_calls, [["kata", "--project=sample", "inbox", "--for=team/me", "--json"]])
         rows = output.split("NEEDS YOU\n")[1].split("\n\n")[0].splitlines()
         self.assertEqual(rows[0], "• Local ab12")
         self.assertEqual(rows[1], "• Kata ab12 · Mira · Approve now " + "界" * 3)
@@ -921,6 +921,24 @@ class MonitorTests(unittest.TestCase):
         self.config.write_bytes(record)
         status.kata_schedules(self.state, reader, 5, schedules)
         self.assertIsNone(feed.poll())
+
+    def test_inbox_unknown_when_config_or_desktop_reader_is_unavailable(self):
+        self.fake_inbox()
+        feed = status.InboxFeed(self.state, str(self.desktop.READER), 5)
+        record = self.config.read_bytes()
+        self.config.write_bytes(record + b'HELPER_KATA_INBOX="-x"\n')
+        feed.update()
+        self.assertFalse(self.inbox_calls)
+        self.assertEqual(feed.rows, ["Kata inbox · unknown"])
+        self.config.write_bytes(record + b'HELPER_KATA_INBOX="team/me"\n')
+        feed.update()
+        self.assertIn("Approve", feed.rows[0])
+        with patch.object(self.desktop, "reads", return_value=False):
+            feed.update()
+        self.assertEqual(feed.rows, ["Kata inbox · unknown"])
+        self.config.write_bytes(record)
+        feed.update()
+        self.assertIsNone(feed.rows)
 
     def test_timeout_ages_inbox_then_bad_or_oversized_replies_show_unknown(self):
         self.fake_inbox()
@@ -1035,7 +1053,8 @@ class MonitorTests(unittest.TestCase):
         record = self.config.read_bytes()
         configured = record + b'HELPER_KATA_INBOX="team/me"\n'
         for config, expected in ((record, "• None"), (configured, "• Kata ab12 · Mira · Approve"),
-                                 (configured, "• Kata inbox · unknown")):
+                                 (configured, "• Kata inbox · unknown"),
+                                 (b"UNKNOWN_KEY=typo\n", "• Kata inbox · unknown")):
             self.config.write_bytes(config)
             with patch.object(sys, "argv", argv), patch.object(self.desktop, "read_world", return_value=world), \
                     patch.object(shutil, "get_terminal_size", return_value=os.terminal_size((40, 24))), \

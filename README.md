@@ -179,8 +179,8 @@ To see requests addressed to you, run
 and shows up to five requests after local notes under NEEDS YOU. If a read
 fails, it shows the age of the last good result. After two minutes without
 a good read, it shows `unknown`. Viewing a request never clears it. Ask
-Lantern to reply or clear it. Run the same command without `--inbox` to
-stop checking.
+Lantern to reply or clear it. Omitting `--inbox` keeps the saved address.
+To stop inbox checks, set `HELPER_KATA_INBOX=""` in `helper.conf`.
 
 Field Status shows PROJECT even with no agents seated. Every minute it
 counts open, ready and blocked issues and those that need you. A `+` means

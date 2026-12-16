@@ -314,7 +314,7 @@ def project_rows(project, timeout):
 def inbox_rows(project, address, timeout):
     if not project or not desktop.valid_inbox(address):
         raise ValueError("Missing project or invalid Kata inbox")
-    argv = ["kata", "--project=" + project, "inbox", "--for", address, "--json"]
+    argv = ["kata", "--project=" + project, "inbox", "--for=" + address, "--json"]
     # Kata has no inbox limit. Warnings about skipped requests also invalidate the snapshot.
     limit = 1024 * 1024
     with subprocess.Popen(desktop.native_command(argv), stdin=subprocess.DEVNULL,
