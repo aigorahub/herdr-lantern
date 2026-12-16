@@ -12,10 +12,12 @@ All notable changes to Lantern, by Elves are documented here.
 
 ### Fixed
 
-- Herdr Desktop now recognizes personal Copy terminal ID menus and upgrades
-  older menus so a disappearing copy row cannot change which action runs.
-  Lantern skips mod panes without terminals and reads Unicode paths correctly
-  on Windows. Thanks to @nicksainato (#134).
+- Lantern recognizes supported personal Copy terminal ID menus in Herdr
+  Desktop and upgrades older menus so a disappearing copy row cannot
+  change which action runs. Each managed copy keeps its original layout
+  for rollback. Lantern skips mod panes without terminals and preserves
+  Unicode paths in herdr-app, hc and bridged snapshot replies on Windows.
+  Thanks to @nicksainato (#134).
 
 ## [0.21.0] - 2026-12-12
 

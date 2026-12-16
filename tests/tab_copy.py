@@ -105,11 +105,36 @@ class Menu {
 '''
 
 
+INLINE_LOOKUP = """const own = panes().filter(p => p.tab === c.id && p.terminal);
+        const address = (own.find(p => p.focused) ?? own[0])?.terminal;"""
+INLINE_TABS = TABS.replace('this.pressed = c.id;', '''
+      this.copyPress = Boolean(e.modifiers.platform);
+      if (this.copyPress) {
+        ''' + INLINE_LOOKUP + '''
+        if (address) cx.write_to_clipboard(address);
+        return;
+      }''').replace('() => { run("tab.select"', '''() => {
+      if (this.copyPress) return;
+      run("tab.select"''')
+
+COMMAND_CLICK = '''
+const handlers = {on_mouse_down(button, f) { this[button] = f; return this; },
+                  on_mouse_up(button, f) { this.up = f; return this; }};
+function div() { return handlers; }
+tab.call({}, {id:"tb1",name:"Editor"});
+handlers.left({modifiers:{platform:true}}, cx);
+handlers.up({}, cx);
+'''
+
+
 class TabCopyTests(unittest.TestCase):
-    def test_braced_case_without_the_items_target_binding_is_rejected(self):
+    def test_braced_case_with_missing_or_conflicting_bindings_is_rejected(self):
         renamed = MENU.replace("tg", "target")
         shadowed = MENU.replace('case "tab": {', 'case "tab": { const tg = p.other;')
-        for name, source in (("renamed", renamed), ("shadowed", shadowed)):
+        helper = MENU.replace("const address = tg.id;", "const tabAddress = tg.id; const address = tabAddress;")
+        alias = MENU.replace("import { panes,", "import { panes as getPanes,").replace("panes()", "getPanes()")
+        for name, source in (("renamed", renamed), ("shadowed", shadowed),
+                             ("local tabAddress", helper), ("aliased panes", alias)):
             with self.subTest(binding=name), self.assertRaises(copy.TabCopyUnsupported):
                 copy.patch_menu_js(source)
 
@@ -161,12 +186,7 @@ menu.enter();
         generated = PRIOR.replace('''choose(i, cx) {
     const it = items(props(), this.git)[i];''', '''choose(itemOrIndex, cx) {
     const it = Array.isArray(itemOrIndex) ? itemOrIndex : items(props(), this.git)[itemOrIndex];''')
-        tabs = TABS.replace('mod: "menu"', 'mod: "my-menu"').replace('this.pressed = c.id;', '''
-      if (e.modifiers.platform) {
-        const address = panes().find(p => p.tab === c.id && p.terminal)?.terminal;
-        if (address) cx.write_to_clipboard(address);
-        return;
-      }''')
+        tabs = INLINE_TABS.replace('mod: "menu"', 'mod: "my-menu"')
         for menu, auto in ((PRIOR, True), (generated, False)):
             with self.subTest(auto=auto), tempfile.TemporaryDirectory() as tmp:
                 home = Path(tmp)
@@ -224,6 +244,11 @@ menu.enter();
                     self.assertEqual(path.read_bytes(), content)
                 self.assertEqual(copy.enable_tab_copy(state, run, self.fail, "app", home)["status"], "already_enabled")
                 if shutil.which("node"):
+                    bar = (home / "mods" / current["tab_mod"] / "main.js").read_text(encoding="utf-8")
+                    self.assertEqual(events(bar, COMMAND_CLICK), ["t7"])
+                    self.assertEqual(events(bar, '''
+shown = [{tab:"tb1", terminal:null, mod:"files", focused:true}, {tab:"tb1", terminal:"t2"}];
+''' + COMMAND_CLICK), ["t2"])
                     script = (home / "mods" / current["menu_mod"] / "main.js").read_text(encoding="utf-8")
                     self.assertEqual(events(script, '''
 const menu = new Menu(), choices = menu.render();
@@ -241,21 +266,31 @@ menu.enter();
         self.assertFalse(copy.is_menu_mod_patched(MENU + other))
         self.assertFalse(copy.is_tab_copy_gesture_present(TABS))
 
-    def test_inline_left_handler_copies_the_terminal_without_a_named_helper(self):
-        inline = TABS.replace("this.pressed = c.id;", """
+    def test_unfocused_lookup_or_unguarded_mouse_up_prevents_tab_upgrade(self):
+        first = "const address = panes().find(p => p.tab === c.id && p.terminal)?.terminal;"
+        previous = TABS.replace("this.pressed = c.id;", """
           if (e.modifiers.platform) {
             const address = panes().find(p => p.tab === c.id && p.terminal)?.terminal;
             if (address) cx.write_to_clipboard(address);
             return;
           }""")
-        self.assertTrue(copy.is_tab_copy_gesture_present(inline))
-        unrelated = inline.replace(
-            "const address = panes().find(p => p.tab === c.id && p.terminal)?.terminal;",
+        for name, source in (("previous", previous), ("first", INLINE_TABS.replace(INLINE_LOOKUP, first)),
+                             ("mod", INLINE_TABS.replace(" && p.terminal", "")),
+                             ("select", INLINE_TABS.replace("if (this.copyPress) return;", ""))):
+            with self.subTest(handler=name):
+                self.assertFalse(copy.is_tab_copy_gesture_present(source))
+                with self.assertRaises(copy.TabCopyUnsupported):
+                    copy.patch_tab_js(source, "my-menu")
+
+    def test_inline_left_handler_copies_the_terminal_without_a_named_helper(self):
+        self.assertTrue(copy.is_tab_copy_gesture_present(INLINE_TABS))
+        unrelated = INLINE_TABS.replace(
+            INLINE_LOOKUP,
             "const address = c.name; const own = panes().filter(p => p.tab === c.id && p.terminal);")
         self.assertFalse(copy.is_tab_copy_gesture_present(unrelated))
 
-        wrong_tab = inline.replace(
-            "const address = panes().find(p => p.tab === c.id && p.terminal)?.terminal;",
+        wrong_tab = INLINE_TABS.replace(
+            INLINE_LOOKUP,
             "const own = panes().filter(p => p.tab === c.id); "
             "const address = panes().find(p => p.focused)?.terminal;")
         self.assertFalse(copy.is_tab_copy_gesture_present(wrong_tab))
@@ -266,7 +301,15 @@ menu.enter();
                                      "cx.write_to_clipboard(address);")
         shadowed = PRIOR.replace('if (it[1] === "copy")', '{ const it = items(props(), this.git)[0]; '
                                  'if (it[1] === "copy")').replace("else run(it[1], it[2]);", "else run(it[1], it[2]); }")
-        for name, source in (("focused pane", wrong_action), ("shadowed item", shadowed)):
+        reassigned = PRIOR.replace("const address", "let address").replace(
+            "return [", "address = panes().find(p => p.focused)?.terminal; return [")
+        changed_list = PRIOR.replace("const own", "let own").replace(
+            "const address", "own = panes(); const address")
+        hidden = PRIOR.replace("...(address ?", "...(() => { const address = tg.id; return address ?").replace(
+            ": []),", ": []; })(),")
+        for name, source in (("focused pane", wrong_action), ("shadowed item", shadowed),
+                             ("reassigned", reassigned), ("changed list", changed_list), ("shadowed address", hidden),
+                             ("mod", PRIOR.replace(" && p.terminal", ""))):
             with self.subTest(source=name), self.assertRaises(copy.TabCopyUnsupported):
                 copy.patch_menu_js(source)
         patched = copy.patch_menu_js(MENU)
@@ -304,13 +347,7 @@ menu.render()[0]();
     @unittest.skipUnless(shutil.which("node"), "Node required to dispatch mod events")
     def test_unrelated_copy_does_not_replace_command_click_or_change_the_selected_tab(self):
         patched = copy.patch_tab_js(TABS, "my-menu")
-        self.assertEqual(events(patched, '''
-const handlers = {on_mouse_down(button, f) { this[button] = f; return this; },
-                  on_mouse_up(button, f) { this.up = f; return this; }};
-function div() { return handlers; }
-tab.call({}, {id:"tb1",name:"Editor"});
-handlers.left({modifiers:{platform:true}}, cx);
-handlers.up({}, cx);
+        self.assertEqual(events(patched, COMMAND_CLICK + '''
 handlers.right({modifiers:{alt:true}}, cx);
 '''), ["t7", "Editor"])
 

@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager, redirect_stdout
+from datetime import datetime, timezone
 from itertools import count
 from pathlib import Path
 from types import SimpleNamespace
@@ -244,6 +245,34 @@ class DesktopTests(unittest.TestCase):
             del mod["mod"]
             with self.assertRaises(RuntimeError):
                 desktop.read_world()
+
+    def test_mod_without_pane_identity_cannot_clear_a_pending_review(self):
+        inventory = self.inventory()
+        with tempfile.TemporaryDirectory() as tmp, patch.object(self, "inventory", return_value=inventory), \
+                patch.object(desktop.subprocess, "run", side_effect=self.core_replies()):
+            state = Path(tmp)
+            args = state, str(desktop.READER), 5, datetime.now(timezone.utc)
+            prior = desktop.field.live_field(*args)
+            self.assertEqual([row["pane_id"] for row in desktop.field.pending_rows(prior.rows)], ["p1"])
+            path = state / "field-status-rows.json"
+            saved = path.read_bytes()
+            panes = inventory["spaces"][0]["tabs"][0]["terminals"]
+            for fields in ({}, {"pane": " "}, {"pane": "p2"}):
+                with self.subTest(fields=fields):
+                    panes[0] = {"terminal": None, "mod": "files", **fields}
+                    with self.assertRaises(RuntimeError):
+                        desktop.field.live_field(*args)
+                    self.assertEqual(path.read_bytes(), saved)
+
+    def test_duplicate_mount_after_the_target_prevents_desktop_close(self):
+        inventory = self.inventory()
+        row = desktop.snapshot(inventory, self.terminals(), {})["panes"][0]
+        for other in ({"pane": "p1", "terminal": None, "mod": "files"}, {"pane": "p3", "terminal": "t1"}):
+            inventory["spaces"][0]["tabs"][1:] = [{"id": "tab2", "name": "other", "terminals": [other]}]
+            with self.subTest(other=other), patch.object(desktop, "run", return_value=json.dumps(inventory)), \
+                    patch.object(desktop, "app", side_effect=AssertionError("ambiguous pane close")):
+                with self.assertRaises(RuntimeError):
+                    desktop.field.close_desktop_pane(row, 2)
 
     def test_desktop_reads_utf8_paths_when_system_encoding_is_ansi(self):
         path = "C:/Users/Renée/🔥\u2028logs"
@@ -1171,9 +1200,32 @@ export default class TerminalsBar extends View {
                 self.assertIn(reenabled["status"], {"enabled", "already_enabled"})
 
                 if start_layout == "main":
+                    # Simulate a previous Lantern clone whose selection still uses an index.
+                    menu = home / "mods" / reenabled["menu_mod"] / "main.js"
+                    old = menu.read_text(encoding="utf-8").replace(
+                        "choose(it, cx) {", "choose(i, cx) { const it = items(props(), this.git)[i];"
+                    ).replace("this.choose(it, cx)", "this.choose(i, cx)").replace(
+                        "this.choose(list[this.at], cx)", "this.choose(this.at, cx)")
+                    # A saved pre-upgrade installation can be reverted even if patching is refused.
+                    menu.write_text(old.replace("p?.target ?? {}", "p.target || {}"), encoding="utf-8")
+                    status = desktop.tab_copy.tab_copy_status(state, fake_run, desktop.APP, home=home)
+                    self.assertFalse(status["enabled"])
+                    self.assertEqual(status["original_layout"], "main")
+                    notices = desktop.tab_copy.auto_enable_tab_copy(state, fake_run, self.fail, desktop.APP, home=home)
+                    self.assertTrue(notices)
+                    desktop.tab_copy.revert_tab_copy(state, fake_app, home=home, run_fn=fake_run, app_bin=desktop.APP)
+                    self.assertEqual(active["layout"], "main")
+                    active["layout"] = reenabled["active_layout"]
+                    menu.write_text(old, encoding="utf-8")
+                    upgraded = desktop.tab_copy.enable_tab_copy(state, fake_run, fake_app, desktop.APP, home=home)
+                    self.assertNotEqual(upgraded["active_layout"], reenabled["active_layout"])
                     active["layout"] = "terminals"
                     latest = desktop.tab_copy.enable_tab_copy(state, fake_run, fake_app, desktop.APP, home=home)
+                    active["layout"] = upgraded["active_layout"]
+                    desktop.tab_copy.revert_tab_copy(state, fake_app, home=home, run_fn=fake_run, app_bin=desktop.APP)
+                    self.assertEqual(active["layout"], "main")
                     active["layout"] = reenabled["active_layout"]
+                    menu.unlink()
                     desktop.tab_copy.revert_tab_copy(state, fake_app, home=home, run_fn=fake_run, app_bin=desktop.APP)
                     self.assertEqual(active["layout"], "main")
                     active["layout"] = latest["active_layout"]
