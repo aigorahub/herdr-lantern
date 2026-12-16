@@ -700,6 +700,8 @@ def kata_display(state_dir: Path, binary: str) -> tuple[str | None, bool, str]:
                 return project, settings.get("HELPER_KATA_RUNTIME") == "lantern", settings.get("HELPER_KATA_INBOX", "")
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
             return None, tracked_chat(state_dir, binary), ""
+    elif binary == str(desktop.READER):
+        return None, False, ""
     return "", False, ""
 
 
@@ -828,6 +830,8 @@ class MinuteFeed:
 
 
 class ScopedFeed(MinuteFeed):
+    unavailable = None
+
     def __init__(self, state, binary, timeout, now=time.monotonic):
         super().__init__(now)
         self.state, self.binary, self.timeout = state, binary, timeout
@@ -839,9 +843,12 @@ class ScopedFeed(MinuteFeed):
         scope = self.key(project, address) if project and runtime else None
         with self.lock:
             if scope != self.scope:
-                self.rows = self.good = None
+                self.good = None
+                self.rows = self.unavailable
                 self.scope = scope
                 self.generation += 1
+            if scope is None:
+                self.rows = self.unavailable if project is None else None
             return self.generation, scope
 
     def update(self, display=None):
@@ -886,6 +893,7 @@ class ProjectFeed(ScopedFeed):
 
 
 class InboxFeed(ScopedFeed):
+    unavailable = ["Kata inbox · unknown"]
     max_age = 120
     refresh_due = False
 
@@ -919,7 +927,7 @@ class InboxFeed(ScopedFeed):
             age = self.age()
             if age < self.max_age:
                 return [f"Kata inbox · last read {int(age // 60)}m ago", *self.good[1]]
-        return ["Kata inbox · unknown"]
+        return self.unavailable
 
 
 class ScheduleFeed(MinuteFeed):
@@ -1369,7 +1377,7 @@ def main() -> int:
                     screen.wait(args.interval)
         else:
             project, tasks, address = kata_display(state_dir, binary)
-            inbox = None
+            inbox = InboxFeed.unavailable if project is None else None
             if tasks and address:
                 feed = InboxFeed(state_dir, binary, args.timeout)
                 feed.update((project, tasks, address))

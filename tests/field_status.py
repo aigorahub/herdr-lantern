@@ -909,7 +909,7 @@ class MonitorTests(unittest.TestCase):
         with patch.object(self.desktop, "read_world", return_value=world), \
                 patch.object(shutil, "get_terminal_size", return_value=os.terminal_size((40, 24))):
             output = status.refresh(self.state, reader, 5, NOW, False, inbox=feed.poll())
-        self.assertEqual(self.inbox_calls, [["kata", "--project=sample", "inbox", "--for", "team/me", "--json"]])
+        self.assertEqual(self.inbox_calls, [["kata", "--project=sample", "inbox", "--for=team/me", "--json"]])
         rows = output.split("NEEDS YOU\n")[1].split("\n\n")[0].splitlines()
         self.assertEqual(rows[0], "• Local ab12")
         self.assertEqual(rows[1], "• Kata ab12 · Mira · Approve now " + "界" * 3)
@@ -921,6 +921,24 @@ class MonitorTests(unittest.TestCase):
         self.config.write_bytes(record)
         status.kata_schedules(self.state, reader, 5, schedules)
         self.assertIsNone(feed.poll())
+
+    def test_inbox_unknown_when_config_or_desktop_reader_is_unavailable(self):
+        self.fake_inbox()
+        feed = status.InboxFeed(self.state, str(self.desktop.READER), 5)
+        record = self.config.read_bytes()
+        self.config.write_bytes(record + b'HELPER_KATA_INBOX="-x"\n')
+        feed.update()
+        self.assertFalse(self.inbox_calls)
+        self.assertEqual(feed.rows, ["Kata inbox · unknown"])
+        self.config.write_bytes(record + b'HELPER_KATA_INBOX="team/me"\n')
+        feed.update()
+        self.assertIn("Approve", feed.rows[0])
+        with patch.object(self.desktop, "reads", return_value=False):
+            feed.update()
+        self.assertEqual(feed.rows, ["Kata inbox · unknown"])
+        self.config.write_bytes(record)
+        feed.update()
+        self.assertIsNone(feed.rows)
 
     def test_timeout_ages_inbox_then_bad_or_oversized_replies_show_unknown(self):
         self.fake_inbox()
@@ -1035,7 +1053,8 @@ class MonitorTests(unittest.TestCase):
         record = self.config.read_bytes()
         configured = record + b'HELPER_KATA_INBOX="team/me"\n'
         for config, expected in ((record, "• None"), (configured, "• Kata ab12 · Mira · Approve"),
-                                 (configured, "• Kata inbox · unknown")):
+                                 (configured, "• Kata inbox · unknown"),
+                                 (b"UNKNOWN_KEY=typo\n", "• Kata inbox · unknown")):
             self.config.write_bytes(config)
             with patch.object(sys, "argv", argv), patch.object(self.desktop, "read_world", return_value=world), \
                     patch.object(shutil, "get_terminal_size", return_value=os.terminal_size((40, 24))), \
@@ -1550,6 +1569,26 @@ class MonitorTests(unittest.TestCase):
         self.runs["r"] = dict(job_uid=job["uid"], status="succeeded", created_at="2020-01-10T14:00:00Z")
         self.assertTrue(self.read()[0].endswith("last run Jan 10 09:00 succeeded"))
 
+    def test_report_after_job_deletion_or_removal(self):
+        self.read()
+        self.jobs[0]["deleted_at"] = "2026-12-14T15:00:00Z"
+        self.report()
+        self.assertEqual(next(iter(self.runs.values()))["status"], "succeeded")
+
+        self.jobs[0].pop("deleted_at")
+        self.now += 60
+        self.runs.clear()
+        self.read()
+
+        def missing(argv, **kwargs):
+            if argv[3:5] == ["job", "show"]:
+                return subprocess.CompletedProcess(argv, 4, "", '{"error":{"code":"not_found"}}')
+            return self.command(argv, **kwargs)
+
+        with patch.object(subprocess, "run", missing):
+            self.report()
+        self.assertEqual(next(iter(self.runs.values()))["status"], "succeeded")
+
     def test_native_observation_with_lantern_identity_cannot_be_reported_or_swept(self):
         import kata_runtime
         job = self.recurring_job()
@@ -1797,6 +1836,28 @@ class MonitorTests(unittest.TestCase):
         rows, _ = self.catalog_read(omit_latest=True)
         self.assertTrue(rows[-1].endswith(" failed"))
 
+    def test_bad_history_rows_do_not_hide_a_missed_wake(self):
+        self.read()
+        self.now += 900
+        self.cap["project_pause"] = {}
+        self.read()
+        missed = next(iter(self.runs.values()))
+        bad = [{k: v for k, v in missed.items() if k != key}
+               for key in ("uid", "status", "job_uid", "occurrence_key")]
+        bad.extend([None, dict(missed, job_uid=[]), dict(missed, occurrence_key=42),
+                    dict(missed, summary="invalid"), dict(missed, ended_at="invalid")])
+
+        def page(argv, **kwargs):
+            if "--status=failed,succeeded" in argv:
+                return subprocess.CompletedProcess(argv, 0, json.dumps(dict(runs=[*bad, missed])))
+            return self.command(argv, **kwargs)
+
+        feed = status.ScheduleFeed(None)
+        with patch.object(subprocess, "run", page):
+            rows = self.read(feed)
+        self.assertTrue(rows[-1].endswith(" failed"), rows)
+        self.assertIn("got no report", "\n".join(feed.alerts))
+
     def test_executor_scans_keep_the_filter_on_every_page_and_ignore_foreign_runs(self):
         self.read()
         run = next(iter(self.runs.values()))
@@ -1809,7 +1870,7 @@ class MonitorTests(unittest.TestCase):
                 return self.command(argv, **kwargs)
             scans.append(argv)
             statuses = ["running"] if "--status=running" in argv else ["failed", "succeeded"]
-            data = dict(runs=[], filters=dict(status=statuses, executor_label=[self.target]))
+            data = dict(runs=[], filters=dict(status=statuses[::-1], executor_label=[self.target]))
             if "--before-uid=more" not in argv:
                 foreign = dict(run, actor="other")
                 if "--status=failed,succeeded" in argv:

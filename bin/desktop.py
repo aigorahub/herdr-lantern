@@ -464,7 +464,8 @@ def kata_print(message):
 
 
 def valid_inbox(address):
-    return (bool(address) and address.isprintable() and address == address.strip() and len(address.encode()) <= 128
+    return (bool(address) and not address.startswith("-") and address.isprintable()
+            and address == address.strip() and len(address.encode()) <= 128
             and not any(c in address for c in "$`;|&<>(){}\"'"))
 
 
@@ -501,7 +502,13 @@ def kata_command(args):
         return
     if args == ["off"]:
         if conf.exists():
-            edit_config(conf, {"HELPER_KATA_PROJECT": "", "HELPER_KATA_RUNTIME": "", "HELPER_KATA_INBOX": ""})
+            changes = {"HELPER_KATA_PROJECT": "", "HELPER_KATA_RUNTIME": ""}
+
+            def clear_inbox(path):
+                if read_config(path).get("HELPER_KATA_INBOX"):
+                    changes["HELPER_KATA_INBOX"] = ""
+
+            edit_config(conf, changes, clear_inbox)
         kata_print("mode: off · project: - · start a new Lantern chat")
         return
     options = args[3:]
@@ -521,8 +528,10 @@ def kata_command(args):
         if settings["project"].strip() and not settings["runtime"] and not replace:
             raise RuntimeError("Stop the herdr-kata job first, then use --replace-monitor to replace its monitor")
 
-    edit_config(conf, {"HELPER_KATA_PROJECT": name, "HELPER_KATA_RUNTIME": "lantern",
-                       "HELPER_KATA_INBOX": address}, guard)
+    changes = {"HELPER_KATA_PROJECT": name, "HELPER_KATA_RUNTIME": "lantern"}
+    if options:
+        changes["HELPER_KATA_INBOX"] = address
+    edit_config(conf, changes, guard)
     if replace:
         print("Stop any existing herdr-kata job. Lantern cannot stop it for you.")
     kata_print(f"mode: Kata record · project: {name} · start a new Lantern chat")
@@ -636,10 +645,12 @@ def chat() -> int | None:
     for filename in ("CLAUDE.md", "AGENTS.md", "GEMINI.md"):
         (work / filename).write_text(prompt, encoding="utf-8")
     kind, binary = helper_command(config)
-    # The full instructions live in the workdir files. A batch command
-    # line cannot carry the multiline prompt through cmd.exe.
-    initial_prompt = "Read the full Lantern instructions in this folder." if batch_command(binary) else prompt
-    args = helper_argv(config, initial_prompt)
+    # cmd.exe cannot carry multiline prompts. For native Windows helpers,
+    # reserve headroom below CreateProcess's 32,767 UTF-16 unit limit.
+    fallback = "Read the full Lantern instructions in this folder."
+    args = helper_argv(config, fallback if batch_command(binary) else prompt)
+    if os.name == "nt" and len(subprocess.list2cmdline(args).encode("utf-16-le")) > 32_000 * 2:
+        args = helper_argv(config, fallback)
     if kind == "claude":
         install_claude_hooks(work, monitor=mode == "lantern")
     for name in list(os.environ):

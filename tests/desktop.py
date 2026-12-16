@@ -360,11 +360,13 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(settings["HELPER_KATA_PROJECT"], "acme")
             self.assertEqual(settings["HELPER_KATA_RUNTIME"], "lantern")
             self.assertEqual(settings["HELPER_SPAWN_KIND"], "codex")
+            self.assertNotIn(b"HELPER_KATA_INBOX=", conf.read_bytes())
             calls.clear()
             self.kata("off")
             self.assertFalse(calls)
             settings = desktop.read_config(conf)
             self.assertEqual((settings["HELPER_KATA_PROJECT"], settings["HELPER_KATA_RUNTIME"]), ("", ""))
+            self.assertNotIn(b"HELPER_KATA_INBOX=", conf.read_bytes())
             for save_after in ("lantern-config", "onboard"):
                 with self.subTest(save_after=save_after):
                     conf.write_bytes(b'HELPER_MODEL="one"\n')
@@ -413,6 +415,8 @@ class DesktopTests(unittest.TestCase):
             self.kata(*args, "team/me", "--replace-monitor")
             self.assertIn(b'HELPER_KATA_INBOX="team/me"\r\n', conf.read_bytes())
             self.assertIn("inbox: team/me", self.kata("status"))
+            self.kata("on", "--project", "acme")
+            self.assertIn(b'HELPER_KATA_INBOX="team/me"\r\n', conf.read_bytes())
             self.kata("off")
             self.assertEqual(desktop.read_config(conf)["HELPER_KATA_INBOX"], "")
 
@@ -826,6 +830,30 @@ class DesktopTests(unittest.TestCase):
             hooks = json.loads((work / ".claude/settings.local.json").read_text())["hooks"]
             command = hooks["Stop"][0]["hooks"][0]["command"]
             self.assertTrue(command.startswith('"' + executable + '" '), command)
+
+    def test_windows_native_chat_moves_oversized_kata_instructions_to_files(self):
+        config = dict(HELPER_KATA_PROJECT="sample", HELPER_KATA_RUNTIME="lantern",
+                      HELPER_EXTRA_ARGS="--tag " + "🦊" * 750)
+        binary = r"C:\Program Files\Claude\claude.exe"
+        with tempfile.TemporaryDirectory() as tmp, desktop_platform("nt"), \
+                patch.dict(os.environ, LANTERN_DESKTOP_STATE_DIR=tmp, LANTERN_CONFIG_DIR=tmp, HC_TERMINAL_ID="t1"), \
+                patch.object(desktop, "read_config", return_value=config), \
+                patch.object(desktop, "run", return_value=json.dumps(dict(address="t1", state="live", created_ms=1))), \
+                patch.object(desktop, "helper_command", return_value=("claude", binary)), \
+                patch.object(desktop.os, "chdir"), patch.object(subprocess, "run") as launch:
+            desktop.chat()
+            argv, = launch.call_args.args
+            self.assertEqual(argv[0], binary)
+            self.assertLess(len(subprocess.list2cmdline(argv).encode("utf-16-le")), 32767 * 2)
+            self.assertIn("Read the full Lantern instructions in this folder.", argv)
+            work = Path(tmp) / "workdir"
+            for name in ("CLAUDE.md", "AGENTS.md", "GEMINI.md"):
+                instructions = (work / name).read_text(encoding="utf-8")
+                for source in ("desktop-prompt.md", "manager-duty.md", "guidance.md", "kata-runtime.md", "kata-tasks.md"):
+                    self.assertIn((desktop.ROOT / source).read_text(encoding="utf-8"), instructions)
+            config.clear()
+            desktop.chat()
+            self.assertIn((work / "CLAUDE.md").read_text(encoding="utf-8"), launch.call_args.args[0])
 
     def test_windows_chat_waits_for_a_one_line_batch_helper_command(self):
         with tempfile.TemporaryDirectory() as tmp, desktop_platform("nt"):

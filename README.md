@@ -179,8 +179,8 @@ To see requests addressed to you, run
 and shows up to five requests after local notes under NEEDS YOU. If a read
 fails, it shows the age of the last good result. After two minutes without
 a good read, it shows `unknown`. Viewing a request never clears it. Ask
-Lantern to reply or clear it. Run the same command without `--inbox` to
-stop checking.
+Lantern to reply or clear it. Omitting `--inbox` keeps the saved address.
+To stop inbox checks, set `HELPER_KATA_INBOX=""` in `helper.conf`.
 
 If a wake is missing, run `lantern-app kata doctor`. It checks project
 reads, schedule permissions, the Field Status watcher, chat readiness and

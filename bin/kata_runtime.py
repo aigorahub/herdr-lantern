@@ -123,7 +123,8 @@ class RequestFailed(ValueError):
     def __init__(self, result):
         super().__init__("Kata request failed")
         try:
-            self.code = json.loads(result.stderr)["error"].get("code")
+            error = json.loads(result.stderr)["error"]
+            self.code = error.get("code") or error.get("kind")
         except (ValueError, TypeError, KeyError, AttributeError):
             self.code = None
         self.exit_code = result.returncode
@@ -320,7 +321,7 @@ def project_rows(project, timeout):
 def inbox_rows(project, address, timeout):
     if not project or not desktop.valid_inbox(address):
         raise ValueError("Missing project or invalid Kata inbox")
-    argv = ["kata", "--project=" + project, "inbox", "--for", address, "--json"]
+    argv = ["kata", "--project=" + project, "inbox", "--for=" + address, "--json"]
     # Kata has no inbox limit. Warnings about skipped requests also invalidate the snapshot.
     limit = 1024 * 1024
     with subprocess.Popen(desktop.native_command(argv), stdin=subprocess.DEVNULL,
@@ -373,10 +374,13 @@ def run_uid(project_uid, target, key, job_uid):
 
 
 def ours(run, target, project_uid, statuses=("running",)):
+    # A ULID timestamp holds at most 12 decimal digits of epoch seconds.
+    key, job = run.get("occurrence_key"), run.get("job_uid")
     return (run.get("actor") == "lantern" and run.get("executor_label") == target
-            and run["status"] in statuses and run.get("teammate") is None
-            and re.fullmatch(r"(minute|at):[0-9]+", run["occurrence_key"])
-            and run["uid"] == run_uid(project_uid, target, run["occurrence_key"], run["job_uid"]))
+            and run.get("status") in statuses and run.get("teammate") is None
+            and isinstance(job, str) and job and isinstance(key, str)
+            and re.fullmatch(r"(minute|at):[0-9]{1,12}", key)
+            and run.get("uid") == run_uid(project_uid, target, key, job))
 
 
 def chat(state):
@@ -402,9 +406,15 @@ def report(state, args):
     job_uid = run["job_uid"]
     if not isinstance(job_uid, str) or not job_uid or job_uid.startswith("-"):
         raise RuntimeError("Invalid wake job")
-    job = kata("job", "show", job_uid)["job"]
-    if job["uid"] != job_uid or native_job(job):
-        raise RuntimeError("Not a Lantern wake job")
+    try:
+        job = kata("job", "show", job_uid)["job"]
+    except RequestFailed as exc:
+        # A job can disappear between admission and the chat's report.
+        if exc.code != "not_found":
+            raise
+    else:
+        if job["uid"] != job_uid or native_job(job):
+            raise RuntimeError("Not a Lantern wake job")
     kata.finish(run, status, message)
 
 
@@ -598,11 +608,13 @@ def runs(kata, statuses, target, *, diagnostic=False):
             page = kata("run", "list", "--status=" + statuses, "--executor-label=" + target, "--limit=100", *cursor)
         filters = page.get("filters")
         if filters is not None and (filters.get("executor_label") != [target]
-                                    or filters.get("status") != statuses.split(",")):
+                                    or not isinstance(filters.get("status"), list)
+                                    or set(filters["status"]) != set(statuses.split(","))):
             raise ValueError("Wrong Kata run filters")
         if not isinstance(page["runs"], list):
             raise ValueError("Invalid run list")
-        yield from (run for run in page["runs"] if run.get("job_uid") not in kata.native_jobs)
+        yield from (run for run in page["runs"] if isinstance(run, dict)
+                    and isinstance(run.get("job_uid", ""), str) and run.get("job_uid") not in kata.native_jobs)
         if not page.get("next_before_uid"):
             return
         cursor = ["--before-uid=" + page["next_before_uid"]]
@@ -621,17 +633,22 @@ def missed_wake(kata, target, *, diagnostic=False):
         project_uid = kata.project_uid or kata.authority()[0]
     for run in runs(kata, "failed,succeeded", target, diagnostic=diagnostic):
         if diagnostic:
-            if run.get("actor") != "lantern" or run.get("executor_label") != target:
+            if (run.get("actor") != "lantern" or run.get("executor_label") != target
+                    or run.get("status") not in ("failed", "succeeded")):
                 continue
-        elif not run.get("occurrence_key") or not run.get("job_uid") or not ours(
-                run, target, project_uid, ("failed", "succeeded")):
+        elif not ours(run, target, project_uid, ("failed", "succeeded")):
             continue
         if run["status"] == "succeeded":
             break
         summary = run.get("summary") or {}
-        if (type(summary.get("version")) is int and summary["version"] == 1
+        if (isinstance(summary, dict) and type(summary.get("version")) is int and summary["version"] == 1
                 and summary.get("message") == "reason: no_result"):
-            if time.time() - field.parse_schedule_time(run["ended_at"]).timestamp() < 3600:
+            try:
+                ended = field.parse_schedule_time(run.get("ended_at")).timestamp()
+                field.parse_schedule_time(run.get("created_at")).timestamp()
+            except (TypeError, ValueError, OverflowError, OSError):
+                continue
+            if time.time() - ended < 3600:
                 return run["created_at"]
             break
     return None
