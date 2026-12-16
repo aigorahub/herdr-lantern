@@ -468,6 +468,12 @@ class DesktopTests(unittest.TestCase):
             if argv[0] == desktop.HC:
                 return subprocess.CompletedProcess(argv, 0, json.dumps(home))
             calls.append(argv)
+            if argv == ["kata", "health", "--json"]:
+                return subprocess.CompletedProcess(argv, 0, json.dumps(dict(kata_api_version=1, ok=True,
+                                                           selected=dict(kind="local", state="ready"))))
+            if argv == ["kata", "projects", "show", "--json", "--", "acme"]:
+                return subprocess.CompletedProcess(argv, 0, json.dumps(dict(kata_api_version=1,
+                                                           project=dict(name="acme", uid="new", active=True))))
             self.assertEqual(argv, ["kata", "version", "--json"])
             return subprocess.CompletedProcess(argv, 0, '{"kata_api_version":1,"version":"v0.27.0"}')
 
@@ -487,6 +493,9 @@ class DesktopTests(unittest.TestCase):
             enabled = self.kata("status")
             for part in ("Kata record", "acme", "v0.27.0", "chat: restart to apply"):
                 self.assertIn(part, enabled)
+            desktop.field.write_json(state / "chat-start.json", dict(terminal="t1", project_uid="old",
+                                     kata=dict(project="acme", runtime="lantern")))
+            self.assertIn("project changed", self.kata("status"))
             home["state"] = "exited"
             self.assertIn("chat: unknown", self.kata("status"))
             home["state"] = "live"
@@ -505,7 +514,7 @@ class DesktopTests(unittest.TestCase):
         running, settled, jobs = [], [], []
         active = f"--project=acme cron run list --status=running --limit=100 --executor-label={target} --json"
         history = f"--project=acme cron run list --status=failed,succeeded --limit=100 --executor-label={target} --json"
-        issue = dict(short_id="ab12", status="open", labels=[], owner="SECRET", assignment_expires_on="2099-01-01T00:00:00Z")
+        issue = dict(uid="issue", short_id="ab12", status="open", labels=[], owner="SECRET", assignment_expires_on="2099-01-01T00:00:00Z")
         show = dict(issue=issue, children=[dict(status="open")], verification=dict(required=True, confirmed=[]))
         replies = {
             "version --json": dict(version="v0.27.0"), "health --json": health,
@@ -584,13 +593,20 @@ class DesktopTests(unittest.TestCase):
             instance = desktop.instance_id(state)
             desktop.field.write_json(state / "home.json", dict(home.record, instance=instance, config=tmp, helper_binary="codex"))
             desktop.field.write_json(state / "kata-target.json", dict(target=target))
-            desktop.field.write_json(state / "chat-start.json", dict(terminal="t1", project="acme", target=target,
+            desktop.field.write_json(state / "chat-start.json", dict(terminal="t1", project="acme", project_uid="p", target=target,
                                      created_ms=1, kata=dict(project="acme", runtime="lantern")))
             chat = home.terminals["t1"] = dict(address="t1", state="live", created_ms=1, reported=True,
                 foreground=dict(name="codex"), labels={"lantern.desktop": "home", "lantern.instance": instance}, status=dict(state="idle"))
             with self.subTest("healthy"):
                 check("daemon: ready", "open issues: empty", "ready issues: empty", "authority: local",
                       "define: allowed", "observe: allowed", "Field Status: running", "chat: idle", "runs: none")
+            original = conf.read_bytes()
+            conf.write_bytes(original + b'HELPER_KATA_PROJECT_UID="previous"\n')
+            check("project: changed", "skipped", ref=True)
+            self.assertFalse(any("--project=acme" in call for call in calls))
+            conf.write_bytes(original)
+            with patch.dict(project["project"], uid="other"):
+                self.assertNotIn("chat: idle", check("restart the Lantern chat"))
             opened = "--project=acme list --status open --limit 1 --json"
             with self.subTest("open issue timeout consumes the deadline"), patch.dict(replies, {opened: "timeout"}), \
                     patch.object(time, "monotonic", side_effect=lambda: 30 if any("list" in a for a in calls) else 0):
@@ -686,11 +702,13 @@ class DesktopTests(unittest.TestCase):
             with self.subTest("proof"):
                 check("proof: available", ref=True)
             desktop.field.write_json(state / "field-status-outcomes.json", dict(
-                tasks=dict(p1=dict(id="ab12", project="acme", registered_at="2026-12-14T00:00:00Z")),
+                tasks=dict(p1=dict(id="ab12", project="acme", project_uid="p", issue_uid="issue", registered_at="2026-12-14T00:00:00Z")),
                 outcomes=dict(p1=dict(closed_at=issue["closed_at"]))))
             show["close_evidence"] = [dict(type="test"), dict(type="external", account="SECRET")]
             with self.subTest("previous close and no usable proof"):
                 check("stale close", "proof: unavailable", ref=True)
+            with patch.dict(issue, uid="replacement"):
+                self.assertNotIn("fresh done close", check("registration changed", ref=True))
 
     def test_desktop_prompt_includes_manager_rules_with_or_without_kata(self):
         with tempfile.TemporaryDirectory() as tmp:

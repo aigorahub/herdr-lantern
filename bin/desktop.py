@@ -430,7 +430,14 @@ def kata_chat_status(config):
         if (terminal["address"] == address and terminal["state"] == "live"
                 and ("created_ms" not in start or start["created_ms"] == terminal["created_ms"])
                 and active_helper(terminal, config, home.get("helper_binary"))):
-            return "current" if saved == kata_settings(config) else "restart to apply"
+            if saved != kata_settings(config):
+                return "restart to apply"
+            if saved["runtime"] == "lantern":
+                from kata_runtime import Kata
+                uid = Kata.local(saved["project"], 5).resolve_project()
+                if start.get("project_uid") != uid or (config.get("HELPER_KATA_PROJECT_UID") or uid) != uid:
+                    return "project changed. Verify the project and restart the chat"
+            return "current"
     except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
         pass
     return "unknown"

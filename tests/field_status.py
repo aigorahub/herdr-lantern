@@ -1154,6 +1154,8 @@ class MonitorTests(unittest.TestCase):
                 header = kata_runtime.project_rows(project, 5)[0]
                 self.assertIn(expected, header)
                 self.assertIn("partial", header)
+                if totals:
+                    self.assertIn("3+ open", header)
 
     def test_project_read_never_blocks_wake(self):
         reader = str(self.desktop.READER)
@@ -1163,7 +1165,7 @@ class MonitorTests(unittest.TestCase):
         result = json.dumps(dict(kata_api_version=1, issues=[issue]))
 
         def run(argv, **kwargs):
-            if argv[0] == "kata" and argv[1] != "health":
+            if argv[0] == "kata" and argv[1] not in ("health", "projects"):
                 calls.append(argv[2])
                 if argv[2] == "ready":
                     started.set()
@@ -2073,8 +2075,10 @@ class MonitorTests(unittest.TestCase):
         for fg in (None, dict(name="bash")):
             with patch.dict(self.home, foreground=fg):
                 self.read()
-        with patch.dict(self.definition, issue=dict(kind="existing", issue_uid="other")):
-            self.read()
+        for issue in (dict(kind="existing", issue_uid="other"), dict(kind="per-run", title="Other"),
+                      dict(self.definition["issue"], issue_uid="other")):
+            with patch.dict(self.definition, issue=issue):
+                self.read()
         self.assertFalse(self.runs or self.sent)
         self.after_insert = lambda _: self.home.update(foreground=dict(name="bash"))
         self.read()
@@ -2114,6 +2118,32 @@ class MonitorTests(unittest.TestCase):
             with patch.object(subprocess, "run", command):
                 self.read()
             self.assertEqual(len(self.runs), int(after_admission))
+            self.assertFalse(self.sent)
+
+    def test_pinned_uid_blocks_reads_from_recreated_project(self):
+        self.fake_inbox()
+        self.config.write_bytes(self.config.read_bytes() + b'HELPER_KATA_INBOX="team/me"\nHELPER_KATA_PROJECT_UID="old"\n')
+        with patch.object(subprocess, "run", side_effect=self.command) as calls:
+            self.read()
+            for feed in (status.InboxFeed, status.ProjectFeed):
+                feed(self.state, str(self.desktop.READER), 5).update()
+        self.assertFalse(any("--project=sample" in c.args[0] for c in calls.call_args_list))
+        self.assertFalse(self.inbox_calls or self.sent)
+
+    def test_helper_or_run_changes_during_final_daemon_check(self):
+        def command(argv, **kwargs):
+            if argv[1:2] == ["health"] and self.runs:
+                if replaced:
+                    self.home.update(foreground=dict(name="bash"))
+                else:
+                    next(iter(self.runs.values())).update(status="failed", revision=2)
+            return self.command(argv, **kwargs)
+
+        for replaced in (False, True):
+            self.runs.clear()
+            with patch.object(subprocess, "run", command):
+                self.read()
+            self.assertTrue(self.runs)
             self.assertFalse(self.sent)
 
     def test_config_editor_cannot_disable_during_dispatch_and_sweep_rechecks_opt_in(self):

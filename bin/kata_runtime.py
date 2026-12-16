@@ -214,7 +214,7 @@ class Kata:
         self.deadline = time.monotonic() + timeout
 
     @classmethod
-    def local(cls, project, timeout):
+    def local(cls, project, timeout, expected_uid=None):
         kata = cls(None, timeout)
         health = kata.read("health")
         selected = health.get("selected")
@@ -222,6 +222,8 @@ class Kata:
                 or selected.get("state") != "ready" or selected.get("kind") not in ("local", "local_profile")):
             raise ValueError("Select a ready local Kata daemon before using Kata record mode")
         kata.project = project
+        if expected_uid and kata.resolve_project() != expected_uid:
+            raise ValueError("Kata project changed. Verify it and run lantern-app kata on again.")
         return kata
 
     def resolve_project(self):
@@ -339,8 +341,8 @@ def issues_by_uid(data):
     return result
 
 
-def project_rows(project, timeout):
-    kata = Kata.local(project, timeout)
+def project_rows(project, timeout, uid=None):
+    kata = Kata.local(project, timeout, uid)
     page = kata.read("list", "--status", "open", "--sort", "created", "--limit", "100", "--include-total")
     opened = issues_by_uid(page)
     ready_page = kata.read("ready")
@@ -352,11 +354,12 @@ def project_rows(project, timeout):
     ready_count = str(ready_total) if ready_known else str(len(ready)) + ("+" if ready_partial else "")
     total = page.get("total")
     uids = opened.keys() | ready.keys()
-    known = type(total) is int and total >= len(uids)
-    partial = (page.get("complete") is False or page.get("truncated") or page.get("next_cursor")
+    minimum = max(len(uids), ready_total if ready_known else 0)
+    known = type(total) is int and total >= minimum
+    partial = (minimum > len(uids) or page.get("complete") is False or page.get("truncated") or page.get("next_cursor")
                or (type(total) is int and total > len(opened)))
     plus = "+" if partial else ""
-    count = str(total) if known else f"{len(uids)}{plus}"
+    count = str(total) if known else f"{minimum}{plus}"
     blocked = attention = 0
     rows = []
     for uid in uids:
@@ -397,10 +400,10 @@ def project_rows(project, timeout):
     return [header, *(row[-1] for row in sorted(rows)[:8])]
 
 
-def inbox_rows(project, address, timeout):
+def inbox_rows(project, address, timeout, uid=None):
     if not project or not desktop.valid_inbox(address):
         raise ValueError("Missing project or invalid Kata inbox")
-    kata = Kata.local(project, timeout)
+    kata = Kata.local(project, timeout, uid)
     argv = [executable(), "--project=" + project, "inbox", "--for=" + address, "--json"]
     # Kata has no inbox limit. Warnings about skipped requests also invalidate the snapshot.
     limit = 1024 * 1024
@@ -635,8 +638,8 @@ def schedules(state, data, target, project_uid, legacy):
                     and definition["action"].get("prompt") == "Check outstanding work"):
                 check_action(job, target)
                 issue = definition.get("issue")
-                if not isinstance(issue, dict) or issue.get("kind") != "per-run" or issue.get("parent_uid"):
-                    raise Unsupported("monitor requires a per-run issue without a parent")
+                if issue != {"kind": "per-run", "title": "Lantern monitor"}:
+                    raise Unsupported("monitor requires its own per-run Lantern monitor issue")
                 if trigger.get("timezone") != "UTC":
                     raise Unsupported("monitor requires UTC")
                 if not job["definition_event_uid"]:
@@ -773,7 +776,7 @@ def update_last_run(data, run, result=None):
 def delivery_guard(state, kata):
     from onboard_apply import config_lock
 
-    Kata.local(kata.project, kata.remaining())
+    Kata.local(kata.project, kata.remaining(), kata.project_uid)
     path = Path(field.read_json(state / "home.json", {})["config"]) / "helper.conf"
     with config_lock(path):
         settings = desktop.read_config(path, inherit_project=False)
@@ -904,7 +907,7 @@ def deliver(kata, state, data, target, feed):
 
     def not_delivered():
         # The recheck may have spent the entire poll budget.
-        result = Kata.local(kata.project, 3).finish(run, "failed", "reason: not_delivered")
+        result = Kata.local(kata.project, 3, project_uid).finish(run, "failed", "reason: not_delivered")
         update_last_run(data, run, result)
 
     sending = False
@@ -919,25 +922,25 @@ def deliver(kata, state, data, target, feed):
         feed.specs, feed.reasons = current, reasons
         if job is not monitor:
             fresh = next((j for j in data["jobs"] if j["uid"] == job["uid"] and j["uid"] in current), None)
-        observed = kata("run", "show", run["uid"])["run"]
-        if (observed["uid"] != run["uid"] or observed.get("status") != "running"
-                or type(observed.get("revision")) is not int or observed["revision"] != 1
-                or any(observed.get(k) != run.get(k) for k in IDENTITY)):
-            return "run changed"
         config = home_settings(state)
         feed.observe(config.get("HELPER_KATA_PROJECT"), config.get("HELPER_KATA_RUNTIME") == "lantern",
-                     config.get("HELPER_KATA_INBOX", ""))
+                     config.get("HELPER_KATA_INBOX", ""), config.get("HELPER_KATA_PROJECT_UID", ""))
         if (kata.authority() != (project_uid, False) or fresh != job
                 or discarded(data, job["uid"], instant)
                 or config.get("HELPER_KATA_PROJECT") != kata.project or config.get("HELPER_KATA_RUNTIME") != "lantern"):
             block = block or "schedule changed"
-        block = block or idle(state, start, kata)
         signal = f"monitor wake {run['uid']}" if job is monitor else f"schedule wake {run['uid']} for job {job['uid']}"
         line = f"Lantern {signal}. Read $LANTERN_MONITOR_PROMPT (kata-runtime.md) for this pass."
         argv = desktop.native_command([desktop.HC, "send", "--json", "--if", "idle", start["terminal"], line])
         if not block:
             with delivery_guard(state, kata):
-                if int(time.time() // 60) == due:
+                observed = kata("run", "show", run["uid"])["run"]
+                if (observed["uid"] != run["uid"] or observed.get("status") != "running"
+                        or type(observed.get("revision")) is not int or observed["revision"] != 1
+                        or any(observed.get(k) != run.get(k) for k in IDENTITY)):
+                    return "run changed"
+                block = idle(state, start, kata)
+                if not block and int(time.time() // 60) == due:
                     timeout = kata.remaining()
                     sending = True
                     result = subprocess.run(argv, capture_output=True, timeout=timeout)

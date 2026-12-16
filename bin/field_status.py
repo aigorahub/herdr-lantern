@@ -692,7 +692,7 @@ def next_time(spec, trigger):
     return "next " + schedule_time(datetime.fromtimestamp(instant, timezone.utc).isoformat()) + " ET"
 
 
-def kata_display(state_dir: Path, binary: str) -> tuple[str | None, bool, str]:
+def kata_display(state_dir: Path, binary: str) -> tuple[str | None, bool, str, str]:
     import desktop
     import kata_runtime
 
@@ -701,12 +701,13 @@ def kata_display(state_dir: Path, binary: str) -> tuple[str | None, bool, str]:
             settings = kata_runtime.home_settings(state_dir)
             project = settings.get("HELPER_KATA_PROJECT", "")
             if project.strip():
-                return project, settings.get("HELPER_KATA_RUNTIME") == "lantern", settings.get("HELPER_KATA_INBOX", "")
+                return (project, settings.get("HELPER_KATA_RUNTIME") == "lantern",
+                        settings.get("HELPER_KATA_INBOX", ""), settings.get("HELPER_KATA_PROJECT_UID", ""))
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
-            return None, tracked_chat(state_dir, binary), ""
+            return None, tracked_chat(state_dir, binary), "", ""
     elif binary == str(desktop.READER):
-        return None, False, ""
-    return "", False, ""
+        return None, False, "", ""
+    return "", False, "", ""
 
 
 def native_delivery(delivery: dict) -> str:
@@ -744,9 +745,9 @@ def native_delivery(delivery: dict) -> str:
 def kata_schedules(state_dir: Path, binary: str, timeout: float, feed=None) -> list[str] | None:
     import kata_runtime
 
-    project, runtime, address = kata_display(state_dir, binary)
+    project, runtime, address, uid = kata_display(state_dir, binary)
     if feed:
-        feed.observe(project, runtime, address)
+        feed.observe(project, runtime, address, uid)
     if project is None:
         return ["unknown: Kata did not answer"] if runtime else None
     if feed:
@@ -757,7 +758,7 @@ def kata_schedules(state_dir: Path, binary: str, timeout: float, feed=None) -> l
             feed.alerts = []
         return None
     try:
-        kata = (kata_runtime.Kata.local if runtime else kata_runtime.Kata)(project, 3 * timeout)
+        kata = kata_runtime.Kata.local(project, 3 * timeout, uid) if runtime else kata_runtime.Kata(project, 3 * timeout)
         target = block = ""
         if feed and runtime:
             target = read_json(state_dir / "kata-target.json", {}).get("target")
@@ -842,8 +843,8 @@ class ScopedFeed(MinuteFeed):
         self.lock = threading.Lock()
         self.generation = 0
 
-    def observe(self, project, runtime, address):
-        scope = self.key(project, address) if project and runtime else None
+    def observe(self, project, runtime, address, uid):
+        scope = self.key(project, address, uid) if project and runtime else None
         with self.lock:
             unknown = project is None and (runtime or self.scope is not None or self.rows is self.unavailable)
             if scope != self.scope:
@@ -880,14 +881,16 @@ class ScopedFeed(MinuteFeed):
 
 
 class ProjectFeed(ScopedFeed):
-    def key(self, project, address):
-        return project
+    def key(self, project, address, uid):
+        return project, uid
 
-    def read(self, project):
+    def read(self, scope):
         import kata_runtime
-        return kata_runtime.project_rows(project, self.timeout)
+        project, uid = scope
+        return kata_runtime.project_rows(project, self.timeout, uid)
 
-    def stale(self, project):
+    def stale(self, scope):
+        project, _ = scope
         rows = [f"PROJECT {kata_text(project)} · unknown: Kata did not answer"]
         if self.good:
             timestamp, previous = self.good
@@ -919,12 +922,13 @@ class InboxFeed(ScopedFeed):
             self.refresh_due = False
         return super().poll()
 
-    def key(self, project, address):
-        return (project, address) if address else None
+    def key(self, project, address, uid):
+        return (project, address, uid) if address else None
 
     def read(self, scope):
         import kata_runtime
-        return kata_runtime.inbox_rows(*scope, self.timeout)
+        project, address, uid = scope
+        return kata_runtime.inbox_rows(project, address, self.timeout, uid)
 
     def stale(self, scope):
         if self.good:
@@ -949,10 +953,10 @@ class ScheduleFeed(MinuteFeed):
         self.started = self.last_poll
         self.read_minute = int(self.started // 60)
 
-    def observe(self, project, runtime, address):
+    def observe(self, project, runtime, address, uid):
         for feed in (self.projects, self.inbox):
             if feed:
-                feed.observe(project, runtime, address)
+                feed.observe(project, runtime, address, uid)
 
     def update(self):
         try:
@@ -1394,11 +1398,11 @@ def main() -> int:
                         old_body = signature
                     screen.wait(args.interval)
         else:
-            project, tasks, address = kata_display(state_dir, binary)
+            project, tasks, address, uid = kata_display(state_dir, binary)
             inbox = InboxFeed.unavailable if project is None and tasks else None
             if tasks and address:
                 feed = InboxFeed(state_dir, binary, args.timeout)
-                feed.update((project, tasks, address))
+                feed.update((project, tasks, address, uid))
                 inbox = feed.rows
             print(refresh(state_dir, binary, args.timeout, datetime.now(timezone.utc), not args.plain,
                           tasks=tasks, inbox=inbox), end="")

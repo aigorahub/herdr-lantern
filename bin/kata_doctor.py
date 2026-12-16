@@ -37,9 +37,10 @@ def probe(label, read, *, prerequisite=False):
 
 
 def diagnose(conf, state, ref):
-    settings = probe("settings", lambda: desktop.kata_settings(desktop.read_config(conf)), prerequisite=True)
-    if not settings:
+    config = probe("settings", lambda: desktop.read_config(conf, inherit_project=False), prerequisite=True)
+    if config is None:
         return
+    settings = desktop.kata_settings(config)
     project, mode = settings["project"], settings["runtime"]
     if not mode:
         if project.strip():
@@ -83,6 +84,10 @@ def diagnose(conf, state, ref):
             or not isinstance(record.get("uid"), str) or not record["uid"].strip()):
         print("project: inactive or mismatched. Select an active project by name. Other checks skipped.")
         return
+    uid = kata.project_uid = record["uid"]
+    if (config.get("HELPER_KATA_PROJECT_UID") or uid) != uid:
+        print("project: changed. Verify the project and run lantern-app kata on again. Other checks skipped.")
+        return
     print("project: active")
     kata.project = project
     for label, args in (("open issues", ("list", "--status", "open")), ("ready issues", ("ready",))):
@@ -91,7 +96,6 @@ def diagnose(conf, state, ref):
             print(label + ":", "readable" if rows else "empty")
     if ref is not None:
         probe("issue", lambda: issue_checks(kata, ref, state))
-    uid = record["uid"]
     local = probe("authority", lambda: authority_checks(kata, uid), prerequisite=True)
     probe("Field Status", lambda: watcher_check(kata, state))
     target = probe("target", lambda: field.read_json(state / "kata-target.json", {}).get("target"))
@@ -104,7 +108,6 @@ def diagnose(conf, state, ref):
         print("runs: indeterminate. The job catalog is needed to distinguish Lantern wakes from native jobs.")
         return
     probe("jobs", lambda: job_checks(catalog, state, target, uid))
-    kata.project_uid = uid
     run_checks(kata, target)
 
 
@@ -150,6 +153,7 @@ def chat_check(kata, state, target, settings):
     start = field.read_json(state / "chat-start.json", {})
     home = field.read_json(state / "home.json", {})
     if (start.get("project") != kata.project or start.get("target") != target or start.get("kata") != settings
+            or start.get("project_uid") != kata.project_uid
             or home.get("instance") != desktop.instance_id(state)
             or Path(home["config"]).resolve() != desktop.config_dir().resolve()):
         print("chat: restart the Lantern chat to apply settings.")
@@ -208,7 +212,9 @@ def issue_checks(kata, ref, state):
         return
     data = kata.read("show", ref)
     issue = data["issue"]
-    if issue["short_id"] != ref or not isinstance(issue["labels"], list):
+    if (issue["short_id"] != ref or not isinstance(issue["labels"], list)
+            or issue.get("project_uid", kata.project_uid) != kata.project_uid
+            or data.get("project_uid", kata.project_uid) != kata.project_uid):
         raise ValueError()
     if issue["status"] == "open":
         if issue.get("owner"):
@@ -252,6 +258,10 @@ def issue_checks(kata, ref, state):
     else:
         closed = field.parse_schedule_time(issue["closed_at"])
         for pane, task in tasks:
+            if (task.get("project_uid") != kata.project_uid or not task.get("issue_uid")
+                    or task["issue_uid"] != issue.get("uid")):
+                print("Complete: registration changed. Verify the project and issue before registering again.")
+                continue
             previous = (outcomes.get("kata_closes", {}).get(task.get("project_uid"), {}).get(task.get("issue_uid"))
                         or outcomes["outcomes"].get(pane, {}).get("closed_at"))
             if (closed <= field.parse_schedule_time(task["registered_at"])
