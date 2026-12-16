@@ -1604,6 +1604,8 @@ class MonitorTests(unittest.TestCase):
         self.assertIn("0 pending", self.read(feed)[0])
         self.assertEqual(self.runs[uid]["status"], "running")
         self.assertFalse(feed.alerts or self.sent)
+        del self.runs[uid]["occurrence_key"]
+        self.assertIn("0 pending", self.read(feed)[0])
 
     def test_clock_times_cross_new_york_gap_repeat_and_weekend(self):
         import kata_runtime
@@ -1836,6 +1838,27 @@ class MonitorTests(unittest.TestCase):
         rows, _ = self.catalog_read(omit_latest=True)
         self.assertTrue(rows[-1].endswith(" failed"))
 
+    def test_incomplete_running_scan_blocks_another_wake(self):
+        self.read()
+        outstanding = next(iter(self.runs.values()))
+        self.now += 60
+
+        def page(argv, **kwargs):
+            if "--status=running" in argv:
+                return subprocess.CompletedProcess(argv, 0, json.dumps(dict(runs=[row])))
+            return self.command(argv, **kwargs)
+
+        with patch.object(subprocess, "run", page):
+            for key in ("uid", "status", "job_uid", "occurrence_key", "actor", "executor_label"):
+                row = {k: v for k, v in outstanding.items() if k != key}
+                with self.subTest(missing=key):
+                    self.assertEqual(self.read(), ["unknown: Kata did not answer"])
+            for row in (None, dict(outstanding, job_uid=[]), dict(outstanding, occurrence_key=42)):
+                with self.subTest(row=row):
+                    self.assertEqual(self.read(), ["unknown: Kata did not answer"])
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(len(self.runs), 1)
+
     def test_bad_history_rows_do_not_hide_a_missed_wake(self):
         self.read()
         self.now += 900
@@ -1876,7 +1899,8 @@ class MonitorTests(unittest.TestCase):
                 if "--status=failed,succeeded" in argv:
                     foreign.update(status="failed", ended_at=run["created_at"],
                                    summary=dict(version=1, message="reason: no_result"))
-                data.update(next_before_uid="more", runs=[foreign, dict(foreign, actor="lantern", uid="wrong"),
+                data.update(next_before_uid="more", runs=[foreign, {"actor": "other"}, {"executor_label": "other"},
+                                                         dict(foreign, actor="lantern", uid="wrong"),
                                                          dict(foreign, actor="lantern", executor_label="other")])
             return subprocess.CompletedProcess(argv, 0, json.dumps(data))
 
