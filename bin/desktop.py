@@ -92,7 +92,7 @@ def native_command(argv: list[str]) -> list[str] | str:
 
 
 def run(argv: list[str], timeout: float = 15) -> str:
-    encoding = "utf-8" if argv[0] in (APP, HC) else None
+    encoding = "utf-8" if argv[0] in (APP, HC) or argv[1:] == ["api", "snapshot"] else None
     result = subprocess.run(native_command(argv), capture_output=True, text=True, encoding=encoding,
                             timeout=timeout, check=False)
     if result.returncode:

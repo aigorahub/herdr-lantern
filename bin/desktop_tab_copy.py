@@ -181,7 +181,7 @@ _LITERALS = re.compile(r"""//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*
 def _code(js: str) -> str:
     def mask(match):
         token = match.group()
-        if token[1:-1] in ("tab", "left", "copy", "Copy terminal ID"):
+        if token[1:-1] in ("tab", "left", "copy", "Copy terminal ID", "choose"):
             return token
         return " " * len(token)
 
@@ -202,10 +202,26 @@ def _end(code: str, start: int) -> int:
     raise TabCopyUnsupported("Unrecognized Desktop mod block")
 
 
+_ITEMS_SWITCH = re.compile(
+    r"\bfunction\s+items\s*\(\s*p\s*(?:,\s*git\s*)?\)\s*\{\s*"
+    r"(?:p\s*=\s*p\s*\?\?\s*\{\s*\}\s*;\s*)?"
+    r"const\s+tg\s*=\s*p\??\.target\s*(?:\?\?\s*\{\s*\}\s*)?;\s*"
+    r"switch\s*\(\s*p\??\.tab\s*\)\s*\{")
+
+
 def _tab_menu(code: str) -> tuple[int, int, int]:
     cases = list(re.finditer(r"""\bcase\s+["']tab["']\s*:\s*""", code))
     if len(cases) == 1:
         start = cases[0].end()
+        switch = _ITEMS_SWITCH.search(code)
+        if not switch:
+            raise TabCopyUnsupported("Cannot verify the tab menu target")
+        switch_end = _end(code, switch.end() - 1)
+        if not switch.end() <= cases[0].start() < switch_end:
+            raise TabCopyUnsupported("Cannot verify the tab menu target")
+        # Only member reads are expected here. A local declaration could hide the target.
+        if re.search(r"\btg\b(?!\s*\??\.)", code[switch.end():switch_end]):
+            raise TabCopyUnsupported("Ambiguous tab menu target")
         if code.startswith("{", start):
             stop = _end(code, start)
             for m in re.finditer(r"\breturn[ \t]*\[", code[start:stop]):
@@ -252,21 +268,41 @@ def _terminal_lookup(code: str, target: str, script: str, name: str = "address")
     return False
 
 
+_BOUND_CHOOSE = re.compile(r"\bchoose\s*\(\s*it\s*,\s*cx\s*\)\s*\{")
+_INDEX_CHOOSE = re.compile(
+    r"\bchoose\s*\(\s*(i|itemOrIndex)\s*,\s*cx\s*\)\s*\{\s*const\s+it\s*=\s*"
+    r"(?:Array\.isArray\(\s*\1\s*\)\s*\?\s*\1\s*:\s*)?"
+    r"items\(\s*props\(\)\s*,\s*this\.git\s*\)\s*\[\s*\1\s*\]\s*;")
+_CLOSE_OVERLAY = r"closeOverlay\(\s*props\(\)\??\.overlay\s*\)\s*;"
+_COPY_COMMAND = re.compile(r"""["'`]copy["'`]""")
+_COPY_HINT = re.compile(r"""\bfunction\s+shortcut\s*\(\s*name\s*,\s*args\s*\)\s*\{\s*"""
+                        r"""if\s*\(\s*name\s*===\s*["']copy["']\s*\)""")
+_COPY_WRITE = re.compile(
+    r"\s*(?:cx\.write_to_clipboard\(\s*it\[2\]\.address\s*\)"
+    r"|const\s+(?:\{\s*address\s*\}\s*=\s*it\[2\]|address\s*=\s*it\[2\]\.address)\s*;"
+    r"\s*cx\.write_to_clipboard\(\s*address\s*\))\s*;?")
+
+
 def _has_menu_copy(code: str) -> bool:
     try:
         start, array, end = _tab_menu(code)
-        choose = _body(code, r"\bchoose\s*\([^)]*\)")
-        action = _body(choose, r"""if\s*\(\s*it\[1\]\s*===\s*["']copy["']\s*\)""")
+        choose = _BOUND_CHOOSE.search(code) or _INDEX_CHOOSE.search(code)
+        if not choose:
+            return False
+        # No intervening scope or reassignment may replace the selected tuple.
+        action = _body(code[choose.end():], r"^\s*(?:if\s*\(\s*!it\s*\)\s*return\s*;\s*)?"
+                       + _CLOSE_OVERLAY + r"""\s*if\s*\(\s*it\[1\]\s*===\s*["']copy["']\s*\)""")
     except TabCopyUnsupported:
         return False
-    return bool(re.search(r"""\[\s*["']Copy terminal ID["']\s*,\s*["']copy["']\s*,\s*\{\s*address\s*\}""",
-                          code[array:end])
+    # The command belongs only to this row, its handler and an optional shortcut hint.
+    return bool(len(_COPY_COMMAND.findall(_COPY_HINT.sub("", code))) == 2
+                and re.search(r"""\[\s*["']Copy terminal ID["']\s*,\s*["']copy["']\s*,\s*\{\s*address\s*\}""",
+                              code[array:end])
                 and _terminal_lookup(code[start:end], "tg.id", code)
-                and re.search(r"\.write_to_clipboard\(\s*(?:it\[2\]\.)?address\s*\)", action))
+                and _COPY_WRITE.match(action) and action.count("write_to_clipboard") == 1)
 
 
-_BOUND_CHOOSE = re.compile(r"\bchoose\s*\(\s*it\s*,\s*cx\s*\)\s*\{")
-_CHOOSE_CALL = re.compile(r"\bthis\s*\.\s*choose\s*\(")
+_CHOOSE_CALL = re.compile(r"(?<![.\w$])this\s*\.\s*choose\s*\(")
 _BOUND_ARGS = re.compile(r"\s*(it|list\s*\[\s*this\.at\s*\])\s*,\s*cx\s*\)")
 _RENDER_LIST = re.compile(r"\bconst\s+list\s*=\s*items\(\s*props\(\)\s*,\s*this\.git\s*\)\s*;")
 _ITEM_MAP = re.compile(r"(?<![.\w$])list\s*\.map\s*\(\s*\(\s*it\s*,\s*i\s*\)\s*=>")
@@ -284,10 +320,16 @@ def _callback_end(code: str, start: int, stop: int) -> int:
     raise TabCopyUnsupported("Unrecognized menu item callback")
 
 
-def _bound_choices(code: str) -> bool:
-    if not _BOUND_CHOOSE.search(code) or re.search(r"\bthis\s*\.\s*choose\b(?!\s*\()", code):
-        return False
+def _bound_choices(js: str) -> bool:
+    code = _code(js)
     calls = list(_CHOOSE_CALL.finditer(code))
+    # Changing the signature is safe only when every reference is accounted for.
+    if not _BOUND_CHOOSE.search(code) or len(re.findall(r"\bchoose\b", code)) != 1 + len(calls):
+        return False
+    if re.search(r"\bthis\s*(?:\?\.\s*)?\[", code):
+        return False
+    if any(m[0].startswith("`") and "choose" in m[0] for m in _LITERALS.finditer(js)):
+        return False
     # A personal mod may delegate the click or key to another method.
     # Neither render's list nor the map callback's item is in scope there.
     render = re.search(r"\brender\s*\([^)]*\)\s*\{", code)
@@ -300,21 +342,32 @@ def _bound_choices(code: str) -> bool:
         items = _RENDER_LIST.search(code, render.end(), end)
         if not items or "{" in code[render.end():items.start()]:
             return False
-        maps = [(m.end(), _callback_end(code, m.end(), end)) for m in _ITEM_MAP.finditer(code, items.end(), end)]
+        maps = list(_ITEM_MAP.finditer(code, items.end(), end))
+        if len(maps) != 1:
+            return False
+        start = maps[0].end()
+        stop = _callback_end(code, start, end)
+        # Reject nested parameters and declarations. The shipped render reads
+        # item/list members and uses the index for comparisons and offsets.
+        body = _ITEM_MAP.sub("", code[items.end():end])
+        body = re.sub(r"\bthis\s*\.\s*choose\s*\(\s*it\s*,\s*cx\s*\)", "", body)
+        if re.search(r"\b(?:it|list)\b(?!\s*[.\[])", body):
+            return False
+        if re.search(r"\bi\b(?!\s*(?:[<>]|===|!==|[+-]\s*\d))", body):
+            return False
     except TabCopyUnsupported:
         return False
     for call in calls:
         args = _BOUND_ARGS.match(code, call.end())
         if not args or not items.end() <= call.start() < end:
             return False
-        if args[1] == "it" and not any(start <= call.start() < stop for start, stop in maps):
+        if args[1] == "it" and not start <= call.start() < stop:
             return False
     return True
 
 
 def is_menu_mod_patched(menu_js: str) -> bool:
-    code = _code(menu_js)
-    return _has_menu_copy(code) and _bound_choices(code)
+    return _has_menu_copy(_code(menu_js)) and _bound_choices(menu_js)
 
 
 def _copies_terminal(code: str, gesture: str, target: str, script: str) -> bool:
@@ -354,8 +407,11 @@ def is_tab_mod_patched(tab_js: str, menu_mod: str) -> bool:
 
 def patch_menu_js(source: str) -> str:
     source = source.replace("\r\n", "\n")
-    if _has_menu_copy(_code(source)):
+    code = _code(source)
+    if _has_menu_copy(code):
         return _bind_menu_choice(source)
+    if _COPY_COMMAND.search(code):
+        raise TabCopyUnsupported("Unrecognized existing copy command")
     js, win_fn = ensure_herdr_imports(source, ("panes", "notify", "window"))
     js = insert_tab_address(js)
     code = _code(js)
@@ -370,17 +426,16 @@ def patch_menu_js(source: str) -> str:
         })(),""" + js[array + 1:]
 
     shortcut_re = re.compile(r"(function\s+shortcut\s*\(\s*name\s*,\s*args\s*\)\s*\{)")
-    if 'name === "copy"' not in js:
-        js, count = shortcut_re.subn(
-            rf'\1\n  if (name === "copy") return {win_fn}()?.platform === "macos" ? "⌘-click" : "";',
-            js,
-            count=1,
-        )
-        if count != 1:
-            raise TabCopyUnsupported("Menu mod has an unrecognized `shortcut` function")
+    js, count = shortcut_re.subn(
+        rf'\1\n  if (name === "copy") return {win_fn}()?.platform === "macos" ? "⌘-click" : "";',
+        js,
+        count=1,
+    )
+    if count != 1:
+        raise TabCopyUnsupported("Menu mod has an unrecognized `shortcut` function")
 
     js = _bind_menu_choice(js)
-    close_re = re.compile(r"(closeOverlay\(\s*props\(\)\??\.overlay\s*\)\s*;)")
+    close_re = re.compile(_CLOSE_OVERLAY)
     copy_branch = (
         '\n    if (it[1] === "copy") {\n'
         "      const { address } = it[2];\n"
@@ -407,14 +462,11 @@ def _bind_menu_choice(js: str) -> str:
     # An optional first row can disappear between rendering and selection.
     # Recomputing by index could turn New tab into Close.
     code = _code(js)
-    if _bound_choices(code):
+    if _bound_choices(js):
         return js
     # Previous Lantern clones accepted either a tuple or an index. Their
     # callers could still pass an index when formatting differed.
-    choose = re.search(
-        r"\bchoose\s*\(\s*(i|itemOrIndex)\s*,\s*cx\s*\)\s*\{\s*const\s+it\s*=\s*"
-        r"(?:Array\.isArray\(\s*\1\s*\)\s*\?\s*\1\s*:\s*)?"
-        r"items\(\s*props\(\)\s*,\s*this\.git\s*\)\s*\[\s*\1\s*\]\s*;", code)
+    choose = _INDEX_CHOOSE.search(code)
     edits = []
     if choose:
         end = _end(code, code.index("{", choose.start()))
@@ -434,7 +486,7 @@ def _bind_menu_choice(js: str) -> str:
         edits.append((call.end() + args.start(1), call.end() + args.end(1), replacement))
     for start, end, replacement in sorted(edits, reverse=True):
         js = js[:start] + replacement + js[end:]
-    if not _bound_choices(_code(js)):
+    if not _bound_choices(js):
         raise TabCopyUnsupported("Unrecognized menu selection handler")
     return js
 
@@ -588,7 +640,7 @@ def _installation(layout: str, tab_mod: str, tab_js: str, menu_mod: str, menu_js
     code = _code(menu_js)
     if not _has_menu_copy(code):
         return "absent"
-    return "enabled" if _bound_choices(code) else "needs_update"
+    return "enabled" if _bound_choices(menu_js) else "needs_update"
 
 
 def tab_copy_status(state: Path, run_fn: Callable[[list[str]], str], app_bin: str,

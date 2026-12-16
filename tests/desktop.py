@@ -257,6 +257,25 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(desktop.run([desktop.APP, "ls"]), path)
             self.assertEqual(desktop.core("terminal.get", terminal="t1")["cwd"], path)
 
+    def test_bridged_snapshot_reads_utf8_cwd_when_system_encoding_is_ansi(self):
+        binary = str(Path.cwd() / "herdr")
+        terminals = self.terminals()
+        terminals["t1"]["foreground"] = {"argv": [binary, "terminal", "attach", "term_old"]}
+        path = "C:/Users/Łukasz"
+        native = self.core_replies()
+
+        def reply(argv, **kwargs):
+            if argv != [binary, "api", "snapshot"]:
+                return native(argv, **kwargs)
+            pane = {"pane_id": "w2:p3", "terminal_id": "term_old", "cwd": path}
+            output = json.dumps({"result": {"snapshot": {"agents": [], "panes": [pane]}}}, ensure_ascii=False)
+            decoded = output.encode("utf-8").decode(kwargs.get("encoding") or "cp1252")
+            return subprocess.CompletedProcess(argv, 0, decoded, "")
+
+        with patch.object(self, "terminals", return_value=terminals), \
+                patch.object(desktop.subprocess, "run", side_effect=reply):
+            self.assertEqual(desktop.read_world().view["panes"][0]["cwd"], path)
+
     def test_finished_pane_is_left_out_and_an_unknown_terminal_still_fails_the_read(self):
         inventory = self.inventory()
         inventory["spaces"][0]["tabs"].append({"id": "tab2", "name": "ended", "terminals": [

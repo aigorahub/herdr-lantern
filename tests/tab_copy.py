@@ -106,6 +106,23 @@ class Menu {
 
 
 class TabCopyTests(unittest.TestCase):
+    def test_braced_case_without_the_items_target_binding_is_rejected(self):
+        renamed = MENU.replace("tg", "target")
+        shadowed = MENU.replace('case "tab": {', 'case "tab": { const tg = p.other;')
+        for name, source in (("renamed", renamed), ("shadowed", shadowed)):
+            with self.subTest(binding=name), self.assertRaises(copy.TabCopyUnsupported):
+                copy.patch_menu_js(source)
+
+    def test_personal_copy_command_is_not_taken_over_by_terminal_copy(self):
+        source = MENU.replace('["New", "tab.new"]', '["Copy name", "copy", { text: tg.id }]').replace(
+            "run(it[1], it[2]);", 'if (it[1] === "copy") cx.write_to_clipboard(it[2].text); else run(it[1], it[2]);')
+        if shutil.which("node"):
+            self.assertEqual(events(source, "new Menu().render()[0]();"), ["tb1"])
+        stale = PRIOR.replace('["New", "tab.new"]', '["Copy name", "copy", { text: tg.id }]')
+        for name, menu in (("new", source), ("upgrade", stale)):
+            with self.subTest(menu=name), self.assertRaises(copy.TabCopyUnsupported):
+                copy.patch_menu_js(menu)
+
     def test_upgrade_cannot_use_render_locals_in_separate_selection_handlers(self):
         enter = PRIOR.replace("this.enter = () => this.choose(this.at,cx);", "").replace(
             "render() {", "enter() { this.choose(this.at,cx); }\n  render() {")
@@ -114,10 +131,19 @@ class TabCopyTests(unittest.TestCase):
         outside_map = PRIOR.replace("() => this.choose(i,cx)", "() => click(i)").replace(
             "return list.map", "const click = i => this.choose(i,cx);\n    return list.map")
         indirect = PRIOR.replace("() => this.choose(i,cx)", "this.choose.bind(this, i, cx)")
+        alias = PRIOR.replace("this.enter = () => this.choose", "const self = this; this.enter = () => self.choose")
+        optional = PRIOR.replace("this.choose(this.at,cx)", "this?.choose(this.at,cx)")
+        computed = PRIOR.replace("this.choose(this.at,cx)", 'this["cho" + "ose"](this.at,cx)')
+        template = PRIOR.replace("this.choose(this.at,cx)", "`action ${this.choose(this.at,cx)}`")
+        shadow_item = PRIOR.replace("() => this.choose(i,cx)", "(it) => this.choose(i,cx)")
+        shadow_index = PRIOR.replace("() => this.choose(i,cx)", "(i = 1) => this.choose(i,cx)")
+        shadow_list = PRIOR.replace("this.enter = () =>", "this.enter = (list = []) =>")
         uses_index = PRIOR.replace("if (!it) return;", "if (!it) return; this.at = i;")
         second_arg = PRIOR.replace("this.enter = () => this.choose(this.at,cx);", "").replace(
             "this.choose(i,cx));", "this.choose(i,cx), this.enter = (i = this.at) => this.choose(i,cx));")
         for name, source in (("enter", enter), ("click", click), ("outside map", outside_map),
+                             ("alias", alias), ("optional", optional), ("computed", computed), ("template", template),
+                             ("shadow item", shadow_item), ("shadow index", shadow_index), ("shadow list", shadow_list),
                              ("indirect click", indirect), ("uses index", uses_index), ("map thisArg", second_arg)):
             with self.subTest(handler=name):
                 if shutil.which("node"):
@@ -235,6 +261,14 @@ menu.enter();
         self.assertFalse(copy.is_tab_copy_gesture_present(wrong_tab))
 
     def test_menu_copying_the_active_tab_does_not_count_as_the_target_tab(self):
+        wrong_action = PRIOR.replace("cx.write_to_clipboard(it[2].address);",
+                                     "const address = panes().find(p => p.focused).terminal; "
+                                     "cx.write_to_clipboard(address);")
+        shadowed = PRIOR.replace('if (it[1] === "copy")', '{ const it = items(props(), this.git)[0]; '
+                                 'if (it[1] === "copy")').replace("else run(it[1], it[2]);", "else run(it[1], it[2]); }")
+        for name, source in (("focused pane", wrong_action), ("shadowed item", shadowed)):
+            with self.subTest(source=name), self.assertRaises(copy.TabCopyUnsupported):
+                copy.patch_menu_js(source)
         patched = copy.patch_menu_js(MENU)
         active = patched.replace("const address = tabAddress(tg.id);",
                                  "const own = panes().filter(p => p.tab === tg.id); "
