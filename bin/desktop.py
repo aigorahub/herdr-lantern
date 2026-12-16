@@ -92,7 +92,9 @@ def native_command(argv: list[str]) -> list[str] | str:
 
 
 def run(argv: list[str], timeout: float = 15) -> str:
-    result = subprocess.run(native_command(argv), capture_output=True, text=True, timeout=timeout, check=False)
+    encoding = "utf-8" if argv[0] in (APP, HC) or argv[1:] == ["api", "snapshot"] else None
+    result = subprocess.run(native_command(argv), capture_output=True, text=True, encoding=encoding,
+                            timeout=timeout, check=False)
     if result.returncode:
         raise RuntimeError(field.clean(result.stderr or result.stdout or f"{argv[0]} failed", 400))
     return result.stdout
@@ -103,11 +105,11 @@ def core_calls(calls: list[tuple[str, dict]], timeout: float = 10) -> list[dict]
     requests = [{"jsonrpc": "2.0", "id": index, "method": method, "params": params}
                 for index, (method, params) in enumerate(calls, 1)]
     proc = subprocess.run(native_command([HC, "connect"]), input="".join(json.dumps(r) + "\n" for r in requests),
-                          capture_output=True, text=True, timeout=timeout, check=False)
+                          capture_output=True, encoding="utf-8", timeout=timeout, check=False)
     if proc.returncode:
         raise RuntimeError(field.clean(proc.stderr, 300))
     responses = {}
-    for line in proc.stdout.splitlines():
+    for line in proc.stdout.split("\n"):
         if line.strip():
             response = json.loads(line)
             responses[response.get("id")] = response
@@ -176,6 +178,54 @@ def server_identity(timeout: float) -> dict:
     return boundary_errors(lambda: core_identity(core_calls([("server.status", {})], timeout)[0]))
 
 
+def inventory_id(row: dict, key: str) -> str:
+    value = row.get(key) if isinstance(row, dict) else None
+    if not isinstance(value, str) or not value or not value.isprintable() or any(c.isspace() for c in value):
+        raise RuntimeError(f"Invalid desktop {key} identity")
+    return value
+
+
+def inventory_rows(parent: dict, key: str) -> list[dict]:
+    # Even an empty object iterates like an empty list. A partial read must
+    # never erase a pending review or count as proof of closure.
+    rows = parent.get(key) if isinstance(parent, dict) else None
+    if not isinstance(rows, list):
+        raise RuntimeError(f"Invalid desktop {key} inventory")
+    for row in rows:
+        inventory_id(row, "pane" if key == "terminals" else "id")
+    return rows
+
+
+def pane_terminal(pane: dict) -> str | None:
+    mod = pane.get("mod")
+    if "terminal" in pane and pane["terminal"] is None and isinstance(mod, str) and mod.strip():
+        return None
+    return inventory_id(pane, "terminal")
+
+
+def inventory_spaces(inventory: dict) -> list[dict]:
+    # Actions address a pane or tab directly. A matching terminal alone
+    # cannot disambiguate two mounts claiming the same target ID.
+    spaces = inventory_rows(inventory, "spaces")
+    seen = set()
+
+    def unique(kind: str, identity: str) -> None:
+        if (kind, identity) in seen:
+            raise RuntimeError(f"Ambiguous desktop {kind} identity")
+        seen.add((kind, identity))
+
+    for space in spaces:
+        unique("space", space["id"])
+        for tab in inventory_rows(space, "tabs"):
+            unique("tab", tab["id"])
+            for pane in inventory_rows(tab, "terminals"):
+                unique("pane", pane["pane"])
+                address = pane_terminal(pane)
+                if address is not None:
+                    unique("terminal", address)
+    return spaces
+
+
 def read_world(seconds: float = READ_SECONDS) -> World:
     """Read the app's layout, core's terminals, and bridged legacy panes within one deadline."""
     end = time.monotonic() + seconds
@@ -192,8 +242,9 @@ def read_world(seconds: float = READ_SECONDS) -> World:
         terminals = {t["address"]: t for t in listing["terminals"]}
         # The live list leaves out finished terminals, which pile up. Ask only about the
         # ones a pane still shows; one core does not know stays missing and fails the read.
-        missing = [pane["terminal"] for space in inventory["spaces"] if not space.get("machine")
-                   for tab in space["tabs"] for pane in tab["terminals"] if pane["terminal"] not in terminals]
+        missing = [address for space in inventory_spaces(inventory) if not space.get("machine")
+                   for tab in space["tabs"] for pane in tab["terminals"]
+                   if (address := pane["terminal"]) is not None and address not in terminals]
         if missing:
             try:
                 found = core_calls([("terminal.get", {"terminal": address}) for address in missing], left())
@@ -269,7 +320,7 @@ def sub_agent_rows(terminals: dict[str, dict], pane_tabs: dict[str, tuple[str, s
 def snapshot(inventory: dict, terminals: dict[str, dict], sources: dict[str, dict]) -> dict:
     result = {"workspaces": [], "tabs": [], "agents": [], "panes": []}
     pane_tabs = {}
-    for space in inventory["spaces"]:
+    for space in inventory_spaces(inventory):
         if space.get("machine"):
             continue
         label = "Lantern" if space["name"].lower() in {"lantern", "🔥 lantern"} else space["name"]
@@ -278,6 +329,8 @@ def snapshot(inventory: dict, terminals: dict[str, dict], sources: dict[str, dic
             result["tabs"].append({"tab_id": tab["id"], "workspace_id": space["id"], "label": tab["name"]})
             for pane in tab["terminals"]:
                 address = pane["terminal"]
+                if address is None:
+                    continue
                 pane_tabs[address] = (tab["id"], space["id"])
                 terminal = terminals.get(address)
                 if terminal and terminal.get("state") == "finished":
@@ -505,10 +558,10 @@ def chat() -> int | None:
 
 
 def locate(inventory: dict, address: str) -> tuple[dict, dict, dict] | None:
-    for space in inventory["spaces"]:
+    for space in inventory_spaces(inventory):
         for tab in space["tabs"]:
             for pane in tab["terminals"]:
-                if pane["terminal"] == address:
+                if (terminal := pane["terminal"]) is not None and terminal == address:
                     return space, tab, pane
     return None
 
