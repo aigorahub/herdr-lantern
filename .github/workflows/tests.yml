@@ -40,6 +40,11 @@ jobs:
         run: python tests/agent_switch.py
       - name: Desktop protocol tests
         run: python tests/desktop.py
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Desktop tab copy tests
+        run: python tests/tab_copy.py
   oldest-python:
     # Apple's own python3 is 3.9. Lantern keeps running on it, and the Codex
     # and Fugu rows say they need Python 3.11 there.
@@ -51,6 +56,6 @@ jobs:
           python-version: '3.9'
       - name: Python suites on 3.9
         run: |
-          for suite in models gemini_models codex_jobs field_status plan_usage session_cleanup teams desktop agent_switch; do
+          for suite in models gemini_models codex_jobs field_status plan_usage session_cleanup teams desktop agent_switch tab_copy; do
             python "tests/$suite.py" || exit 1
           done
