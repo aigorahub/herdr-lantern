@@ -79,11 +79,13 @@ def bind(state: Path, project: str, expected_uid=None) -> str:
 
 
 def configured(path, *, tracked=False):
-    if not path.exists():
+    try:
+        content = path.read_bytes()
+    except FileNotFoundError:
         return False
     keys = (b"HELPER_KATA_PROJECT", b"HELPER_KATA_RUNTIME")
     values = {}
-    for line in path.read_bytes().split(b"\n"):
+    for line in content.split(b"\n"):
         key, _, value = line.rstrip(b"\r").partition(b"=")
         if key in keys:
             if len(value) >= 2 and value[:1] in (b'"', b"'") and value[:1] == value[-1:]:
@@ -93,19 +95,16 @@ def configured(path, *, tracked=False):
     return any(values.values()) or (tracked and not values)
 
 
-def home_settings(state: Path, *, check_opt_in=False, tracked=False, fallback=False) -> dict:
-    try:
-        config = field.read_json(state / "home.json", {}).get("config")
-    except (OSError, ValueError):
-        if not fallback:
-            raise
-        directory = desktop.config_dir()
-        if not (directory / "helper.conf").is_file():
-            raise
-        config = str(directory)
-    if not isinstance(config, str) or not config.strip():
+def home_config_dir(home: dict) -> Path | None:
+    config = home.get("config")
+    return Path(config) if isinstance(config, str) and config.strip() else None
+
+
+def home_settings(state: Path, *, check_opt_in=False, tracked=False) -> dict:
+    directory = home_config_dir(field.read_json(state / "home.json", {}))
+    if directory is None:
         return {}
-    path = Path(config) / "helper.conf"
+    path = directory / "helper.conf"
     if check_opt_in and not configured(path, tracked=tracked):
         return {}
     return read_settings(path)
@@ -117,10 +116,13 @@ def task_project(state: Path, binary: str, task: dict) -> str:
     try:
         start = desktop.read_state(state / "chat-start.json")
         bound = start.get("project")
-        unbound = not bound and not task.get("project")
-        settings = home_settings(state, check_opt_in=unbound, fallback=unbound)
-        if not settings and not unbound:
-            raise ValueError("Missing Kata configuration")
+        # The chat's environment can establish opt-in for an older home,
+        # but record mode still requires a saved home binding.
+        directory = home_config_dir(desktop.read_state(state / "home.json"))
+        path = (directory or desktop.config_dir()) / "helper.conf"
+        if not configured(path, tracked=bool(bound or task.get("project"))):
+            return ""
+        settings = read_settings(path)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
         raise ValueError("Cannot read Kata settings for this task") from None
     mode = settings.get("HELPER_KATA_RUNTIME")
@@ -128,7 +130,7 @@ def task_project(state: Path, binary: str, task: dict) -> str:
         return ""
     project = settings.get("HELPER_KATA_PROJECT", "")
     uid = start.get("project_uid")
-    if (mode != "lantern" or not uid or not project.strip() or bound != project
+    if (directory is None or mode != "lantern" or not uid or not project.strip() or bound != project
             or (settings.get("HELPER_KATA_PROJECT_UID") or uid) != uid or task.get("project_uid", uid) != uid):
         raise ValueError("Check the Kata project and restart the Lantern chat")
     return project

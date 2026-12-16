@@ -105,9 +105,13 @@ def write_json(path: Path, data: dict) -> None:
 
 
 def resolve_herdr(explicit: str) -> str:
-    for candidate in (explicit, os.environ.get("HERDR_REAL", ""), os.environ.get("HERDR_BIN_PATH", ""), shutil.which("herdr") or ""):
-        if candidate and (Path(candidate).is_file() or shutil.which(candidate)):
+    for candidate in (explicit, os.environ.get("HERDR_REAL"), os.environ.get("HERDR_BIN_PATH"), "herdr"):
+        if not candidate:
+            continue
+        if os.path.dirname(candidate) and Path(candidate).is_file():
             return candidate
+        if executable := shutil.which(candidate):
+            return os.path.abspath(executable)
     raise RuntimeError("Herdr binary unavailable")
 
 

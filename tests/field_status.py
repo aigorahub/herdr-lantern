@@ -1263,15 +1263,10 @@ class MonitorTests(unittest.TestCase):
                     redirect_stderr(io.StringIO()):
                 return status.main()
 
-        for broken in ("missing", "chat", "home"):
-            if broken == "home":
-                status.write_json(start, dict(terminal="t1", kata=dict(project="", runtime="")))
-                (self.state / "home.json").write_text("{")
-            elif broken == "chat":
-                start.write_text("{")
-            else:
-                start.unlink()
+        def check_review():
             pane = "w3:p1"
+            self.config.unlink(missing_ok=True)
+            self.assertEqual(run("task", pane, "abcd"), 0)
             self.config.write_text('HELPER_KATA_PROJECT=""\n')
             self.assertEqual(run("task", pane, "abcd"), 0)
             row = status.read_json(self.state / "field-status-rows.json", {})["rows"][-1]
@@ -1283,6 +1278,20 @@ class MonitorTests(unittest.TestCase):
             self.assertEqual(run("task", pane, "abcd"), 1)
             self.config.write_text('HELPER_KATA_RUNTIME=""\n')
             self.assertEqual(run(*args), 0)
+            self.config.unlink()
+            self.assertEqual(run(*args), 0)
+
+        home = self.state / "home.json"
+        off = json.dumps(dict(terminal="t1", kata=dict(project="", runtime="")))
+        saved = home.read_text()
+        for chat, receipt in ((None, saved), ("{", saved), (off, "{"), (off, None), (off, '{"terminal":"t1"}')):
+            with self.subTest(chat=chat, home=receipt):
+                for path, content in ((start, chat), (home, receipt)):
+                    if content is None:
+                        path.unlink(missing_ok=True)
+                    else:
+                        path.write_text(content)
+                check_review()
 
     def test_desktop_refresh_shows_registered_tasks_without_reading_schedules(self):
         tabs, agents, workspaces = field("done")
@@ -1354,6 +1363,13 @@ class MonitorTests(unittest.TestCase):
                 with self.subTest(name):
                     _, outcome = self.proof_review(str(BIN / name))
                     outcome("verified locally", error="no comparable proof")
+
+    def test_desktop_reader_on_path_requires_close_evidence(self):
+        self.addCleanup(os.chdir, Path.cwd())
+        os.chdir(self.state)
+        with patch.dict(os.environ, PATH=str(BIN) + os.pathsep + os.environ["PATH"]):
+            _, outcome = self.proof_review(self.desktop.READER.name)
+            outcome("verified locally", error="no comparable proof")
 
     def test_complete_rejects_unknown_api_and_replaced_project_or_issue(self):
         reply, outcome = self.proof_review()
