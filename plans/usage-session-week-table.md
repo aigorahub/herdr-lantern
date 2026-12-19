@@ -2,7 +2,7 @@
 type: Explanation
 title: "Session and weekly usage table"
 description: "Describe the session and weekly usage table."
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T18:52:46Z" }
+generated: { by: human:john-aigora, at: "2026-10-11T12:06:26Z" }
 ---
 
 # Session and weekly usage table

@@ -2,7 +2,7 @@
 type: Reference
 title: "Usage source checks"
 description: "Record checks of the sources used for plan usage."
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T18:52:46Z" }
+generated: { by: human:john-aigora, at: "2026-10-10T20:55:21Z" }
 ---
 
 # Usage source checks

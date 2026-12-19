@@ -2,7 +2,7 @@
 type: Explanation
 title: "Why Aigora stopped building the Lantern Slack app"
 description: "Explain why Aigora stopped building the Lantern Slack app."
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T18:52:46Z" }
+generated: { by: human:Mason-Hsu-Aigora, at: "2026-08-20T16:45:48Z" }
 ---
 
 # Why Aigora stopped building the Lantern Slack app

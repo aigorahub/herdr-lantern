@@ -2,7 +2,7 @@
 type: Reference
 title: "Learnings"
 description: "Record reusable lessons from work on Lantern."
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T18:52:46Z" }
+generated: { by: human:john-aigora, at: "2026-09-05T21:55:26Z" }
 ---
 
 # Learnings

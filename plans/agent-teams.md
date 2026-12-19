@@ -2,7 +2,7 @@
 type: Explanation
 title: "Plan: Agent teams and reliable coordination"
 description: "Describe the design for Lantern agent teams and coordination."
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T18:52:46Z" }
+generated: { by: human:john-aigora, at: "2026-11-22T16:57:49Z" }
 ---
 
 # Plan: Agent teams and reliable coordination

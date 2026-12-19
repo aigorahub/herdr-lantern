@@ -2,7 +2,7 @@
 type: Explanation
 title: "Lantern 0.19.3: cross-provider fallbacks and saved yolo"
 description: "Describe cross-provider fallbacks and saved unattended settings."
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T18:52:46Z" }
+generated: { by: human:john-aigora, at: "2026-11-23T00:28:59Z" }
 ---
 
 # Lantern 0.19.3: cross-provider fallbacks and saved yolo

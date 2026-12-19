@@ -2,7 +2,7 @@
 type: Guide
 title: "Explicit Gemini seats"
 description: "Configure explicit Gemini seats and understand their routing contract."
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T18:52:46Z" }
+generated: { by: human:pacificera, at: "2026-11-03T02:50:37Z" }
 ---
 
 # Explicit Gemini seats

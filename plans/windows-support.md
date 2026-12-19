@@ -2,7 +2,7 @@
 type: Explanation
 title: "Plan: Lantern on Windows"
 description: "Plan Lantern support for Windows."
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T18:52:46Z" }
+generated: { by: human:Mason-Hsu-Aigora, at: "2026-09-28T20:04:07Z" }
 ---
 
 # Plan: Lantern on Windows

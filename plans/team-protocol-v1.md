@@ -2,7 +2,7 @@
 type: Reference
 title: "Team callback protocol v1"
 description: "Specify the optional Lantern team callback protocol."
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T18:52:46Z" }
+generated: { by: human:john-aigora, at: "2026-09-05T23:27:11Z" }
 ---
 
 # Team callback protocol v1

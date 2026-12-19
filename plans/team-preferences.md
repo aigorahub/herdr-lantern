@@ -2,7 +2,7 @@
 type: Explanation
 title: "Lantern 0.19.0: managerial guidance, team files, workflow files, general startup rule"
 description: "Plan managerial guidance, team preferences, and startup rules."
-generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T18:52:46Z" }
+generated: { by: human:john-aigora, at: "2026-11-22T18:30:56Z" }
 ---
 
 # Lantern 0.19.0: managerial guidance, team files, workflow files, general startup rule
