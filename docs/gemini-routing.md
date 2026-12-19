@@ -1,3 +1,10 @@
+---
+type: Guide
+title: "Explicit Gemini seats"
+description: "Configure explicit Gemini seats and understand their routing contract."
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T18:52:46Z" }
+---
+
 # Explicit Gemini seats
 
 Gemini seats are opt-in. They do not change Lantern's own helper harness, the default coding route, or another provider's defaults. Use `--kind gemini` with an exact model ID; bare `gemini`, `default`, and family aliases are rejected. Lantern never substitutes another Gemini model.

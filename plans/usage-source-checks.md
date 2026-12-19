@@ -1,3 +1,10 @@
+---
+type: Reference
+title: "Usage source checks"
+description: "Record checks of the sources used for plan usage."
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T18:52:46Z" }
+---
+
 # Usage source checks
 
 These checks ran on macOS on October 10, 2026. They used signed in provider access. They did not send input to a peer. They did not start a model turn.

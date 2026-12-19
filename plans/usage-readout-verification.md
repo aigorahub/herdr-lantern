@@ -1,3 +1,10 @@
+---
+type: Reference
+title: "Usage readout verification"
+description: "Record verification of the Lantern usage readout."
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T18:52:46Z" }
+---
+
 # Usage readout verification
 
 The checks ran on macOS on October 10, 2026. The branch is

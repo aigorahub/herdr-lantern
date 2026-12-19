@@ -1,3 +1,10 @@
+---
+type: Explanation
+title: "Split readouts and service table"
+description: "Describe the split readout layout and service table."
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T18:52:46Z" }
+---
+
 # Split readouts and service table
 
 This follow on change replaces the three tab layout from version 0.17.0.

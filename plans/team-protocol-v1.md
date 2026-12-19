@@ -1,3 +1,10 @@
+---
+type: Reference
+title: "Team callback protocol v1"
+description: "Specify the optional Lantern team callback protocol."
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T18:52:46Z" }
+---
+
 # Team callback protocol v1
 
 The Lantern helper is `bin/team-mailbox`. All operations return one JSON object.

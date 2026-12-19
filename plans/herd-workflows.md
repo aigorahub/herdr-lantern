@@ -1,3 +1,10 @@
+---
+type: Explanation
+title: "Plan: Herd runs and live models"
+description: "Plan herd workflows and live model selection."
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T18:52:46Z" }
+---
+
 # Plan: Herd runs and live models
 
 Lantern must start and monitor selected work across many repositories through

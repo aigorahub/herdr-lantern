@@ -1,3 +1,10 @@
+---
+type: Explanation
+title: "Plan: Agent teams and reliable coordination"
+description: "Describe the design for Lantern agent teams and coordination."
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T18:52:46Z" }
+---
+
 # Plan: Agent teams and reliable coordination
 
 Status: implementation complete in Lantern PR 37 and Elves PR 275. Release review covers Lantern 0.12.0 and Elves 2.37.0.

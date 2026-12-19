@@ -1,3 +1,10 @@
+---
+type: Reference
+title: "Lantern 0.19.0 run: staging and ledger"
+description: "Record staging and review of Lantern team preferences."
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T18:52:46Z" }
+---
+
 # Lantern 0.19.0 run: staging and ledger
 
 Plan: `plans/team-preferences.md` (revision 5). Branch: `plan/team-preferences`. Base: `origin/main` d614403.

@@ -1,3 +1,10 @@
+---
+type: Explanation
+title: "Plan: Lantern routing and model availability"
+description: "Plan Lantern routing and model availability."
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T18:52:46Z" }
+---
+
 # Plan: Lantern routing and model availability
 
 ## Mission

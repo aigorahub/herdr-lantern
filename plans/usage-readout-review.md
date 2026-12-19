@@ -1,3 +1,10 @@
+---
+type: Reference
+title: "Lantern usage readout plan review"
+description: "Record review findings for the Lantern usage readout plan."
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T18:52:46Z" }
+---
+
 # Lantern usage readout plan review
 
 ## Implementation review

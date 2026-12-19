@@ -1,3 +1,10 @@
+---
+type: Reference
+title: "Plan: Lantern agent teams implementation"
+description: "Record implementation batches and review for Lantern agent teams."
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T18:52:46Z" }
+---
+
 # Plan: Lantern agent teams implementation
 
 Implement the accepted design in agent-teams.md with the optional callback interface in team-protocol-v1.md. Elves owns execution, contributor review gates, and writer integration. Lantern owns message transport, observation, team instructions, and pack monitoring. Risk is high for identity and concurrency. Do not change merge authority or model pins.

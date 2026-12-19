@@ -1,3 +1,10 @@
+---
+type: Explanation
+title: "Lantern 0.19.1: the manager keeps all agents moving"
+description: "Describe changes that keep the manager moving agents forward."
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T18:52:46Z" }
+---
+
 # Lantern 0.19.1: the manager keeps all agents moving
 
 ## Requirement (John, 2026-11-22)

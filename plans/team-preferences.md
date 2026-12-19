@@ -1,3 +1,10 @@
+---
+type: Explanation
+title: "Lantern 0.19.0: managerial guidance, team files, workflow files, general startup rule"
+description: "Plan managerial guidance, team preferences, and startup rules."
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T18:52:46Z" }
+---
+
 # Lantern 0.19.0: managerial guidance, team files, workflow files, general startup rule
 
 Revision 5. It answers the R1 to R4 findings from Sol, Neon and Grok (ledger in `plans/team-preferences-run.md`). Base: `origin/main` d614403 (rebased from 3769eb9). Line numbers are hints at d614403; the goals are the contract.

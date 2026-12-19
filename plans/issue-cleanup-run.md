@@ -1,3 +1,10 @@
+---
+type: Reference
+title: "Lantern 0.20.0 issue cleanup run: staging and ledger"
+description: "Record staging and review of the Lantern issue cleanup."
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T18:52:46Z" }
+---
+
 # Lantern 0.20.0 issue cleanup run: staging and ledger
 
 Plan: `plans/issue-cleanup.md`. Branch: `chore/issue-cleanup`. Worktree: `/Users/john/aigora/dev/herdr-lantern-issue-cleanup`. Base: `origin/main` 4ac9846.

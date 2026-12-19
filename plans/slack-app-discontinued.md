@@ -1,3 +1,10 @@
+---
+type: Explanation
+title: "Why Aigora stopped building the Lantern Slack app"
+description: "Explain why Aigora stopped building the Lantern Slack app."
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T18:52:46Z" }
+---
+
 # Why Aigora stopped building the Lantern Slack app
 
 **Status: discontinued for Aigora on 2026-08-20.** The laptop bridge on `main`

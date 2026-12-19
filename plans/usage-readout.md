@@ -1,3 +1,10 @@
+---
+type: Explanation
+title: "Lantern plan usage readout"
+description: "Plan the Lantern plan usage readout."
+generated: { by: codex/gpt-6.1-terra, at: "2026-12-19T18:52:46Z" }
+---
+
 # Lantern plan usage readout
 
 Open the Lantern chat, Field Status, and Plan Usage when Lantern opens. Keep the two readouts separate. Show each account and plan once in Plan Usage when it has an open agent tab anywhere in the current Herdr server. Include idle tabs. Give each view its own tab in the Lantern workspace. Keep each tab as one pane.
