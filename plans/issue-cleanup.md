@@ -1,3 +1,10 @@
+---
+type: Explanation
+title: Lantern issue cleanup
+description: Plan the Lantern 0.20.0 issue cleanup.
+generated: { by: human:john-aigora, at: "2026-11-28T14:42:12Z" }
+---
+
 # Lantern issue cleanup
 
 Revision 2, 2026-11-28 (Neon and Carbon agreed). Base: `origin/main` 4ac9846. Branch: `chore/issue-cleanup`.

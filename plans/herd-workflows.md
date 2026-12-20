@@ -1,3 +1,10 @@
+---
+type: Explanation
+title: Plan – Herd runs and live models
+description: Plan herd workflows and live model selection.
+generated: { by: human:john-aigora, at: "2026-09-05T19:03:09Z" }
+---
+
 # Plan: Herd runs and live models
 
 Lantern must start and monitor selected work across many repositories through

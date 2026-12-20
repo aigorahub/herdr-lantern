@@ -1,3 +1,10 @@
+---
+type: Explanation
+title: Lantern 0.19.1 – the manager keeps all agents moving
+description: Describe changes that keep the manager moving agents forward.
+generated: { by: human:john-aigora, at: "2026-11-22T21:46:04Z" }
+---
+
 # Lantern 0.19.1: the manager keeps all agents moving
 
 ## Requirement (John, 2026-11-22)

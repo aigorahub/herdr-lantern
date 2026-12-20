@@ -1,3 +1,10 @@
+---
+type: Reference
+title: Usage source checks
+description: Record checks of the sources used for plan usage.
+generated: { by: human:john-aigora, at: "2026-10-10T20:55:21Z" }
+---
+
 # Usage source checks
 
 These checks ran on macOS on October 10, 2026. They used signed in provider access. They did not send input to a peer. They did not start a model turn.

@@ -1,3 +1,10 @@
+---
+type: Reference
+title: Learnings
+description: Record reusable lessons from work on Lantern.
+generated: { by: human:john-aigora, at: "2026-09-05T21:55:26Z" }
+---
+
 # Learnings
 
 Durable lessons from work on this repository. Reusable beyond one run.
