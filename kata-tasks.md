@@ -97,7 +97,9 @@ and session IDs, local paths and the returned `bindings` map private.
 2. Retain the proposed `bindings` privately with the manager's verified
    requests and issue identity before writing. Pass the array as a single
    JSON argument to
-   `kata --project=P meta set REF lantern.reviews.v1 JSON --json-value --if-match REV`.
+   `kata --project=P meta set ISSUE_UID lantern.reviews.v1 JSON --json-value --if-match REV`.
+   Use the verified immutable issue UID so a reassigned short ref cannot
+   receive another assignment's evidence.
    On conflict or lost reply, reload and compare by reference. Keep concurrent
    records, verify their private bindings and repeat the projection before
    retrying against the new revision.
