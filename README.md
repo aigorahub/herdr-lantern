@@ -272,6 +272,32 @@ failed on the next check and appears under IMPORTANT. An uncertain send
 is never retried. SCHEDULES shows the next check in ET or a reason it
 cannot run.
 
+##### Optional Forge observations
+
+In desktop record mode, Field Status can recheck an unserved monitor
+minute when a watched session needs input or approval, finishes a turn,
+appears stalled or has a failed check on a linked PR. The initial snapshot
+and a resync also request a check. This uses the same idle home, monitor
+and run ID. It never creates a job, advances a user schedule, approves
+a request or sends input to a worker.
+
+Start the local Forge daemon and put a version of `kenn-forge` with
+`agent events` on PATH. Beside this home’s `helper.conf`, create a private
+`forge-watch.json` (mode `0600` on macOS and Linux). Use the bound Kata
+project UID from `chat-start.json` and the local Forge workspace IDs.
+
+```json
+{"project_uid":"<bound UID>","workspaces":["w1","w2"],"stall_after":"20m"}
+```
+
+Omit `stall_after` to disable stall hints. Restart Field Status to apply
+changes or remove the file and restart to disable the watch. SCHEDULES
+shows Forge outages. A transient disconnect (exit 75) retries at the next
+minute check. For other exits, correct the problem and restart Field
+Status. Scheduled checks continue during outages.
+
+##### User schedules
+
 You can also ask the chat to check open PRs every weekday at 9 in a
 specified time zone, daily, on selected weekdays, once, or at intervals of
 at least a minute. Lantern keeps your request locally and checks the job

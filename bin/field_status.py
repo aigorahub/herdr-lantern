@@ -17,7 +17,7 @@ import tempfile
 import textwrap
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple, Optional
@@ -758,7 +758,10 @@ def kata_schedules(state_dir: Path, binary: str, timeout: float, feed=None) -> l
 
     project, runtime, address, uid = kata_display(state_dir, binary)
     if feed:
-        feed.observe(project, runtime, address, uid)
+        import desktop
+        feed.observe(project, runtime, address, uid, state_dir if desktop.reads(binary) else None)
+        if feed.monitor_only and not feed.watching:
+            return feed.rows
     if runtime is None:
         return ["invalid Kata settings: check HELPER_KATA_RUNTIME and HELPER_KATA_PROJECT"]
     if project is None:
@@ -775,6 +778,9 @@ def kata_schedules(state_dir: Path, binary: str, timeout: float, feed=None) -> l
         target = block = ""
         if feed and runtime:
             target = read_json(state_dir / "kata-target.json", {}).get("target")
+            if feed.watching and not feed.monitor_only:
+                with feed.forge_lock:
+                    feed.forge.start(kata.project_uid, feed.read_minute)
         data = kata.catalog()
         if target:
             block = kata_runtime.tick(kata, state_dir, data, target, feed)
@@ -958,6 +964,9 @@ class ScheduleFeed(MinuteFeed):
         self.projects = None
         self.inbox = None
         self.runtime = self.pending = False
+        self.monitor_only = self.watching = self.closed = False
+        self.forge = None
+        self.forge_lock = threading.Lock()
         self.specs = {}
         self.reasons = {}
         self.alerts = []
@@ -966,12 +975,25 @@ class ScheduleFeed(MinuteFeed):
         self.started = self.last_poll
         self.read_minute = int(self.started // 60)
 
-    def observe(self, project, runtime, address, uid):
+    def close(self):
+        with self.forge_lock:
+            self.closed = True
+            if self.forge:
+                self.forge.close()
+
+    def observe(self, project, runtime, address, uid, state=None):
+        with self.forge_lock:
+            if state and not self.forge and not self.closed:
+                from forge_observer import ForgeObserver
+                self.forge = ForgeObserver(state)
+            if self.forge:
+                self.watching = self.forge.observe(project, runtime, uid)
         for feed in (self.projects, self.inbox):
             if feed:
                 feed.observe(project, runtime, address, uid)
 
     def update(self):
+        pending = self.pending
         try:
             self.rows = self.read()
         except Exception:
@@ -981,7 +1003,10 @@ class ScheduleFeed(MinuteFeed):
             delay = (1 - wall) % 60 if self.runtime else 60
             if self.runtime and wall // 60 > self.read_minute:
                 delay = 0
-            self.next_read = self.now() + (min(delay, 5) if self.pending else delay)
+            if self.monitor_only:
+                self.pending = pending
+            else:
+                self.next_read = self.now() + (min(delay, 5) if self.pending else delay)
 
     def poll(self) -> list[str] | None:
         wall = time.time()
@@ -990,7 +1015,19 @@ class ScheduleFeed(MinuteFeed):
             if self.runtime:
                 self.next_read = 0
         self.last_poll = wall
-        return super().poll()
+        if self.worker is None or not self.worker.is_alive():
+            regular = self.now() >= self.next_read
+            attention = self.forge and self.forge.poll()
+            if regular:
+                self.monitor_only = False
+                self.start()
+            elif attention and self.due == int(wall // 60):
+                # Reuse the last eligible minute without advancing the normal poll or its queued jobs.
+                self.monitor_only = True
+                super().start()
+        if self.forge and self.forge.notice:
+            return [self.forge.notice, *(self.rows or [])]
+        return self.rows
 
     def start(self):
         minute = self.read_minute = int(self.last_poll // 60)
@@ -1409,7 +1446,7 @@ def main() -> int:
             feed.runtime = tracked_chat(state_dir, binary)
             colors = not args.plain and "NO_COLOR" not in os.environ
             old_body = None
-            with Readout() as screen:
+            with closing(feed), Readout() as screen:
                 while not screen.stop.is_set():
                     now = datetime.now(timezone.utc)
                     rendered_decisions = False

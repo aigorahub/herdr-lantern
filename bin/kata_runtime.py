@@ -726,7 +726,7 @@ def candidate(kata, data, monitor, specs, project_uid, target, feed):
         if job is monitor:
             instant = boundary
             key = f"minute:{feed.due}"
-        elif uid in specs:
+        elif uid in specs and not feed.monitor_only:
             instant = next_after(specs[uid], max(boundary - 60, feed.started))
             if instant is None or instant > boundary:
                 continue
@@ -1015,7 +1015,8 @@ def deliver(kata, state, data, target, feed):
         config = home_settings(state)
         feed.observe(config.get("HELPER_KATA_PROJECT"), config.get("HELPER_KATA_RUNTIME") == "lantern",
                      config.get("HELPER_KATA_INBOX", ""), config.get("HELPER_KATA_PROJECT_UID") or project_uid)
-        if (kata.authority() != (project_uid, False) or fresh != job
+        if ((feed.monitor_only and not feed.watching)
+                or kata.authority() != (project_uid, False) or fresh != job
                 or discarded(data, job["uid"], instant)
                 or config.get("HELPER_KATA_PROJECT") != kata.project or config.get("HELPER_KATA_RUNTIME") != "lantern"):
             block = block or "schedule changed"

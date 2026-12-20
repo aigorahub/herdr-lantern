@@ -1112,6 +1112,181 @@ class MonitorTests(unittest.TestCase):
         self.real_run = subprocess.run
         stack.enter_context(patch.object(subprocess, "run", self.command))
 
+    def forge_feed(self, lines=(), exit_code=None, project="p"):
+        self.now = 1797256802
+        status.write_json(self.state / "forge-watch.json",
+                          dict(project_uid=project, workspaces=["w1", "w2"], stall_after="20m"))
+        feed = status.ScheduleFeed(
+            lambda: status.kata_schedules(self.state, str(self.desktop.READER), 5, feed), lambda: self.now)
+        feed.started -= 65
+        feed.children = []
+        popen = subprocess.Popen
+
+        def spawn(argv, **kwargs):
+            if Path(argv[0]).stem != "kenn-forge":
+                return popen(argv, **kwargs)
+            self.assertEqual(argv[1:], ["agent", "events", "--workspace", "w1", "--workspace", "w2",
+                                       "--stall-after", "20m"])
+            self.assertFalse(kwargs.get("shell"))
+            script = ("import sys\n"
+                      "for line in sys.stdin.buffer:\n"
+                      "    if line.startswith(b'exit '): sys.exit(int(line.split()[1]))\n"
+                      "    sys.stdout.buffer.write(line)\n")
+            kwargs["stdin"] = subprocess.PIPE
+            proc = popen([sys.executable, "-u", "-c", script], **kwargs)
+            self.addCleanup(proc.stdin.close)
+            feed.children.append(proc)
+            return proc
+
+        fake = patch.object(subprocess, "Popen", spawn)
+        fake.start()
+        self.addCleanup(fake.stop)
+        self.addCleanup(feed.close)
+        with patch.dict(self.home, status=dict(state="working")):
+            self.poll_feed(feed)
+        self.assertFalse(self.sent)
+        if feed.children:
+            self.emit(feed, *lines)
+            if exit_code is not None:
+                proc = feed.children[-1]
+                proc.stdin.write(f"exit {exit_code}\n".encode())
+                proc.stdin.flush()
+                proc.wait(5)
+        return feed
+
+    def poll_feed(self, feed):
+        rows = feed.poll()
+        feed.worker.join(5)
+        self.assertFalse(feed.worker.is_alive())
+        return rows
+
+    def emit(self, feed, *lines):
+        child = feed.children[-1]
+        for line in lines:
+            child.stdin.write((json.dumps(line) + "\n").encode())
+        child.stdin.flush()
+
+    def snapshot(self, state=None, **changes):
+        stamp = "2026-12-14T14:00:02Z"
+        sessions = [dict(agent="codex", session_id="s1", runtime_session_key="r1",
+                         state=state, updated_at=stamp)] if state else []
+        return dict(dict(version=1, workspace_id="w1", reason="change", observed_at=stamp,
+                         sessions=sessions, unknown=[], message="untrusted text"), **changes)
+
+    def wait_for(self, check):
+        for _ in range(300):
+            if check():
+                return
+            threading.Event().wait(.01)
+        self.fail("Timed out waiting for Forge")
+
+    def test_forge_rechecks_only_unserved_monitor(self):
+        stall = self.snapshot("working")
+        stall["sessions"][0]["possible_stall"] = True
+        failure = dict(repo=dict(provider="github", platform_host="example.org", platform_repo_id=1),
+                       number=2, head_sha="a" * 40, ci_observed_at="2026-12-14T14:00:02Z")
+        events = [self.snapshot(state) for state in ("input", "approval", "done")]
+        events.extend([stall, self.snapshot(failures=[failure]), self.snapshot(reason="initial"),
+                       self.snapshot(reason="resync")])
+        for event in events:
+            with self.subTest(event=event):
+                self.runs.clear()
+                self.sent.clear()
+                feed = self.forge_feed([event])
+                self.wait_for(lambda feed=feed: self.poll_feed(feed) is not None and self.sent)
+                self.assertEqual(len(self.sent), 1)
+                self.assertNotIn("untrusted text", self.sent[0])
+                self.assertEqual(next(iter(self.runs.values()))["occurrence_key"], "minute:29954280")
+                self.report()
+                self.emit(feed, event, self.snapshot(reason="disconnected"))
+                self.wait_for(lambda feed=feed: any("Forge" in row for row in self.poll_feed(feed)))
+                self.assertEqual(len(self.sent), 1)
+                feed.close()
+                self.assertIsNotNone(feed.children[0].poll())
+                self.assertTrue(feed.children[0].stdout.closed)
+
+    def test_forge_rejects_bad_scope_schema_and_duplicate_attention(self):
+        feed = self.forge_feed([self.snapshot("input", version=2), self.snapshot("done", workspace_id="other"),
+                                self.snapshot("approval", unknown="oops"), self.snapshot("working"),
+                                self.snapshot(reason="disconnected")])
+        self.wait_for(lambda feed=feed: any("Forge" in row for row in self.poll_feed(feed)))
+        self.assertFalse(self.runs)
+        event = self.snapshot("input")
+        with patch.dict(self.cap, project_pause={}):
+            self.emit(feed, event)
+            self.wait_for(lambda: self.poll_feed(feed) and "Project paused" in feed.rows)
+        self.emit(feed, event, self.snapshot(reason="disconnected"))
+        self.wait_for(lambda feed=feed: any("Forge" in row for row in self.poll_feed(feed)))
+        self.assertFalse(self.sent)
+        self.send_error = subprocess.TimeoutExpired("hc", 5)
+        self.emit(feed, self.snapshot("approval"))
+        self.wait_for(lambda: self.poll_feed(feed) and self.sent)
+        self.emit(feed, self.snapshot("done"))
+        self.wait_for(lambda: self.poll_feed(feed) and "waiting for report" in str(feed.rows))
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(next(iter(self.runs.values()))["status"], "running")
+
+    def test_forge_requires_the_local_project_binding(self):
+        self.daemon = "remote"
+        feed = self.forge_feed()
+        self.assertFalse(feed.children)
+        self.assertFalse(self.runs)
+
+    def test_forge_follows_home_identity_through_layout_changes(self):
+        feed = self.forge_feed()
+        path = self.state / "home.json"
+        status.write_json(path, dict(status.read_json(path, {}), layout_ready=True))
+        self.emit(feed, self.snapshot("approval"))
+        self.wait_for(lambda: self.poll_feed(feed) and self.sent)
+        self.assertEqual(len(self.sent), 1)
+
+    def test_forge_does_not_take_a_due_job_or_delay_the_regular_check(self):
+        feed = self.forge_feed()
+        job = self.schedule(dict(kind="cron", cron="0 14 * * 1-5", timezone="UTC"))
+        self.emit(feed, self.snapshot("input"))
+        self.wait_for(lambda: self.poll_feed(feed) and self.sent)
+        self.assertIn("monitor wake", self.sent[0])
+        self.report()
+        self.runs.clear()
+        self.sent.clear()
+        feed.close()
+        feed = self.forge_feed()
+        self.now += 2
+        self.emit(feed, self.snapshot("input"))
+        self.wait_for(lambda: self.poll_feed(feed) and self.sent)
+        self.assertIn("monitor wake", self.sent[0])
+        self.report()
+        self.now += 3
+        self.poll_feed(feed)
+        self.assertEqual(len(self.sent), 2)
+        self.assertIn(job["uid"], self.sent[-1])
+
+    def test_forge_restart_only_on_transient_exit_and_scope_change_stops_child(self):
+        for code in (1, 75):
+            with self.subTest(code=code):
+                self.sent.clear()
+                self.runs.clear()
+                feed = self.forge_feed(exit_code=code)
+                self.wait_for(lambda feed=feed: any("Forge" in row for row in self.poll_feed(feed)))
+                self.assertEqual(len(feed.children), 1)
+                for _ in range(6):
+                    self.now += 10
+                    self.poll_feed(feed)
+                self.assertEqual(len(feed.children), 2 if code == 75 else 1)
+                self.assertEqual(len(self.sent), 1)
+                feed.close()
+        self.sent.clear()
+        self.runs.clear()
+        feed = self.forge_feed(project="other")
+        self.assertFalse(feed.children)
+        feed.close()
+        feed = self.forge_feed()
+        status.write_json(self.state / "chat-start.json", dict(self.start, created_ms=2))
+        self.home["created_ms"] = 2
+        self.emit(feed, self.snapshot("approval"))
+        self.wait_for(lambda: self.poll_feed(feed) and feed.children[-1].poll() is not None)
+        self.assertFalse(self.runs)
+
     def fake_inbox(self, before_reply=None):
         self.inbox_calls = []
         self.inbox_script = "import sys; sys.stdout.buffer.write(open(sys.argv[1], 'rb').read())"
