@@ -1027,13 +1027,13 @@ class DesktopTests(unittest.TestCase):
                 patch.object(desktop, "codex_route_info",
                              return_value=("gpt-6.3-astra", "medium", "default", "", False)) as resolve:
             args = desktop.helper_argv({
-                "HELPER_AGENT": "codex", "HELPER_MODEL": "astra persistent",
+                "HELPER_AGENT": "codex", "HELPER_MODEL": "astra minimal",
                 "HELPER_EFFORT": "high",
             }, "native instructions")
         self.assertIn("gpt-6.3-astra", args)
         self.assertIn('model_reasoning_effort="high"', args)
-        self.assertNotIn("astra persistent", args)
-        resolve.assert_called_once_with("astra persistent", coordinator=False, ignore_effort=True)
+        self.assertNotIn("astra minimal", args)
+        resolve.assert_called_once_with("astra minimal", coordinator=False, ignore_effort=True)
 
     def test_codex_ordinary_route_keeps_legacy_effort_and_tier_defaults(self):
         with patch.object(desktop, "helper_command", return_value=("codex", "codex")), \
@@ -1078,7 +1078,7 @@ class DesktopTests(unittest.TestCase):
     def test_codex_coordinator_allows_unrelated_config_extra_args(self):
         with patch.object(desktop, "helper_command", return_value=("codex", "codex")), \
                 patch.object(desktop, "codex_route_info",
-                             return_value=("gpt-6.3-astra", "persistent", "default", "persistent", False)) as resolve:
+                             return_value=("gpt-6.3-astra", "persistent", "priority", "persistent", True)) as resolve:
             args = desktop.helper_argv({
                 "HELPER_AGENT": "codex",
                 "HELPER_MODEL": "astra",
@@ -1087,6 +1087,7 @@ class DesktopTests(unittest.TestCase):
         self.assertIn('model_reasoning_effort="persistent"', args)
         self.assertIn("--config", args)
         self.assertIn("service_tier=default", args)
+        self.assertNotIn('service_tier="priority"', args)
         resolve.assert_called_once_with("astra", coordinator=True, ignore_fast=True)
 
     def test_codex_extra_args_recognize_attached_short_overrides(self):
@@ -1224,6 +1225,25 @@ class DesktopTests(unittest.TestCase):
             config.clear()
             desktop.chat()
             self.assertIn((work / "CLAUDE.md").read_text(encoding="utf-8"), launch.call_args.args[0])
+
+    def test_windows_codex_oversized_prompt_routes_once(self):
+        config = {"HELPER_AGENT": "codex", "HELPER_MODEL": "astra"}
+        binary = r"C:\Program Files\Codex\codex.exe"
+        with tempfile.TemporaryDirectory() as tmp, desktop_platform("nt"), \
+                patch.dict(os.environ, LANTERN_DESKTOP_STATE_DIR=tmp, LANTERN_CONFIG_DIR=tmp), \
+                patch.object(desktop, "read_config", return_value=config), \
+                patch.object(desktop, "helper_command", return_value=("codex", binary)), \
+                patch.object(desktop, "codex_route_info", return_value=(
+                    "gpt-6.3-astra", "persistent", "default", "persistent", False)) as route, \
+                patch.object(desktop.os, "chdir"), \
+                patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as launch, \
+                patch.object(Path, "read_text", return_value="x" * 33000):
+            desktop.chat()
+        route.assert_called_once_with("astra", coordinator=True)
+        argv, = launch.call_args.args
+        self.assertLess(len(subprocess.list2cmdline(argv).encode("utf-16-le")), 32767 * 2)
+        self.assertIn("Read the full Lantern instructions in this folder.", argv[-1])
+        self.assertIn('model_reasoning_effort="persistent"', argv)
 
     def test_windows_chat_waits_for_a_one_line_batch_helper_command(self):
         with tempfile.TemporaryDirectory() as tmp, desktop_platform("nt"):

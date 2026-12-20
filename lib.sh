@@ -650,6 +650,17 @@ helper_effective_model() {
     set -f
     for _helper_em_token in $2; do
         case $_helper_em_token in
+        --config | -c)
+            _helper_em_prev=config
+            ;;
+        --config=* | -c=* | -c?*)
+            case $_helper_em_token in
+            --config=* | -c=*) _helper_em_config=${_helper_em_token#*=} ;;
+            *) _helper_em_config=${_helper_em_token#-c} ;;
+            esac
+            case $_helper_em_config in model=*) _helper_em=${_helper_em_config#model=} ;; esac
+            _helper_em_prev=
+            ;;
         --model)
             _helper_em_prev=model
             ;;
@@ -672,11 +683,19 @@ helper_effective_model() {
             if [ "$_helper_em_prev" = model ]; then
                 _helper_em=$_helper_em_token
                 _helper_em_prev=
+            elif [ "$_helper_em_prev" = config ]; then
+                case $_helper_em_token in model=*) _helper_em=${_helper_em_token#model=} ;; esac
+                _helper_em_prev=
             fi
             ;;
         esac
     done
     set +f
+    # Config values may be TOML strings, with quotes passed literally.
+    case $_helper_em in
+    \"*\") _helper_em=${_helper_em#\"}; _helper_em=${_helper_em%\"} ;;
+    \'*\') _helper_em=${_helper_em#\'}; _helper_em=${_helper_em%\'} ;;
+    esac
     printf '%s' "$_helper_em"
 }
 

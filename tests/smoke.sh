@@ -2479,7 +2479,7 @@ HELPER_MODEL="astra high"
 HELPER_CWD="~"' ' [--model] [gpt-6.3-astra] [--config] [model_reasoning_effort="high"] [--dangerously-bypass-approvals-and-sandbox]'
 
 argv_is "codex explicit effort overrides phrase" 'HELPER_AGENT="codex"
-HELPER_MODEL="astra persistent"
+HELPER_MODEL="astra minimal"
 HELPER_EFFORT="high"
 HELPER_CWD="~"' ' [--model] [gpt-6.3-astra] [--config] [model_reasoning_effort="high"] [--dangerously-bypass-approvals-and-sandbox]'
 
@@ -2789,6 +2789,14 @@ ident=$(helper_chat_identity claude opus high google)
     fail "effective model should follow a --model in the extra args"
 [ "$(helper_effective_model opus '--model=sonnet-x --verbose')" = sonnet-x ] ||
     fail "effective model should follow a --model= in the extra args"
+for extra in '-cmodel=sol' '-c model=sol' '--config model=sol' '--config=model=sol' '-c=model=sol'; do
+    [ "$(helper_effective_model astra "$extra")" = sol ] ||
+        fail "effective model should follow config override $extra"
+done
+[ "$(helper_effective_model astra '--config model="sol" --model terra')" = terra ] ||
+    fail "effective model should follow the last model override"
+[ "$(helper_effective_model astra '--model terra -cmodel="sol"')" = sol ] ||
+    fail "effective model should unquote a config model override"
 [ "$(helper_effective_model opus '--verbose --foo')" = opus ] ||
     fail "extra args without --model keep the conf model"
 [ -z "$(helper_effective_model '' '')" ] ||
