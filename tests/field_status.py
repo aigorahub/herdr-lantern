@@ -899,6 +899,31 @@ class FieldStatusTests(unittest.TestCase):
             status.write_json(path, {"rows": invalid})
             self.assertEqual(run("history", "w3:p1"), {"status": "unavailable"})
 
+    def test_desktop_upgrade_preserves_a_review_without_adopting_unbound_history(self):
+        import desktop
+
+        live, run, register, accept = self.history_fixture()
+        live[1][-1].pop("agent_session")
+        live[1][-1].pop("completion_seq")
+        world = desktop.World(dict(key="core", lifetime="first"), dict(zip(("tabs", "agents", "workspaces"), live)),
+                              {"term3": dict(state="live", created_ms=10)})
+        # The old reader saved the same provider fields but no desktop identity.
+        accept(register(), "complete")
+        before = status.acceptance_state(self.state)
+        self.assertIn("closed_at", before["outcomes"]["w3:p1"])
+        with patch.object(desktop, "reads", return_value=True), patch.object(desktop, "read_world", return_value=world):
+            pending = run("pending", expected=3)
+            self.assertNotIn("w3:p1", [item["pane_id"] for item in pending])
+            self.assertEqual(status.acceptance_state(self.state), before)
+            world.terminals["term3"]["created_ms"] = 11
+            pending = run("pending", expected=3)
+            self.assertIn("w3:p1", [item["pane_id"] for item in pending])
+
+        accept(register("--track-history"), "blocked")
+        with patch.object(desktop, "reads", return_value=True), patch.object(desktop, "read_world", return_value=world):
+            run("pending", expected=3)
+            self.assertEqual(run("history", "w3:p1"), {"status": "unavailable"})
+
     def test_history_desktop_pane_reuse_cannot_transfer_a_review(self):
         import desktop
 

@@ -305,12 +305,16 @@ def rows_for(tabs: list[dict], agents: list[dict], workspaces: list[dict]) -> li
     return rows
 
 
-def reconcile(live: list[dict], previous: dict, now: datetime) -> list[dict]:
+def reconcile(live: list[dict], previous: dict, now: datetime, *, tracked_epochs: set[str] | None = None) -> list[dict]:
     old = {row.get("pane_id"): row for row in previous.get("rows", [])}
     for row in live:
         prior = old.get(row.get("pane_id"), {})
-        same_session = all(row.get(key) == prior.get(key) for key in
-                           ("tab_id", "terminal_id", "agent_session", "agent", "desktop_seat"))
+        keys = ("tab_id", "terminal_id", "agent_session", "agent")
+        # Preserve pre-upgrade reviews on first observation. A tracked epoch must
+        # already have a matching seat before its history can cross that boundary.
+        if "desktop_seat" in prior or (tracked_epochs and prior.get("session_epoch") in tracked_epochs):
+            keys += ("desktop_seat",)
+        same_session = all(row.get(key) == prior.get(key) for key in keys)
         epoch = prior.get("work_epoch", 0) if same_session else 0
         if not same_session or (row["raw_status"] == "working" and prior.get("raw_status") != "working"):
             epoch += 1
@@ -1128,15 +1132,23 @@ def live_field(state_dir: Path, binary: str, timeout: float, now: datetime) -> F
     live = rows_for(tabs, agents, workspaces)
     if any(row["has_agent"] and row["raw_status"] == "unknown" for row in live):
         raise RuntimeError("Missing agent status. Refresh again.")
+    data = acceptance_state(state_dir)
+    tracked_epochs = set()
     if world is not None:
         from usage_runtime import digest
+        tracked_epochs.update(task["history_epoch"] for task in data["tasks"].values()
+                              if isinstance(task, dict) and isinstance(task.get("history_epoch"), str))
+        history = data.get("assignment_history")
+        if isinstance(history, list):
+            tracked_epochs.update(item["epoch"] for item in history
+                                  if isinstance(item, dict) and isinstance(item.get("epoch"), str))
         for row in live:
             if row["has_agent"]:
                 seat = seat_identity(world, row["pane_id"])
                 # An empty digest distinguishes an unidentified desktop seat from a legacy reader.
                 row["desktop_seat"] = digest(seat) if seat else ""
-    rows = reconcile(live, previous, now)
-    apply_outcomes(rows, acceptance_state(state_dir))
+    rows = reconcile(live, previous, now, tracked_epochs=tracked_epochs)
+    apply_outcomes(rows, data)
     home_pane_id = clean(read_json(state_dir / "views.json", {}).get("home_pane_id"))
     if previous.get("rows") != rows:
         write_json(path, {"schema": 1, "rows": rows})
