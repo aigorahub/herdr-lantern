@@ -492,7 +492,8 @@ class DesktopTests(unittest.TestCase):
                                      next_cursor="" if end else "page2")
                     elif op == "ready":
                         self.assertEqual(args, ["--limit", "0"])
-                        reply = dict(issues=[i for key, i in issues.items() if key not in fixture.blocked])
+                        candidates = getattr(fixture, "ready", issues)
+                        reply = dict(issues=[i for key, i in candidates.items() if key not in fixture.blocked])
                     elif op == "whoami":
                         reply = dict(actor="manager")
                     elif op == "show":
@@ -503,7 +504,12 @@ class DesktopTests(unittest.TestCase):
                             issues[args[0]]["revision"] += 1
                             fixture.revise_after_show = False
                     elif op == "meta":
-                        self.assertEqual(args[:3], ["set", "ab00", "lantern.checkpoint.v1"])
+                        if getattr(fixture, "remap", False):
+                            issues["ab00"] = dict(issues["ab00"], uid="replacement", metadata={})
+                            if args[1] == "task0":
+                                return subprocess.CompletedProcess(argv, 1, b"", b"not found")
+                        else:
+                            self.assertEqual(args[:3], ["set", "task0", "lantern.checkpoint.v1"])
                         self.assertEqual(args[4:6], ["--json-value", "--if-match"])
                         revision = int(args[6])
                         fixture.writes.append(revision)
@@ -560,6 +566,36 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(before, {p: p.read_bytes() for p in f.state.iterdir()})
             f.registration.unlink()
             self.assertEqual(json.loads(self.kata("recover", "ab00"))["rows"][0]["seat"], "unknown")
+
+    def test_kata_recover_stale_or_incomplete_ready_membership(self):
+        with self.supervisor() as f:
+            issue = f.issues["ab00"]
+            f.ready = {"ab00": issue.copy()}
+            issue.update(revision=13, metadata={"someday": True})
+            for change in ({}, {"revision": 13, "status": "closed"}, {"revision": 13, "project_uid": "wrong"},
+                           {"revision": None}, {"revision": 13, "project_uid": None}):
+                with self.subTest(change=change), patch.dict(f.ready["ab00"], change):
+                    row = json.loads(self.kata("recover", "ab00"))["rows"][0]
+                    self.assertIsNone(row["ready"])
+                    self.assertIn("ready_unknown", row["holds"])
+            self.assertEqual(f.writes, [])
+
+    def test_kata_recover_closed_reason_and_evidence_kinds_only(self):
+        with self.supervisor() as f:
+            issue = f.issues["ab00"]
+            f.blocked.add("ab00")
+            for reason, kinds in (("audit-no-change", ["no-change-audit"]), ("wontfix", ["refuted"]),
+                                  ("duplicate", ["duplicate-of"]), ("superseded", ["superseded-by"])):
+                with self.subTest(reason=reason):
+                    issue.update(status="closed", closed_reason=reason)
+                    evidence = [dict(type=kind, rationale="SECRET") for kind in kinds + ["SECRET"]]
+                    f.shows["ab00"] = dict(issue=issue, links=[], close_evidence=evidence)
+                    output = self.kata("recover", "ab00")
+                    self.assertNotIn("SECRET", output)
+                    row = json.loads(output)["rows"][0]
+                    self.assertEqual(row["closed_reason"], reason)
+                    self.assertEqual(row["evidence"], kinds)
+                    self.assertIn("closed", row["holds"])
 
     def test_kata_recover_pending_inbox_and_desktop_outage(self):
         with self.supervisor() as f:
@@ -630,6 +666,39 @@ class DesktopTests(unittest.TestCase):
             self.assertNotIn("SECRET", self.kata("recover", "ab00"))
             self.assertNotEqual(self.checkpoint(second, 16)["state"], "recorded")
 
+    def test_kata_checkpoint_rejects_effect_id_from_nonadjacent_step_after_restart(self):
+        intent = dict(project_uid="project", issue_uid="task0", requires=[], role="lead", step=1,
+                      effect="mailbox", effect_id="first", phase="intent", next="await_worker", item=None)
+        with self.supervisor() as f:
+            self.assertTrue(self.checkpoint(intent)["new_intent"])
+            receipt = dict(intent, phase="received", receipt_id="first")
+            self.assertEqual(self.checkpoint(receipt, 13)["state"], "recorded")
+            first = dict(receipt, phase="verified", proof="worker_result")
+            self.assertEqual(self.checkpoint(first, 14)["state"], "recorded")
+            second = dict(intent, step=2, effect_id="second", phase="verified", effect="none")
+            self.assertEqual(self.checkpoint(second, 15)["state"], "recorded")
+            stored = json.loads(json.dumps(f.issues["ab00"]["metadata"]))
+        with self.supervisor() as f:
+            f.issues["ab00"].update(revision=16, metadata=stored)
+            self.assertEqual(json.loads(self.kata("recover", "ab00"))["rows"][0]["checkpoint"], second)
+            with patch.dict(stored["lantern.checkpoint.v1"], prior_effect_ids=[]):
+                row = json.loads(self.kata("recover", "ab00"))["rows"][0]
+                self.assertIn("checkpoint_unknown", row["holds"])
+                self.assertFalse(self.checkpoint(dict(intent, step=3, effect_id="third"), 16)["new_intent"])
+            self.assertFalse(self.checkpoint(dict(intent, step=3), 16)["new_intent"])
+            self.assertEqual(f.writes, [])
+            self.assertTrue(self.checkpoint(dict(intent, step=3, effect_id="third"), 16)["new_intent"])
+
+    def test_kata_checkpoint_rerouted_short_ref_does_not_write_replacement(self):
+        with self.supervisor() as f:
+            f.remap = True
+            intent = dict(project_uid="project", issue_uid="task0", requires=[], role="lead", step=1,
+                          effect="mailbox", effect_id="delivery1", phase="intent", next="await_worker", item=None)
+            self.assertFalse(self.checkpoint(intent)["new_intent"])
+            self.assertEqual(f.issues["ab00"]["uid"], "replacement")
+            self.assertEqual(f.issues["ab00"]["metadata"], {})
+            self.assertEqual(f.writes, [])
+
     def test_kata_checkpoint_cas_loser_never_wins_even_if_intents_match(self):
         intent = dict(project_uid="project", issue_uid="task0", requires=[], role="lead", step=1,
                       effect="mailbox", effect_id="id1", phase="intent", next="await_worker", item=None)
@@ -660,6 +729,10 @@ class DesktopTests(unittest.TestCase):
                 return json.loads(output)["rows"][0]
 
         with self.supervisor() as f:
+            for length in (40, 64):
+                with self.subTest(length=length):
+                    self.assertFalse(self.checkpoint(dict(intent, checked_head="0" * length))["new_intent"])
+            self.assertEqual(f.writes, [])
             f.lost = True
             self.assertEqual(self.checkpoint(intent), {"state": "recorded", "new_intent": False})
             f.world.view["agents"][0]["agent_status"] = "waiting"
@@ -684,6 +757,10 @@ class DesktopTests(unittest.TestCase):
             self.assertIn("cache_unknown", restart(cache=dict(detail_loaded=True,
                                                               detail_fetched_at="2025-12-31T10:11:12Z"))["holds"])
             self.assertIn("cache_unknown", restart(cache=dict(detail_loaded=False))["holds"])
+            for length in (40, 64):
+                missing = restart(pull_status=dict(head_sha="0" * length, ci_status="success"))
+                self.assertIn("head_unknown", missing["holds"])
+                self.assertIsNone(missing["observed"]["head_sha"])
             pushed = restart(pull_status=dict(head_sha="b" * 40, ci_status="failure"))
             self.assertIn("head_changed", pushed["holds"])
             self.assertIn("ci_failed", pushed["holds"])
@@ -714,6 +791,8 @@ class DesktopTests(unittest.TestCase):
             self.assertIn("dependency_rejected", holds())
             predecessor.update(closed_reason="done")
             self.assertEqual(holds(), [])
+            with patch.dict(proof, close_evidence=[dict(type="no-change-audit", rationale="SECRET")]):
+                self.assertIn("dependency_unknown", holds())
             predecessor.update(status="open")
             self.assertIn("dependency_blocked", holds())
             predecessor.update(status="closed")
@@ -739,6 +818,24 @@ class DesktopTests(unittest.TestCase):
             proof["verification"]["open_refutations"] = [{"target": "c:good"}]
             self.assertIn("dependency_unknown", holds())
             self.assertEqual(f.writes, [12])
+
+    def test_kata_recover_opaque_provider_ids(self):
+        for external in ("bb:PR/0042", "MDExOlB1bGxSZXF1ZXN0MTI="):
+            with self.subTest(external=external), self.supervisor() as f:
+                item = dict(type="pr", provider="github", platform_host="github.com", number=42,
+                            owner="team", name="repo", platform_repo_id=7)
+                saved = dict(project_uid="project", issue_uid="task0", requires=[], role="lead", step=1,
+                             effect="none", effect_id="note1", phase="verified", next="review",
+                             item=dict(item, platform_external_id=external), checked_head="a" * 40,
+                             detail_fetched_at="2026-01-01T12:00:00Z")
+                self.assertEqual(self.checkpoint(saved)["state"], "recorded")
+                observed = dict(item=dict(item, state="open"), platform_external_id=external,
+                                pull_status=dict(head_sha="a" * 40, ci_status="success"),
+                                cache=dict(detail_loaded=True, detail_fetched_at="2026-01-01T12:01:00Z"))
+                with patch.object(sys, "stdin", io.StringIO(json.dumps(observed))):
+                    row = json.loads(self.kata("recover", "ab00", "--forge-stdin"))["rows"][0]
+                self.assertEqual(row["holds"], [])
+                self.assertEqual(row["checkpoint"]["item"]["platform_external_id"], external)
 
     def test_kata_recover_bitbucket_cloud_and_revision_race(self):
         item = dict(type="issue", number=7, provider="bitbucket", platform_host="bitbucket.org",

@@ -123,6 +123,11 @@ mailbox message ID for `mailbox`. For `forge` use the lowercase dispatch UUID
 and add `executor` with the configured execution host alias. Use `none`
 and `verified` for a plain observation. Each step after the first must
 increment by one after verification or cancellation. Never reuse an ID.
+Lantern writes by immutable issue UID and carries earlier operation IDs
+in `prior_effect_ids` inside the same conditional metadata update. Omit
+this field from stdin. If that history is missing or invalid after step
+one, or the checkpoint exceeds Kata's size limit, stop and reconcile
+the assignment manually. Never truncate the history or reset the step.
 
 Only `{"state":"recorded","new_intent":true}` permits consideration of
 one effect. Recheck scope, seat, claim, prerequisites and head first.

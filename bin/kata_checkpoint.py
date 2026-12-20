@@ -16,7 +16,9 @@ import kata_runtime as runtime
 
 UNAVAILABLE = (ValueError, OSError, RuntimeError, TypeError, KeyError, AttributeError, subprocess.SubprocessError)
 KEY = "lantern.checkpoint.v1"
-KINDS = ("commit", "pr", "test", "reviewed-paths", "external", "confirmed", "attachment", "file")
+CLOSE_REASONS = ("done", "wontfix", "duplicate", "superseded", "audit-no-change")
+DISPLAY_KINDS = ("commit", "pr", "test", "reviewed-paths", "external", "confirmed", "attachment", "file",
+                 "no-change-audit", "duplicate-of", "superseded-by", "refuted")
 
 
 def token(value):
@@ -165,6 +167,20 @@ def pending_requests(kata, state):
     return pending
 
 
+def readiness(ready, issue):
+    if ready is None:
+        return None
+    candidate = ready.get(issue["uid"])
+    if candidate is None:
+        return False
+    if (candidate.get("project_uid") != issue["project_uid"] or candidate["short_id"] != issue["short_id"]
+            or candidate.get("status") != "open" or issue["status"] != "open"
+            or not positive(candidate.get("revision")) or candidate["revision"] != issue["revision"]
+            or type(candidate.get("blocked", False)) is not bool):
+        return None
+    return not candidate.get("blocked")
+
+
 def recover(state: Path, ref: str | None, observation: dict | None = None) -> dict:
     report = dict(complete=False, rows=[])
     try:
@@ -207,19 +223,20 @@ def recover(state: Path, ref: str | None, observation: dict | None = None) -> di
                 row["owner"] = issue["owner"]
             if issue["status"] == "closed":
                 reason = issue.get("closed_reason")
-                row["closed_reason"] = reason if reason in ("done", "wontfix", "duplicate", "superseded") else "other"
+                row["closed_reason"] = reason if reason in CLOSE_REASONS else "other"
                 row["evidence"] = sorted({e["type"] for e in reply.get("close_evidence", [])
-                                          if e.get("type") in KINDS})
+                                          if isinstance(e, dict) and e.get("type") in DISPLAY_KINDS})
                 holds.append("closed")
             if key in pending:
                 holds.append("inbox_pending")
             if metadata.get("work.attention") in ("needs-human", "stuck"):
                 row["attention"] = metadata["work.attention"]
                 holds.append(row["attention"])
-            if ready is not None:
-                row["ready"] = uid in ready and ready[uid]["short_id"] == key and not ready[uid].get("blocked")
-                if not row["ready"]:
-                    holds.append("blocked")
+            row["ready"] = readiness(ready, issue)
+            if row["ready"] is None:
+                holds.append("ready_unknown")
+            elif not row["ready"] and issue["status"] == "open":
+                holds.append("blocked")
             row["seat"] = seat_state(world, *registration(tasks, kata, issue))
             if row["seat"] == "unknown":
                 holds.append("seat_unknown")
@@ -247,6 +264,7 @@ def recover(state: Path, ref: str | None, observation: dict | None = None) -> di
                     holds.extend(dependencies(kata, saved, reply))
             current = show(kata, key, uid)
             if current["issue"]["revision"] != issue["revision"]:
+                row["ready"] = None
                 holds.append("revision_changed")
             elif current.get("links") != reply.get("links"):
                 holds.append("links_changed")
@@ -304,7 +322,14 @@ def valid_uuid(value):
 
 
 def valid_sha(value):
-    return isinstance(value, str) and bool(re.fullmatch("[0-9a-f]{40}(?:[0-9a-f]{24})?", value))
+    return (isinstance(value, str) and bool(re.fullmatch("[0-9a-f]{40}(?:[0-9a-f]{24})?", value))
+            and bool(value.strip("0")))
+
+
+def external_id(value):
+    return (isinstance(value, str) and value.isprintable() and 0 < len(value.encode("utf-8")) <= 256
+            and not any(c.isspace() for c in value) and not value.startswith(("/", "~", "../"))
+            and "\\" not in value and "://" not in value and "/../" not in value)
 
 
 CI = ("success", "failure", "failed", "error", "pending", "cancelled", "skipped", "unknown", "neutral")
@@ -318,7 +343,7 @@ def validate_item(item):
     require(re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,252}(?::[0-9]{1,5})?", host))
     require(item["type"] in ("pr", "issue") and positive(item["number"]))
     require(token(item["name"]) and len(item["owner"]) <= 255 and all(token(p) for p in item["owner"].split("/")))
-    require(re.fullmatch("[A-Za-z0-9_:{.+-][A-Za-z0-9_:{}.+-]{0,255}", item["platform_external_id"]))
+    require(external_id(item["platform_external_id"]))
     cloud = provider == "bitbucket" and host == "bitbucket.org"
     key = "bitbucket_repository_uuid" if cloud else "platform_repo_id"
     require(set(item) == {"type", "number", "platform_host", "provider", "owner", "name", "platform_external_id", key})
@@ -374,8 +399,13 @@ def saved_checkpoint(issue):
     metadata = issue["metadata"]
     require(all(k == KEY or not k.startswith("lantern.checkpoint.") for k in metadata))
     if KEY in metadata:
-        validate(metadata[KEY], issue)
-        return metadata[KEY]
+        require(isinstance(metadata[KEY], dict))
+        value = metadata[KEY].copy()
+        prior = value.pop("prior_effect_ids", [])
+        validate(value, issue)
+        require(isinstance(prior, list) and len(prior) == value["step"] - 1 and all(map(token, prior)))
+        require(len(set(prior)) == len(prior) and value["effect_id"] not in prior)
+        return value
     return None
 
 
@@ -383,7 +413,6 @@ def transition(old, new):
     if not old or old["phase"] in ("verified", "cancelled"):
         require(new["step"] == (old["step"] + 1 if old else 1))
         require(new["effect"] == "none" or new["phase"] == "intent")
-        require(not old or old["effect_id"] != new["effect_id"])
         return
     phases = {"intent": ("received", "cancelled"), "received": ("verified",)}
     require(new["phase"] in phases[old["phase"]])
@@ -411,26 +440,34 @@ def checkpoint(state: Path, ref: str, revision: int, value: dict) -> dict:
         if issue["revision"] != revision:
             return outcome("conflict")
         transition(old, value)
-        canonical = json.dumps(value, sort_keys=True, separators=(",", ":"))
+        # Carry the replay guard through the same CAS as the new intent. The
+        # caller cannot supply or truncate it, even after a manager restart.
+        prior = issue["metadata"].get(KEY, {}).get("prior_effect_ids", [])
+        if old and old["step"] != value["step"]:
+            prior = [*prior, old["effect_id"]]
+        require(value["effect_id"] not in prior)
+        record = dict(value, prior_effect_ids=prior) if prior else value
+        canonical = json.dumps(record, sort_keys=True, separators=(",", ":"))
     except UNAVAILABLE:
         return outcome("unknown")
 
     # After a lost reply the record cannot distinguish our write from a
     # competing identical write. Only a direct, changed CAS may win.
     try:
-        result = kata.read("meta", "set", ref, KEY, canonical, "--json-value", "--if-match", str(revision))
+        result = kata.read("meta", "set", issue["uid"], KEY, canonical, "--json-value", "--if-match", str(revision))
         updated = result["issue"]
         if (result["changed"] is True and updated["revision"] == revision + 1 and updated["short_id"] == ref
                 and updated["project_uid"] == kata.project_uid and updated["uid"] == issue["uid"]
-                and saved_checkpoint(updated) == value):
+                and saved_checkpoint(updated) == value and updated["metadata"][KEY] == record):
             return outcome("recorded", value["phase"] == "intent")
     except UNAVAILABLE:
         pass
     try:
         fresh = client(state)
         require(fresh.project_uid == kata.project_uid)
-        stored = saved_checkpoint(show(fresh, ref, issue["uid"])["issue"])
-        return outcome("recorded" if stored == value else "conflict")
+        stored = show(fresh, ref, issue["uid"])["issue"]
+        saved_checkpoint(stored)
+        return outcome("recorded" if stored["metadata"].get(KEY) == record else "conflict")
     except UNAVAILABLE:
         return outcome("unknown")
 
@@ -490,7 +527,7 @@ def compare(saved: dict, observation: dict) -> list[str]:
     if current["state"] != "open":
         holds.append("item_closed" if current["state"] else "state_unknown")
     if item["type"] == "pr":
-        if not current["head_sha"] or not saved.get("checked_head"):
+        if not current["head_sha"] or not valid_sha(saved.get("checked_head")):
             holds.append("head_unknown")
         elif current["head_sha"] != saved["checked_head"]:
             holds.append("head_changed")
