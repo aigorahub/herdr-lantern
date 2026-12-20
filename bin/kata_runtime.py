@@ -454,7 +454,17 @@ def inbox_rows(project, address, timeout, uid=None):
     if not project or not desktop.valid_inbox(address):
         raise ValueError("Missing project or invalid Kata inbox")
     kata = Kata.local(project, timeout, uid)
-    argv = [executable(), "--project=" + project, "inbox", "--for=" + address, "--json"]
+    requests = inbox_requests(kata, address)
+    rows = [f"Kata {ref} · {sender} · {message}" for ref, sender, message in requests[:5]]
+    if len(requests) > 5:
+        rows.append(f"+{len(requests) - 5} more")
+    return rows
+
+
+def inbox_requests(kata, address):
+    if not desktop.valid_inbox(address):
+        raise ValueError("Invalid Kata inbox")
+    argv = [executable(), "--project=" + kata.project, "inbox", "--for=" + address, "--json"]
     # Kata has no inbox limit. Warnings about skipped requests also invalidate the snapshot.
     limit = 1024 * 1024
     with subprocess.Popen(desktop.native_command(argv), stdin=subprocess.DEVNULL,
@@ -486,10 +496,7 @@ def inbox_rows(project, address, timeout, uid=None):
         ref, sender, message = (field.kata_text(request[k]) for k in ("ref", "from", "message"))
         if not ref or not sender or not message:
             raise ValueError("Incomplete Kata request")
-        if len(rows) < 5:
-            rows.append(f"Kata {ref} · {sender} · {message}")
-    if len(data["requests"]) > 5:
-        rows.append(f"+{len(data['requests']) - 5} more")
+        rows.append((ref, sender, message))
     return rows
 
 

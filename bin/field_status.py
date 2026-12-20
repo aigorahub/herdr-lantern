@@ -319,6 +319,26 @@ def reconcile(live: list[dict], previous: dict, now: datetime) -> list[dict]:
     return live
 
 
+def seat_identity(world: World | None, pane: str) -> dict | None:
+    """Bind the local registration to a Core lifetime, not a status update."""
+    if world is None or not all(world.server.get(k) for k in ("key", "lifetime")):
+        return None
+    matches = [a for a in world.view["agents"] if a.get("pane_id") == pane]
+    if len(matches) != 1:
+        return None
+    agent = matches[0]
+    keys = ["pane_id", "terminal_id", "agent"]
+    if "legacy_pane_id" in agent:
+        keys.extend(["legacy_pane_id", "legacy_binary", "agent_session"])
+    if any(not isinstance(agent.get(k), str) or not agent[k] for k in keys):
+        return None
+    terminal = world.terminals.get(agent["terminal_id"], {})
+    created = terminal.get("created_ms")
+    if terminal.get("state") != "live" or type(created) is not int or created <= 0:
+        return None
+    return dict(server=world.server, created_ms=created, **{k: agent[k] for k in keys})
+
+
 def acceptance_state(state_dir: Path) -> dict:
     data = read_json(state_dir / "field-status-outcomes.json", {"tasks": {}, "outcomes": {}})
     if not isinstance(data.get("tasks"), dict) or not isinstance(data.get("outcomes"), dict):
@@ -1336,7 +1356,7 @@ def main() -> int:
 
             def current():
                 live = live_field(state_dir, binary, args.timeout, datetime.now(timezone.utc))
-                return live.rows, acceptance_state(state_dir)
+                return live, acceptance_state(state_dir)
 
             def review(rows, data):
                 record_outcome(find_agent(rows, args.pane), data, args.task, args.token,
@@ -1353,7 +1373,8 @@ def main() -> int:
                     task["project"] = bound
                     kata_runtime.register(state_dir, task)
             with state_lock(state_dir):
-                rows, data = current()
+                live, data = current()
+                rows = live.rows
                 if args.command == "pending":
                     home = clean(read_json(state_dir / "views.json", {}).get("home_pane_id"))
                     pending = pending_rows(rows, home)
@@ -1363,6 +1384,8 @@ def main() -> int:
                     find_agent(rows, args.pane)
                     if bound != kata_runtime.task_project(state_dir, binary, task):
                         raise ValueError("Project changed. Register the task again.")
+                    if task.get("issue_uid") and live.world is not None:
+                        task["seat"] = seat_identity(live.world, args.pane)
                     data["tasks"][args.pane] = task
                     data["outcomes"].pop(args.pane, None)
                 else:
@@ -1379,7 +1402,8 @@ def main() -> int:
             proof = data["outcomes"][args.pane]["evidence"]
             closed = kata_runtime.closed_done(project, task, proof, (previous or {}).get("closed_at"))
             with state_lock(state_dir):
-                rows, data = current()
+                live, data = current()
+                rows = live.rows
                 if (project != kata_runtime.task_project(state_dir, binary, task)
                         or previous != data["outcomes"].get(args.pane)):
                     raise ValueError("Project or review changed; verify the task again")

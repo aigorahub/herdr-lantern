@@ -438,6 +438,133 @@ class DesktopTests(unittest.TestCase):
             finally:
                 os.chdir(old)
 
+    @contextmanager
+    def supervisor(self):
+        real_run = subprocess.run
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+                "LANTERN_DESKTOP_STATE_DIR": tmp, "LANTERN_CONFIG_DIR": tmp, "KATA_TEAMMATE": "lead"}):
+            state = Path(tmp)
+            (state / "helper.conf").write_text("HELPER_KATA_PROJECT=demo\nHELPER_KATA_RUNTIME=lantern\n")
+            (state / "home.json").write_text(json.dumps(dict(config=tmp)))
+            (state / "chat-start.json").write_text(json.dumps(dict(project="demo", project_uid="project")))
+            tasks = {}
+            issues = {}
+            agents, terminals = [], {}
+            server = dict(key="core", lifetime="SECRET")
+            for i in range(9):
+                ref, uid, pane, terminal = f"ab0{i}", f"task{i}", f"p{i}", f"t{i}"
+                issues[ref] = dict(uid=uid, project_uid="project", short_id=ref, labels=["lantern-task"],
+                                   title="SECRET", revision=12, status="open", owner="manager", teammate="lead",
+                                   assignment_expires_on="2099-02-10T01:10:10Z", metadata={})
+                agent = dict(pane_id=pane, terminal_id=terminal, agent="codex", agent_status="working")
+                agents.append(agent)
+                terminals[terminal] = dict(state="live", created_ms=1)
+                tasks[pane] = dict(id=ref, project="demo", project_uid="project", issue_uid=uid,
+                                   seat=dict(server=server, created_ms=1, pane_id=pane, terminal_id=terminal,
+                                             agent="codex"))
+            registration = state / "field-status-outcomes.json"
+            registration.write_text(json.dumps(dict(tasks=tasks, outcomes={})))
+            world = desktop.World(server, dict(agents=agents), terminals)
+            fixture = SimpleNamespace(issues=issues, state=state, registration=registration, world=world,
+                                      calls=[], partial=False, shows={}, blocked=set(), writes=[])
+
+            def command(argv, **kwargs):
+                if argv[0] == "sh":
+                    return real_run(argv, **kwargs)
+                fixture.calls.append(argv)
+                self.assertEqual(argv[0], "kata")
+                if argv[1] == "health":
+                    reply = dict(ok=True, selected=dict(kind="local", state="ready"))
+                elif argv[1] == "projects":
+                    self.assertEqual(argv[2:], ["show", "--json", "--", "demo"])
+                    reply = dict(project=dict(name="demo", uid="project", active=True))
+                else:
+                    self.assertEqual(argv[1], "--project=demo")
+                    self.assertEqual(argv[-1], "--json")
+                    op, *args = argv[2:-1]
+                    if op == "list":
+                        self.assertEqual(args[:9], ["--label", "lantern-task", "--status", "open", "--sort",
+                                                    "created", "--limit", "100", "--include-total"])
+                        second = args[9:] == ["--cursor", "page2"]
+                        page = list(issues.values())[8:] if second else list(issues.values())[:8]
+                        end = second and not fixture.partial
+                        reply = dict(issues=page, total=len(issues), complete=end, truncated=not end,
+                                     next_cursor="" if end else "page2")
+                    elif op == "ready":
+                        self.assertEqual(args, ["--limit", "0"])
+                        reply = dict(issues=[i for key, i in issues.items() if key not in fixture.blocked])
+                    elif op == "whoami":
+                        reply = dict(actor="manager")
+                    elif op == "show":
+                        reply = fixture.shows[args[0]] if args[0] in fixture.shows else dict(
+                            issue=issues[args[0]], links=[])
+                    elif op == "status":
+                        issue = issues[args[0]]
+                        reply = dict(issue=args[0], project="demo", issue_status=issue["status"],
+                                     revision=issue["revision"], actor="manager", owner=issue["owner"],
+                                     hold="assigned", assignment_expires_on=issue["assignment_expires_on"])
+                    else:
+                        self.fail(argv)
+                return subprocess.CompletedProcess(argv, 0, json.dumps(dict(reply, kata_api_version=1)).encode())
+
+            with patch.object(subprocess, "run", command), patch.object(desktop, "read_world", return_value=world):
+                yield fixture
+
+    def test_kata_recover(self):
+        with self.supervisor() as f:
+            before = {p: p.read_bytes() for p in f.state.iterdir()}
+            f.issues["ab01"]["assignment_expires_on"] = "2001-01-01T00:00:00Z"
+            f.issues["ab02"]["uid"] = "replacement"
+            f.issues["ab04"]["metadata"] = {"work.attention": "stuck", "work.attention_msg": "SECRET"}
+            f.blocked.add("ab03")
+            output = self.kata("recover")
+            self.assertNotIn("SECRET", output)
+            report = json.loads(output)
+            self.assertTrue(report["complete"])
+            self.assertEqual(len(report["rows"]), 9)
+            rows = {r["ref"]: r for r in report["rows"]}
+            self.assertEqual(report["rows"][0]["issue_uid"], "replacement")
+            self.assertIn("uncheckpointed", rows["ab00"]["holds"])
+            self.assertEqual(rows["ab00"]["seat"], "working")
+            self.assertIn("claim_expired", rows["ab01"]["holds"])
+            self.assertEqual(rows["ab02"]["seat"], "unknown")
+            self.assertIn("blocked", rows["ab03"]["holds"])
+            self.assertIn("stuck", rows["ab04"]["holds"])
+            f.partial = True
+            partial = json.loads(self.kata("recover"))
+            self.assertFalse(partial["complete"])
+            self.assertIn("incomplete", partial["rows"][0]["holds"])
+            f.world.terminals["t0"]["created_ms"] = 2
+            reused = json.loads(self.kata("recover", "ab00"))["rows"][0]
+            self.assertEqual(reused["seat"], "unknown")
+            self.assertEqual(before, {p: p.read_bytes() for p in f.state.iterdir()})
+            f.registration.unlink()
+            self.assertEqual(json.loads(self.kata("recover", "ab00"))["rows"][0]["seat"], "unknown")
+
+    def test_kata_recover_pending_inbox_and_desktop_outage(self):
+        with self.supervisor() as f:
+            with (f.state / "helper.conf").open("a") as conf:
+                conf.write("HELPER_KATA_INBOX=manager/lead\n")
+            requests = [{"ref": "ab00", "from": "actor", "message": "SECRET", "title": "SECRET"}]
+            payload = dict(kata_api_version=1, recipient="manager/lead", requests=requests)
+            popen = subprocess.Popen
+
+            def inbox(argv, **kwargs):
+                if argv[0] != "kata":
+                    return popen(argv, **kwargs)
+                self.assertEqual(argv, ["kata", "--project=demo", "inbox", "--for=manager/lead", "--json"])
+                return popen([sys.executable, "-c", "print(" + repr(json.dumps(payload)) + ")"], **kwargs)
+
+            with patch.object(subprocess, "Popen", inbox), patch.object(desktop, "read_world",
+                                                                        side_effect=RuntimeError("SECRET")):
+                output = self.kata("recover", "ab00")
+                self.assertNotIn("SECRET", output)
+                report = json.loads(output)
+                self.assertFalse(report["complete"])
+                self.assertEqual(report["pending"], ["ab00"])
+                self.assertIn("inbox_pending", report["rows"][0]["holds"])
+                self.assertEqual(report["rows"][0]["seat"], "unknown")
+
     def kata(self, *args, code=0):
         output = io.StringIO()
         with patch.object(sys, "argv", ["lantern-app", "kata", *args]), redirect_stdout(output), redirect_stderr(output), \

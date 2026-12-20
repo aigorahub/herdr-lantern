@@ -55,6 +55,24 @@ def done_rows(n):
 
 class FieldStatusTests(unittest.TestCase):
 
+    def test_registered_seat_lifetime(self):
+        import desktop
+
+        view = dict(zip(("tabs", "agents", "workspaces"), field()))
+        world = desktop.World(dict(key="core", lifetime="start"), view,
+                              {"term3": dict(state="live", created_ms=10)})
+        with tempfile.TemporaryDirectory() as tmp:
+            argv = ["field", "--state-dir", tmp, "--herdr", str(desktop.READER), "task", "w3:p1", "ab12"]
+            with patch.object(sys, "argv", argv), patch.object(desktop, "read_world", return_value=world), \
+                    patch("kata_runtime.task_project", return_value="demo"), \
+                    patch("kata_runtime.register", side_effect=lambda _, t: t.update(project_uid="p", issue_uid="i")):
+                self.assertEqual(status.main(), 0)
+            seat = status.acceptance_state(Path(tmp))["tasks"]["w3:p1"]["seat"]
+            self.assertEqual(seat["server"], world.server)
+            self.assertEqual(seat["created_ms"], 10)
+            world.terminals["term3"]["created_ms"] = 11
+            self.assertNotEqual(status.seat_identity(world, "w3:p1"), seat)
+
     def test_many_open_finished_agents_warn_at_default_limit(self):
         with patch.dict(os.environ):
             os.environ.pop("LANTERN_LOAD_WARN", None)

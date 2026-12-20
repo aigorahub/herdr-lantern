@@ -561,6 +561,10 @@ def kata_command(args):
     from onboard_apply import edit_config
 
     conf = config_dir() / "helper.conf"
+    if args[:1] == ["recover"]:
+        import kata_checkpoint
+        print(json.dumps(kata_checkpoint.command(state_path(), args)))
+        return
     if args[:1] == ["doctor"] and len(args) <= 2:
         from kata_doctor import diagnose
         diagnose(conf, state_path(), args[1] if len(args) == 2 else None)
