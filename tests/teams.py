@@ -309,12 +309,38 @@ print("observing", file=sys.stderr)
         )
         item = self.snapshot["item"]
         item.update(self.target, bitbucket_repository_uuid="{" + uuid + "}")
-        confirmed = self.project(self.a, [self.report("fix", 1, "fixed")])
+        self.target["platform_external_id"] = self.snapshot["platform_external_id"] = "7"
+        fix = self.report("fix", 1, "fixed")
+        issue = dict(self.target, type="issue")
+        issue_result = dict(fix, body=dict(fix["body"], target=issue))
+        for assignment, message in ((issue, fix), (self.target, issue_result), (issue, issue_result)):
+            with self.subTest(assignment=assignment, message_target=message["body"]["target"]):
+                self.assignment["target"] = assignment
+                result = self.project(self.a, [message])
+                self.assertEqual(result["review"], "unknown")
+                self.assertEqual(result["records"], [])
+        self.assignment["target"] = dict(self.target, type="pr")
+        confirmed = self.project(self.a, [fix])
         self.assertEqual(confirmed["fixed"], ["F"])
         item["platform_repo_id"] = 1
         self.assertEqual(self.project(self.a, prior=confirmed)["unknown"], ["F"])
         item.update(platform_repo_id=0, bitbucket_repository_uuid="11111111-2222-3333-4444-555555555556")
         self.assertEqual(self.project(self.a, prior=confirmed)["unknown"], ["F"])
+
+    def test_review_status_opaque_external_id(self):
+        self.review_fixture()
+        for provider, external in (("github", "MDExOlB1bGxSZXF1ZXN0MTI="), ("bitbucket", "bb:PR/0042")):
+            with self.subTest(provider=provider):
+                self.target["provider"] = self.snapshot["item"]["provider"] = provider
+                self.target["platform_external_id"] = self.snapshot["platform_external_id"] = external
+                confirmed = self.project(self.a, [self.report(provider, 1, "fixed")])
+                self.assertEqual(confirmed["fixed"], ["F"])
+                self.assertEqual(confirmed["records"][0]["target"]["platform_external_id"], external)
+                self.assertEqual(self.project(self.a, prior=confirmed), confirmed)
+        for index, invalid in enumerate(("../private", "id\ntext", "é" * 129, "https://host/page")):
+            self.target["platform_external_id"] = self.snapshot["platform_external_id"] = invalid
+            report = self.report(f"bad-{index}", 1, "fixed")
+            self.assertEqual(self.project(self.a, [report])["records"], [])
 
     def test_review_status_requires_all_assigned_reviewers(self):
         self.review_fixture()

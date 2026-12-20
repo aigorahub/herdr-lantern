@@ -345,17 +345,22 @@ Forge. Use the same Forge hub and stable PR reference. Call
 available. If the read fails or identity is missing, report unknown. Keep
 provider discussion in the provider UI.
 
-Pipe one private JSON object to
-`python3 -B "$HERDR_PLUGIN_ROOT/bin/review_status.py"`. The command reads
-stdin and prints JSON. It never contacts a service or writes a checkpoint.
-Supply these four keys.
+On desktop, run `review_status.py` beside the exported `LANTERN_TEAM_MAILBOX`
+file with the detected Python 3 command and `-B`. Resolve both
+`herd-workflows.md` and `kata-tasks.md` one directory above that bin folder.
+Desktop clears `HERDR_PLUGIN_ROOT`. On legacy Herdr use
+`python3 -B "$HERDR_PLUGIN_ROOT/bin/review_status.py"`. Pipe one private JSON
+object to stdin. The command prints JSON and never contacts a service or
+writes a checkpoint. Supply these four keys.
 
 - `snapshot` contains only the Forge `item` identity (including `type: "pr"`),
   top-level `platform_external_id`, `pull_status.head_sha`, `cache` and
   `review_evidence`. For each `target` below, combine `provider`, `platform_host`,
   `number` and positive numeric `platform_repo_id` from the item with that
   external ID. Bitbucket Cloud uses `bitbucket_repository_uuid` instead of
-  the numeric ID. Keep the host even on public providers.
+  the numeric ID. Keep the host even on public providers. Each target
+  implies a PR. If present, its `type` must be `"pr"`. Keep the external ID
+  verbatim, including slashes and padding. Never use it as a path.
 - `assignment` comes from the manager. Verify `project_uid`, `issue_uid`,
   `hub_id` (the Forge instance), `run_id`, `task_id`, `recipient`, `server_id`
   (Herdr), `generation`, `driver_id`, `target` and the current full `head_sha`.
@@ -375,7 +380,7 @@ Supply these four keys.
   explicit boolean `complete` and `findings`, even if empty. Each finding has
   `id`, `verdict` (`open` or `fixed`) and optionally the Forge `thread_id`.
   A driver's `progress` body can name `claimed_fixes` as an array of IDs with
-  `target` and `head_sha`. Use stable opaque IDs and aliases of 1–128 ASCII
+  `target` and `head_sha`. Use finding IDs and aliases of 1–128 ASCII
   letters, digits, underscores or hyphens. Leave prose and paths out of IDs.
 
 Read the four finding lists alongside `open_threads`. An `unresolved` finding

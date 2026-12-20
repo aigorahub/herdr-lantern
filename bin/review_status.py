@@ -43,6 +43,19 @@ def digest(value):
     return hashlib.sha256(encode(value).encode("utf-8")).hexdigest()
 
 
+def external_id(value):
+    return (
+        isinstance(value, str)
+        and value.isprintable()
+        and 0 < len(value.encode("utf-8")) <= 256
+        and not any(c.isspace() for c in value)
+        and not value.startswith(("/", "~", "../"))
+        and "\\" not in value
+        and "://" not in value
+        and "/../" not in value
+    )
+
+
 def target(item):
     """Project stable identity only. Never copy a repository path, title or body."""
     provider = item.get("provider")
@@ -52,14 +65,14 @@ def target(item):
     number = item.get("number")
     external = item.get("platform_external_id")
     if not (
-        provider in ("github", "gitlab", "forgejo", "gitea", "bitbucket")
+        item.get("type", "pr") == "pr"
+        and provider in ("github", "gitlab", "forgejo", "gitea", "bitbucket")
         and isinstance(host, str)
         and re.fullmatch(r"[a-zA-Z0-9.\[\]:_-]+", host)
         and type(number) is int
         and number > 0
         and type(repo) is int
-        and isinstance(external, str)
-        and re.fullmatch(r"[a-zA-Z0-9._:={}+-]{1,256}", external)
+        and external_id(external)
     ):
         return None
     result = {"provider": provider, "platform_host": host, "number": number, "platform_external_id": external}
