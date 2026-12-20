@@ -34,6 +34,8 @@ RESET = "\x1b[0m"
 ORDER = {"working": 0, "blocked": 1, "error": 1, "done": 2, "idle": 3, "unknown": 4}
 # An agent in one of these states has stopped its turn and awaits review.
 STOPPED = ("done", "idle", "blocked", "error")
+OUTCOME_STATUSES = ("complete", "incomplete", "blocked", "cancelled", "superseded")
+HISTORY_LIMIT = 50
 LOAD_WARN_DEFAULT = 2.0
 DONE_WARN_DEFAULT = 20.0
 AGENT_PROGRAMS = {
@@ -383,6 +385,83 @@ def record_outcome(row: dict, data: dict, task_id: str, token: str,
     if "closed_at" in previous:
         outcome["closed_at"] = previous["closed_at"]
     data["outcomes"][row["pane_id"]] = outcome
+
+
+def history_records(data: dict) -> list[dict]:
+    history = data.get("assignment_history", [])
+    if (not isinstance(history, list) or len(history) > HISTORY_LIMIT
+            or any(not isinstance(item, dict) or not item.get("generation") for item in history)):
+        raise ValueError("invalid assignment history")
+    return history
+
+
+def remember_outcome(data: dict, row: dict, now: datetime, *, kata_verified: bool) -> None:
+    pane = row["pane_id"]
+    task = data["tasks"][pane]
+    outcome = data["outcomes"][pane]
+    epoch = task.get("history_epoch")
+    generation = task.get("generation")
+    started = task.get("history_started_at")
+    if (not epoch or epoch != row.get("session_epoch") or not generation or not started
+            or outcome.get("token") != outcome_token(row, task)):
+        return
+    elapsed = now - parse_schedule_time(started)
+    entry = {"epoch": epoch, "generation": generation, "status": outcome["status"],
+             "accepted_at": now.isoformat(), "kata_verified": kata_verified}
+    if elapsed >= timedelta():
+        entry["elapsed_seconds"] = int(elapsed.total_seconds())
+    history = [item for item in history_records(data) if item["generation"] != generation]
+    history.append(entry)
+    data["assignment_history"] = history[-HISTORY_LIMIT:]
+
+
+def assignment_history(state_dir: Path, pane: str) -> dict:
+    unavailable = {"status": "unavailable"}
+    history = history_records(acceptance_state(state_dir))
+    rows = read_json(state_dir / "field-status-rows.json", {}).get("rows", [])
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        raise ValueError("invalid assignment history")
+    matches = [row for row in rows if row.get("pane_id") == pane]
+    if not pane or len(matches) != 1:
+        return unavailable
+    row = matches[0]
+    epoch = row.get("session_epoch")
+    if (row.get("has_agent") is not True or not (row.get("terminal_id") or row.get("agent_session"))
+            or not isinstance(epoch, str) or not epoch.strip()
+            or sum(row.get("session_epoch") == epoch for row in rows) != 1):
+        return unavailable
+
+    generations = set()
+    outcomes = {}
+    verified = timed = seconds = 0
+    last = None
+    for item in history:
+        generation = item["generation"]
+        status = item["status"]
+        checked = item["kata_verified"]
+        elapsed = item.get("elapsed_seconds", 0)
+        accepted = parse_schedule_time(item["accepted_at"])
+        if (not isinstance(generation, str) or not generation.strip()
+                or not isinstance(item["epoch"], str) or not item["epoch"].strip()
+                or status not in OUTCOME_STATUSES or type(checked) is not bool
+                or type(elapsed) is not int or elapsed < 0 or accepted.utcoffset() != timedelta()):
+            raise ValueError("invalid assignment history")
+        if generation in generations or (checked and status != "complete"):
+            return unavailable
+        generations.add(generation)
+        if item["epoch"] != epoch:
+            continue
+        outcomes[status] = outcomes.get(status, 0) + 1
+        verified += checked
+        timed += "elapsed_seconds" in item
+        seconds += elapsed
+        if last is None or accepted > last:
+            last = accepted
+    if last is None:
+        return unavailable
+    return {"status": "cached", "sample": sum(outcomes.values()), "outcomes": outcomes,
+            "kata_verified": verified, "timed": timed, "elapsed_seconds": seconds,
+            "last_accepted_at": last.isoformat(), "possibly_truncated": len(history) == HISTORY_LIMIT}
 
 
 def notes(state_dir: Path) -> dict:
@@ -1259,11 +1338,14 @@ def main() -> int:
     task = sub.add_parser("task", help="register new work and invalidate the previous outcome")
     task.add_argument("pane")
     task.add_argument("task_id")
+    task.add_argument("--track-history", action="store_true", help="keep this assignment's accepted outcome locally")
+    history = sub.add_parser("history", help="summarize tracked outcomes for the cached agent session")
+    history.add_argument("pane")
     outcome = sub.add_parser("outcome", help="record a review against a live stopped turn")
     outcome.add_argument("pane")
     outcome.add_argument("--task", required=True)
     outcome.add_argument("--token", required=True)
-    outcome.add_argument("--status", choices=("complete", "incomplete", "blocked", "cancelled", "superseded"), required=True)
+    outcome.add_argument("--status", choices=OUTCOME_STATUSES, required=True)
     outcome.add_argument("--evidence", required=True)
     outcome.add_argument("--summary", required=True)
     pane = sub.add_parser("pane", help="open or reuse the Field Status pane")
@@ -1287,6 +1369,12 @@ def main() -> int:
         parser.error("--state-dir or LANTERN_HERD_STATE_DIR is required")
     state_dir = Path(args.state_dir)
     try:
+        if args.command == "history":
+            try:
+                print(json.dumps(assignment_history(state_dir, args.pane), sort_keys=True))
+            except (ValueError, OSError, KeyError, TypeError, RecursionError):
+                raise ValueError("cannot read assignment history") from None
+            return 0
         if args.command == "note":
             if args.kind == "done" and args.operation == "set":
                 raise ValueError("note done cannot accept a task; use task, pending, and outcome with evidence")
@@ -1339,8 +1427,9 @@ def main() -> int:
                 return live.rows, acceptance_state(state_dir)
 
             def review(rows, data):
-                record_outcome(find_agent(rows, args.pane), data, args.task, args.token,
-                               args.status, args.evidence, args.summary)
+                row = find_agent(rows, args.pane)
+                record_outcome(row, data, args.task, args.token, args.status, args.evidence, args.summary)
+                return row
 
             path = state_dir / "field-status-outcomes.json"
             project = ""
@@ -1360,18 +1449,23 @@ def main() -> int:
                     print(json.dumps(pending, sort_keys=True))
                     return 3 if pending else 0
                 if args.command == "task":
-                    find_agent(rows, args.pane)
+                    row = find_agent(rows, args.pane)
                     if bound != kata_runtime.task_project(state_dir, binary, task):
                         raise ValueError("Project changed. Register the task again.")
+                    if args.track_history:
+                        task["history_epoch"] = row["session_epoch"]
+                        task["history_started_at"] = datetime.now(timezone.utc).isoformat()
                     data["tasks"][args.pane] = task
                     data["outcomes"].pop(args.pane, None)
                 else:
                     previous = data["outcomes"].get(args.pane)
-                    review(rows, data)
+                    row = review(rows, data)
                     if args.status == "complete":
                         task = data["tasks"][args.pane]
                         project = kata_runtime.task_project(state_dir, binary, task)
                 if not project:
+                    if args.command == "outcome":
+                        remember_outcome(data, row, datetime.now(timezone.utc), kata_verified=False)
                     write_json(path, data)
                     return 0
 
@@ -1383,7 +1477,7 @@ def main() -> int:
                 if (project != kata_runtime.task_project(state_dir, binary, task)
                         or previous != data["outcomes"].get(args.pane)):
                     raise ValueError("Project or review changed; verify the task again")
-                review(rows, data)
+                row = review(rows, data)
                 # A reassignment can move the same issue to another pane during the read.
                 closes = data.setdefault("kata_closes", {}).setdefault(task["project_uid"], {})
                 last = closes.get(task["issue_uid"])
@@ -1391,6 +1485,7 @@ def main() -> int:
                     raise ValueError("Kata has no new done close. Complete not recorded")
                 closes[task["issue_uid"]] = closed.isoformat()
                 data["outcomes"][args.pane]["closed_at"] = closed.isoformat()
+                remember_outcome(data, row, datetime.now(timezone.utc), kata_verified=True)
                 write_json(path, data)
                 return 0
         if args.command == "watch":

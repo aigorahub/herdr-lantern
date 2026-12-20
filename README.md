@@ -475,6 +475,24 @@ and status timestamp. Sources with no sequence or session/terminal identity can
 still display status, but cannot receive an accepted outcome. Lantern keeps the
 Herdr 0.7.5 minimum.
 
+To keep a local record for one assignment, register it with
+`field-status task <pane-id> <task-id> --track-history`. Only accepted reviews
+of tracked assignments count. Correcting a review replaces that generation’s
+result. Lantern keeps the latest 50 across all panes in the state directory’s
+`field-status-outcomes.json`. That file also holds current reviews and Kata
+close checks. Keep it in place when you stop tracking.
+
+After a normal refresh, run `field-status history <pane-id>` for a read-only
+JSON summary of the cached session. A replacement session starts with no
+history. `unavailable` means there is no matching sample. A `cached` result
+includes outcome counts, the number of completions verified against Kata,
+and the latest acceptance time in UTC. At the shared limit,
+`possibly_truncated` is true even if only a few samples match this pane.
+`elapsed_seconds` totals the time from registration through review, including
+waits, for the `timed` samples. A clock that moves backward can leave a
+sample untimed. History cannot prove current completion or availability.
+Plan Usage reports account windows and supplies no assignment cost.
+
 Plan Usage includes plans with an open agent tab anywhere on this Herdr
 server. Idle and Done tabs count. Tabs hidden from Field Status still count.
 The configured Fugu plan also stays visible after a short review command ends.

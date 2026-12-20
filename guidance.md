@@ -14,3 +14,8 @@ the images and do not need a written description of them.
 
 Assign each task to the seat that can do it best. Send video, audio, and
 visual inspection to the strongest multimodal seat on the team.
+
+If you registered work with `field-status task <pane-id> <task-id> --track-history`,
+refresh Field Status before reading `field-status history <pane-id>`. Use the
+cached outcomes only as context for similar work. Elapsed time includes review
+waits. Check the live seat and current evidence before assigning or accepting work.

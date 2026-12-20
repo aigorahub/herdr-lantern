@@ -806,6 +806,136 @@ class FieldStatusTests(unittest.TestCase):
             self.assertIn("stale outcome token", rejected.stderr)
             self.assertNotIn("Fixed output", run("refresh").stdout)
 
+    def history_fixture(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.state = Path(tmp.name)
+        pane = "w3:p1"
+        live = field("done")
+        status.write_json(self.state / "chat-start.json", {"project_uid": "sample"})
+        reply = dict(issue=dict(uid="issue", short_id="k3x9", status="closed", closed_reason="done",
+                                labels=["lantern-task"], closed_at="2099-01-01T00:00:00Z"),
+                     close_evidence=[dict(type="test", command="PRIVATE_FIXTURE")])
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(patch.object(status, "snapshot", return_value=live))
+        stack.enter_context(patch("kata_runtime.task_project", return_value="sample"))
+        stack.enter_context(patch("kata_runtime.tracked_issue", return_value=reply))
+
+        def run(*args, expected=0):
+            argv = ["field", "--state-dir", str(self.state), "--herdr", sys.executable, *args]
+            with patch.object(sys, "argv", argv), redirect_stderr(io.StringIO()) as err, \
+                    redirect_stdout(io.StringIO()) as out:
+                code = status.main()
+            self.assertEqual(code, expected, err.getvalue())
+            if args[0] == "history":
+                self.assertNotIn("PRIVATE_FIXTURE", out.getvalue() + err.getvalue())
+                self.assertNotIn(str(self.state), out.getvalue() + err.getvalue())
+                self.assertNotIn(pane, out.getvalue() + err.getvalue())
+            return err.getvalue() if expected == 1 else json.loads(out.getvalue() or "null")
+
+        def register(*flags):
+            run("task", pane, "k3x9", *flags)
+            return next(row["token"] for row in run("pending", expected=3) if row["pane_id"] == pane)
+
+        def accept(token, result, expected=0, proof="test:PRIVATE_FIXTURE"):
+            return run("outcome", pane, "--task", "k3x9", "--token", token, "--status", result,
+                       "--summary", "PRIVATE_FIXTURE", "--evidence", proof, expected=expected)
+
+        return live, run, register, accept
+
+    def test_history_acceptance(self):
+        _, run, register, accept = self.history_fixture()
+        now = NOW
+
+        class Clock(datetime):
+            @classmethod
+            def now(cls, tz):
+                return now.astimezone(tz)
+
+        clock = patch.object(status, "datetime", Clock)
+        clock.start()
+        self.addCleanup(clock.stop)
+        token = register("--track-history")
+        accept(token, "blocked")
+        now += timedelta(seconds=12)
+        accept(token, "incomplete")
+        token = register("--track-history")
+        now += timedelta(seconds=5)
+        accept(token, "complete")
+        paths = [self.state / f"field-status-{name}.json" for name in ("rows", "outcomes")]
+        before_read = [path.read_bytes() for path in paths]
+        with patch.object(status, "resolve_herdr", side_effect=AssertionError):
+            result = run("history", "w3:p1")
+        self.assertEqual(before_read, [path.read_bytes() for path in paths])
+        self.assertEqual(result["status"], "cached")
+        self.assertEqual(result["outcomes"], {"incomplete": 1, "complete": 1})
+        self.assertEqual(result["sample"], 2)
+        self.assertEqual(result["kata_verified"], 1)
+        self.assertEqual(result["timed"], 2)
+        self.assertEqual(result["elapsed_seconds"], 17)
+        self.assertFalse(result["possibly_truncated"])
+        self.assertEqual(status.parse_schedule_time(result["last_accepted_at"]), NOW + timedelta(seconds=17))
+        self.assertNotIn("PRIVATE_FIXTURE", json.dumps(json.loads(before_read[1])["assignment_history"]))
+        now = NOW
+        accept(token, "cancelled")
+        corrected = run("history", "w3:p1")
+        self.assertEqual(corrected["kata_verified"], 0)
+        self.assertEqual(corrected["timed"], 1)
+        self.assertEqual(corrected["elapsed_seconds"], 12)
+
+    def test_history_local_review_requires_a_unique_identified_session(self):
+        _, run, register, accept = self.history_fixture()
+        with patch("kata_runtime.task_project", return_value=""):
+            accept(register(), "complete")
+            self.assertNotIn("assignment_history", status.acceptance_state(self.state))
+            accept(register("--track-history"), "complete")
+        result = run("history", "w3:p1")
+        self.assertEqual(result["outcomes"], {"complete": 1})
+        self.assertEqual(result["kata_verified"], 0)
+        path = self.state / "field-status-rows.json"
+        rows = json.loads(path.read_bytes())["rows"]
+        for invalid in (rows + [rows[-1]], rows[:-1] + [dict(rows[-1], terminal_id="", agent_session=None)]):
+            status.write_json(path, {"rows": invalid})
+            self.assertEqual(run("history", "w3:p1"), {"status": "unavailable"})
+
+    def test_history_isolation(self):
+        live, run, register, accept = self.history_fixture()
+        old = register("--track-history")
+        accept(old, "blocked")
+        token = register("--track-history")
+        self.assertIn("stale", accept(old, "complete", expected=1))
+        self.assertIn("proof", accept(token, "complete", expected=1, proof="test:wrong"))
+        self.assertEqual(run("history", "w3:p1")["outcomes"], {"blocked": 1})
+        live[1][-1]["agent_session"] = "replacement"
+        pending = run("pending", expected=3)
+        fresh = next(row["token"] for row in pending if row["pane_id"] == "w3:p1")
+        accept(fresh, "cancelled")
+        accept(register(), "superseded")
+        self.assertEqual(run("history", "w3:p1"), {"status": "unavailable"})
+        for i in range(51):
+            accept(register("--track-history"), "blocked" if i == 0 else "incomplete")
+        result = run("history", "w3:p1")
+        self.assertEqual(result["sample"], 50)
+        self.assertEqual(result["outcomes"], {"incomplete": 50})
+        self.assertTrue(result["possibly_truncated"])
+        path = self.state / "field-status-outcomes.json"
+        data = json.loads(path.read_bytes())
+        self.assertEqual(len(data["assignment_history"]), 50)
+        data["assignment_history"][0]["status"] = "PRIVATE_FIXTURE"
+        status.write_json(path, data)
+        error = run("history", "w3:p1", expected=1)
+        self.assertTrue(error)
+        data["assignment_history"] = [None]
+        status.write_json(path, data)
+        self.assertEqual(run("history", "w3:p1", expected=1), error)
+        token = register("--track-history")
+        before = path.read_bytes()
+        accept(token, "incomplete", expected=1)
+        self.assertEqual(path.read_bytes(), before)
+        path.write_text("{", encoding="utf-8")
+        self.assertEqual(run("history", "w3:p1", expected=1), error)
+
     def test_work_cycle_and_removed_session_invalidate_old_outcomes(self):
         stopped = status.reconcile(status.rows_for(*field("done")), {}, NOW)
         working = status.reconcile(status.rows_for(*field("working")), {"rows": stopped}, NOW)
