@@ -47,11 +47,13 @@ def diagnose(conf, state, ref):
         return
     settings = desktop.kata_settings(config)
     project, mode = settings["project"], settings["runtime"]
+    saved = desktop.read_state(state / "chat-start.json")
+    chat_status = desktop.kata_chat_status(config) if isinstance(saved.get("kata"), dict) else ""
     if not mode:
         if project.strip():
             print("settings: external monitor. Run herdr-kata doctor.")
         else:
-            if desktop.kata_chat_status(config) == "restart to apply":
+            if chat_status == "restart to apply":
                 print("settings: Kata is off. Start a new Lantern chat to apply disabled settings.")
                 print("chat: restart to apply")
             else:
@@ -59,6 +61,8 @@ def diagnose(conf, state, ref):
         return
     print("settings: Kata record")
     print("Kenn:", "on" if settings.get("kenn") else "off")
+    if chat_status == "restart to apply":
+        print("chat: restart to apply")
     if not runtime.installed():
         print("CLI: missing. Install Kata on PATH. Other checks skipped.")
         return

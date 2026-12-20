@@ -486,7 +486,7 @@ def kata_settings(config):
 
 def validate_kenn(config):
     value = config.get("HELPER_KATA_KENN", "")
-    if value and (value != "1" or config.get("HELPER_KATA_RUNTIME") != "lantern" or not config.get("HELPER_KATA_PROJECT", "").strip()):
+    if value and value != "1":
         raise RuntimeError("HELPER_KATA_KENN must be 1 in desktop Kata record mode")
 
 
@@ -495,6 +495,8 @@ def validate_record_mode(config):
     if mode and (mode != "lantern" or not config.get("HELPER_KATA_PROJECT", "").strip()):
         raise RuntimeError('HELPER_KATA_RUNTIME must be empty or "lantern" with a Kata project')
     validate_kenn(config)
+    if config.get("HELPER_KATA_KENN") and (mode != "lantern" or not config.get("HELPER_KATA_PROJECT", "").strip()):
+        raise RuntimeError("HELPER_KATA_KENN must be 1 in desktop Kata record mode")
 
 
 def kata_chat_status(config):

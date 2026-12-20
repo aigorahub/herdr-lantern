@@ -600,30 +600,13 @@ class DesktopTests(unittest.TestCase):
                             'HELPER_KATA_KENN="1"\nHELPER_KATA_RUNTIME="lantern"\n'):
                 conf.write_text(content)
                 with self.assertRaises(RuntimeError):
-                    desktop.validate_kenn(desktop.read_config(conf))
+                    desktop.validate_record_mode(desktop.read_config(conf))
                 self.assertTrue(kata_runtime.configured(conf))
 
     def test_kenn_playbook_keeps_changed_and_stale_evidence_unconfirmed(self):
         guide = (desktop.ROOT / "kata-kenn.md").read_text(encoding="utf-8")
-        fixture = {
-            "canonical": {"repository": "acme", "path": "/repo/new", "generation": "new", "head": "new-head"},
-            "handoff": {"repository": "acme", "path": "/repo/old", "generation": "old", "head": "old-head"},
-            "review": {"count": 50, "limit": 50, "range": "last-commit"},
-            "bench": {"tested_head": "old-head", "attempt": "prior"},
-        }
-        changed_checkout = fixture["canonical"]["generation"] != fixture["handoff"]["generation"]
-        complete_review = fixture["review"]["count"] < fixture["review"]["limit"] and fixture["review"]["range"] == "full"
-        current_benchmark = fixture["bench"]["tested_head"] == fixture["canonical"]["head"] and fixture["bench"]["attempt"] == "current"
-        report = []
-        if changed_checkout:
-            report.append("Checkout changed. Verify assignment again.")
-        if not complete_review:
-            report.append("Full review and")
-        if not current_benchmark:
-            report.append("current benchmark results are unconfirmed.")
-        self.assertEqual(" ".join(report),
-                         "Checkout changed. Verify assignment again. Full review and current benchmark results are unconfirmed.")
-        for phrase in ("changed identity", "complete pinned", "result count reaches", "prior attempt", "Open PRs remain incomplete"):
+        for phrase in ("changed identity", "complete pinned", "result count reaches", "prior attempt",
+                       "do not mark the assignment complete", "Open PRs remain incomplete"):
             self.assertIn(phrase, guide)
 
     def test_kata_status(self):
@@ -766,6 +749,11 @@ class DesktopTests(unittest.TestCase):
             with self.subTest("missing CLI"):
                 check("Install Kata", "skipped")
                 self.assertFalse(calls)
+            desktop.field.write_json(state / "chat-start.json", dict(kata=dict(project="acme", runtime="lantern", kenn="1")))
+            with self.subTest("missing CLI with drift"), patch.object(desktop, "kata_chat_status", return_value="restart to apply"):
+                check("chat: restart to apply", "Install Kata")
+                self.assertFalse(calls)
+            (state / "chat-start.json").unlink()
             which.return_value = "kata"
             health["ok"] = False
             with self.subTest("unhealthy daemon"):
