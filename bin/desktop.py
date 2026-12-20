@@ -561,7 +561,7 @@ def kata_command(args):
     from onboard_apply import edit_config
 
     conf = config_dir() / "helper.conf"
-    if args[:1] == ["recover"]:
+    if args[:1] in (["recover"], ["checkpoint"]):
         import kata_checkpoint
         print(json.dumps(kata_checkpoint.command(state_path(), args)))
         return

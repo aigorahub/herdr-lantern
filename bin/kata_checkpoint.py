@@ -1,11 +1,14 @@
 """Opt-in supervisor reads. All Herdr identity stays in private Field Status state."""
 from __future__ import annotations
 
-from datetime import datetime, timezone
+import json
 import os
-from pathlib import Path
 import re
 import subprocess
+import sys
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
 
 import desktop
 import field_status as field
@@ -91,7 +94,7 @@ def registration(tasks, kata, issue):
 
 
 def seat_state(world, pane, task):
-    if not task or not task.get("seat") or field.seat_identity(world, pane) != task["seat"]:
+    if world is None or not task or not task.get("seat") or field.seat_identity(world, pane) != task["seat"]:
         return "unknown"
     agent = next(a for a in world.view["agents"] if a["pane_id"] == pane)
     state = agent.get("agent_status")
@@ -125,16 +128,21 @@ def claim_state(kata, reply, actor):
     if not token(actor) or status["actor"] != actor or not token(owner):
         return "unknown"
     teammate = os.getenv("KATA_TEAMMATE", "")
-    if owner != actor or issue.get("teammate", issue["metadata"].get("teammate", "")) != teammate:
+    if (owner != actor or issue.get("teammate", issue["metadata"].get("teammate", "")) != teammate
+            or issue["metadata"].get("teammate", teammate) != teammate):
         return "foreign"
     now = datetime.now(timezone.utc)
     if status["hold"] == "expired" or (expiry is not None and time_value(expiry) <= now):
         return "expired"
-    if status.get("pending_lease_count") or reply.get("pending_leases"):
+    if (status.get("pending_lease_count") or reply.get("pending_leases") or reply.get("pending_claims")
+            or reply.get("claim", reply.get("lease")) != reply.get("lease")
+            or status.get("timed_claim_actor", actor) != actor or reply.get("timed_claim_actor", actor) != actor):
         return "unknown"
     lease = reply.get("lease")
-    if not lease:
-        return "active" if status["hold"] == "assigned" else "unknown"
+    if lease is None:
+        return "active" if status["hold"] == "assigned" and not status.get("holder") else "unknown"
+    if lease["claim_kind"] not in ("hard", "timed") or lease.get("released_at"):
+        return "unknown"
     if (status["hold"] != "active" or status["holder"] != actor or lease["holder"] != actor
             or status["holder_instance"] != status["instance"] or lease["holder_instance_uid"] != status["instance"]
             or lease["issue_uid"] != issue["uid"] or status["lease_kind"] != lease["claim_kind"]
@@ -215,7 +223,18 @@ def recover(state: Path, ref: str | None, observation: dict | None = None) -> di
             row["seat"] = seat_state(world, *registration(tasks, kata, issue))
             if row["seat"] == "unknown":
                 holds.append("seat_unknown")
-            holds.append("checkpoint_unknown" if KEY in metadata else "uncheckpointed")
+            try:
+                saved = saved_checkpoint(issue)
+            except UNAVAILABLE:
+                holds.append("checkpoint_unknown")
+            else:
+                row["checkpoint"] = saved
+                if not saved:
+                    holds.append("uncheckpointed")
+                elif saved["phase"] == "intent":
+                    holds.append("receipt_unknown")
+                elif saved["phase"] == "received":
+                    holds.append("result_unknown")
             row["claim"] = claim_state(kata, reply, actor)
             if row["claim"] not in ("active", "closed"):
                 holds.append("claim_" + row["claim"])
@@ -234,4 +253,166 @@ def command(state, args):
         return recover(state, None)
     if len(args) == 2 and args[0] == "recover" and short_ref(args[1]):
         return recover(state, args[1])
-    raise ValueError("Usage: lantern-app kata recover [REF]")
+    if (len(args) == 4 and args[0] == "checkpoint" and short_ref(args[1])
+            and args[2] == "--if-match" and re.fullmatch("[1-9][0-9]{0,18}", args[3])):
+        return checkpoint(state, args[1], int(args[3]), read_input())
+    raise ValueError("Usage: lantern-app kata recover [REF] | checkpoint REF --if-match REV")
+
+
+def read_input():
+    def unique(pairs):
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ValueError()
+        return result
+
+    try:
+        data = sys.stdin.read(1024 * 1024 + 1)
+        if len(data) <= 1024 * 1024:
+            value = json.loads(data, object_pairs_hook=unique)
+            if isinstance(value, dict):
+                return value
+    except UNAVAILABLE:
+        pass
+    raise ValueError("Expected one bounded JSON object on stdin")
+
+
+def require(condition):
+    if not condition:
+        raise ValueError()
+
+
+def valid_uuid(value):
+    return isinstance(value, str) and str(uuid.UUID(value)) == value and uuid.UUID(value).int != 0
+
+
+def valid_sha(value):
+    return isinstance(value, str) and bool(re.fullmatch("[0-9a-f]{40}(?:[0-9a-f]{24})?", value))
+
+
+CI = ("success", "failure", "failed", "error", "pending", "cancelled", "skipped", "unknown", "neutral")
+BASE = {"project_uid", "issue_uid", "requires", "role", "step", "effect", "effect_id", "phase", "next", "item"}
+OPTIONAL = {"checked_head", "detail_fetched_at", "ci_status"}
+
+
+def validate_item(item):
+    host, provider = item["platform_host"], item["provider"]
+    require(provider in ("github", "gitlab", "bitbucket", "forgejo", "gitea"))
+    require(re.fullmatch(r"[a-z0-9][a-z0-9.-]{0,252}(?::[0-9]{1,5})?", host))
+    require(item["type"] in ("pr", "issue") and positive(item["number"]))
+    require(token(item["name"]) and len(item["owner"]) <= 255 and all(token(p) for p in item["owner"].split("/")))
+    require(re.fullmatch("[A-Za-z0-9_:{.+-][A-Za-z0-9_:{}.+-]{0,255}", item["platform_external_id"]))
+    cloud = provider == "bitbucket" and host == "bitbucket.org"
+    key = "bitbucket_repository_uuid" if cloud else "platform_repo_id"
+    require(set(item) == {"type", "number", "platform_host", "provider", "owner", "name", "platform_external_id", key})
+    require(valid_uuid(item[key]) if cloud else positive(item[key]))
+
+
+def validate(value, issue):
+    require(isinstance(value, dict) and BASE <= value.keys())
+    require(value["project_uid"] == issue["project_uid"] and value["issue_uid"] == issue["uid"])
+    require(positive(value["step"]) and token(value["role"]) and token(value["effect_id"]))
+    require(value["next"] in ("await_worker", "review", "fix_ci", "human", "verify"))
+    deps = value["requires"]
+    require(isinstance(deps, list) and len(deps) <= 100)
+    seen = {issue["uid"]}
+    for dep in deps:
+        require(set(dep) == {"project_uid", "issue_uid"} and all(token(v) for v in dep.values()))
+        require(dep["issue_uid"] not in seen)
+        seen.add(dep["issue_uid"])
+
+    allowed = BASE.copy()
+    if value["item"] is not None:
+        validate_item(value["item"])
+        allowed.add("detail_fetched_at")
+        if "detail_fetched_at" in value:
+            timestamp = value["detail_fetched_at"]
+            require(timestamp.endswith(("Z", "+00:00")))
+            time_value(timestamp)
+        if value["item"]["type"] == "pr":
+            allowed.update(("checked_head", "ci_status"))
+            if "checked_head" in value:
+                require(valid_sha(value["checked_head"]))
+            if "ci_status" in value:
+                require(value["ci_status"] in CI and "checked_head" in value)
+    effect, phase = value["effect"], value["phase"]
+    require(effect in ("none", "mailbox", "forge"))
+    if effect == "forge":
+        require(valid_uuid(value["effect_id"]) and token(value["executor"]))
+        allowed.add("executor")
+    if effect == "none":
+        require(phase == "verified")
+    else:
+        require(phase in ("intent", "received", "verified", "cancelled"))
+        if phase in ("received", "verified"):
+            require(value["receipt_id"] == value["effect_id"])
+            allowed.add("receipt_id")
+        if phase in ("verified", "cancelled"):
+            require(value["proof"] == ("worker_result" if phase == "verified" else "no_effect"))
+            allowed.add("proof")
+    require(value.keys() <= allowed)
+
+
+def saved_checkpoint(issue):
+    metadata = issue["metadata"]
+    require(all(k == KEY or not k.startswith("lantern.checkpoint.") for k in metadata))
+    if KEY in metadata:
+        validate(metadata[KEY], issue)
+        return metadata[KEY]
+    return None
+
+
+def transition(old, new):
+    if not old or old["phase"] in ("verified", "cancelled"):
+        require(new["step"] == (old["step"] + 1 if old else 1))
+        require(new["effect"] == "none" or new["phase"] == "intent")
+        require(not old or old["effect_id"] != new["effect_id"])
+        return
+    phases = {"intent": ("received", "cancelled"), "received": ("verified",)}
+    require(new["phase"] in phases[old["phase"]])
+    for key in BASE.union(OPTIONAL, {"executor"}) - {"phase", "next"}:
+        require(old.get(key) == new.get(key))
+
+
+def outcome(state, won=False):
+    return {"state": state, "new_intent": won}
+
+
+def checkpoint(state: Path, ref: str, revision: int, value: dict) -> dict:
+    try:
+        require(short_ref(ref) and positive(revision))
+        kata = client(state)
+        reply = show(kata, ref, value["issue_uid"])
+        issue = reply["issue"]
+        validate(value, issue)
+        old = saved_checkpoint(issue)
+        _, task = registration(field.acceptance_state(state)["tasks"], kata, issue)
+        require(task and issue["status"] == "open")
+        require(claim_state(kata, reply, kata.read("whoami")["actor"]) == "active")
+        if old == value:
+            return outcome("recorded")
+        if issue["revision"] != revision:
+            return outcome("conflict")
+        transition(old, value)
+        canonical = json.dumps(value, sort_keys=True, separators=(",", ":"))
+    except UNAVAILABLE:
+        return outcome("unknown")
+
+    # After a lost reply the record cannot distinguish our write from a
+    # competing identical write. Only a direct, changed CAS may win.
+    try:
+        result = kata.read("meta", "set", ref, KEY, canonical, "--json-value", "--if-match", str(revision))
+        updated = result["issue"]
+        if (result["changed"] is True and updated["revision"] == revision + 1 and updated["short_id"] == ref
+                and updated["project_uid"] == kata.project_uid and updated["uid"] == issue["uid"]
+                and saved_checkpoint(updated) == value):
+            return outcome("recorded", value["phase"] == "intent")
+    except UNAVAILABLE:
+        pass
+    try:
+        fresh = client(state)
+        require(fresh.project_uid == kata.project_uid)
+        stored = saved_checkpoint(show(fresh, ref, issue["uid"])["issue"])
+        return outcome("recorded" if stored == value else "conflict")
+    except UNAVAILABLE:
+        return outcome("unknown")

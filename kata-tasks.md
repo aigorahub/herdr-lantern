@@ -96,3 +96,48 @@ in `re`, inspect `kata show REF --thread C`. To reply, run
 To clear without replying, use `kata notify REF --to A --clear --if-from
 SENDER --json` with the exact `from` actor. The guard can still match a
 new request from that actor. If `changed` is false, refresh and report it.
+
+## Optional supervisor checkpoints
+
+Only use this for explicitly managed assignments in Lantern record mode.
+Keep one current value under `lantern.checkpoint.v1` on the open, locally
+registered issue you own. After a restart or missed wake run
+`lantern-app kata recover`. Use `lantern-app kata recover ab12` for one
+assignment, including a closed one. Check `complete`, pending inbox refs,
+each row's holds and the original assignment. This pass never clears mail,
+takes ownership or sends input. Unknown seats need independent verification.
+Keep old registrations intact during a lost close reply.
+
+To save an approved handoff, pass a single JSON object on stdin to
+`lantern-app kata checkpoint ab12 --if-match 12` with the current revision.
+Use the actual project and issue UIDs from Kata. A first mailbox intent
+before a PR exists might be
+
+```json
+{"project_uid":"project-a","issue_uid":"task-a","requires":[],"role":"lead","step":1,"effect":"mailbox","effect_id":"assignment-1","phase":"intent","next":"await_worker","item":null}
+```
+
+Use an approved role alias, a unique non-secret operation ID and a next
+action of `await_worker`, `review`, `fix_ci`, `human` or `verify`. Use the
+mailbox message ID for `mailbox`. For `forge` use the lowercase dispatch UUID
+and add `executor` with the configured execution host alias. Use `none`
+and `verified` for a plain observation. Each step after the first must
+increment by one after verification or cancellation. Never reuse an ID.
+
+Only `{"state":"recorded","new_intent":true}` permits consideration of
+one effect. Recheck scope, seat, claim, prerequisites and head first.
+A saved value cannot lock another service. A duplicate, conflict, timeout
+or read-back match grants no send. Reconcile the original ID on the
+original service before proceeding. Keep step, role, operation, item and
+revision evidence unchanged during a handoff.
+
+* Advance `intent` to `received` only after checking the original receipt.
+  Add `receipt_id` equal to `effect_id`. Never copy an acknowledgment token.
+* Advance `received` to `verified` only after authenticating the matching
+  worker result. Retain `receipt_id` and add `"proof":"worker_result"`.
+  Duplicated or consumed delivery alone proves no completion.
+* Advance `intent` to `cancelled` only with proof no effect occurred.
+  Add `"proof":"no_effect"`. A missing reply is insufficient.
+
+These fields record the manager's assertions. The command cannot verify
+a receipt or worker result independently. Leave ambiguous intent in place.

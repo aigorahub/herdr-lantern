@@ -498,6 +498,22 @@ class DesktopTests(unittest.TestCase):
                     elif op == "show":
                         reply = fixture.shows[args[0]] if args[0] in fixture.shows else dict(
                             issue=issues[args[0]], links=[])
+                    elif op == "meta":
+                        self.assertEqual(args[:3], ["set", "ab00", "lantern.checkpoint.v1"])
+                        self.assertEqual(args[4:6], ["--json-value", "--if-match"])
+                        revision = int(args[6])
+                        fixture.writes.append(revision)
+                        issue = issues["ab00"]
+                        if getattr(fixture, "competitor", None):
+                            issue["metadata"][args[2]] = fixture.competitor
+                            issue["revision"] += 1
+                        if issue["revision"] != revision:
+                            return subprocess.CompletedProcess(argv, 1, b"", b"SECRET")
+                        issue["metadata"][args[2]] = json.loads(args[3])
+                        issue["revision"] += 1
+                        if getattr(fixture, "lost", False):
+                            raise subprocess.TimeoutExpired("SECRET", 1)
+                        reply = dict(issue=issue, changed=True)
                     elif op == "status":
                         issue = issues[args[0]]
                         reply = dict(issue=args[0], project="demo", issue_status=issue["status"],
@@ -564,6 +580,61 @@ class DesktopTests(unittest.TestCase):
                 self.assertEqual(report["pending"], ["ab00"])
                 self.assertIn("inbox_pending", report["rows"][0]["holds"])
                 self.assertEqual(report["rows"][0]["seat"], "unknown")
+
+    def checkpoint(self, value, revision=12):
+        with patch.object(sys, "stdin", io.StringIO(json.dumps(value))):
+            result = self.kata("checkpoint", "ab00", "--if-match", str(revision))
+            self.assertNotIn("SECRET", result)
+            return json.loads(result)
+
+    def test_kata_checkpoint(self):
+        intent = dict(project_uid="project", issue_uid="task0", requires=[], role="lead", step=1,
+                      effect="mailbox", effect_id="delivery-1", phase="intent", next="await_worker", item=None)
+        with self.supervisor() as f:
+            issue = f.issues["ab00"]
+            for key, value in (("owner", "another"), ("uid", "other"), ("status", "closed"),
+                               ("teammate", "other"), ("labels", []),
+                               ("assignment_expires_on", "2000-01-02T00:00:00Z")):
+                with patch.dict(issue, {key: value}):
+                    self.assertFalse(self.checkpoint(intent)["new_intent"])
+            for change in (dict(prompt="SECRET"), dict(role="/home/SECRET"), dict(step=True), dict(step=2),
+                           dict(effect="forge"), dict(item={}), dict(requires=None), dict(issue_uid="other"),
+                           dict(phase="verified"), dict(phase="received"), dict(project_uid="other")):
+                self.assertFalse(self.checkpoint(intent | change)["new_intent"])
+            self.assertEqual(f.writes, [])
+            self.assertEqual(self.checkpoint(intent), {"state": "recorded", "new_intent": True})
+            self.assertEqual(self.checkpoint(dict(intent, effect_id="race"))["state"], "conflict")
+            self.assertFalse(self.checkpoint(intent)["new_intent"])
+            self.assertFalse(self.checkpoint(intent, 13)["new_intent"])
+            received = dict(intent, phase="received", receipt_id="delivery-1")
+            for change in (dict(step=2, effect_id="another"), dict(phase="cancelled"),
+                           dict(receipt_id="wrong", phase="received"), dict(received, role="other")):
+                self.assertFalse(self.checkpoint(intent | change, 13)["new_intent"])
+            self.assertEqual(f.writes, [12])
+            self.assertEqual(self.checkpoint(received, 13)["state"], "recorded")
+            self.assertNotEqual(self.checkpoint(dict(received, phase="verified"), 14)["state"], "recorded")
+            verified = dict(received, phase="verified", proof="worker_result", next="verify")
+            self.assertEqual(self.checkpoint(verified, 14)["state"], "recorded")
+            self.assertFalse(self.checkpoint(dict(intent, step=2), 15)["new_intent"])
+            f.lost = True
+            second = dict(intent, step=2, effect_id="delivery-2")
+            self.assertEqual(self.checkpoint(second, 15), {"state": "recorded", "new_intent": False})
+            self.assertFalse(self.checkpoint(second, 16)["new_intent"])
+            self.assertEqual(f.writes, [12, 13, 14, 15])
+            self.assertEqual(json.loads(self.kata("recover", "ab00"))["rows"][0]["checkpoint"], second)
+            issue["metadata"]["lantern.checkpoint.v2"] = {"prompt": "SECRET"}
+            self.assertNotIn("SECRET", self.kata("recover", "ab00"))
+            self.assertNotEqual(self.checkpoint(second, 16)["state"], "recorded")
+
+    def test_kata_checkpoint_cas_loser_never_wins_even_if_intents_match(self):
+        intent = dict(project_uid="project", issue_uid="task0", requires=[], role="lead", step=1,
+                      effect="mailbox", effect_id="id1", phase="intent", next="await_worker", item=None)
+        for operation, expected in (("id1", "recorded"), ("id2", "conflict")):
+            with self.subTest(operation=operation), self.supervisor() as f:
+                f.competitor = dict(intent, effect_id=operation)
+                self.assertEqual(self.checkpoint(intent), {"state": expected, "new_intent": False})
+                self.assertEqual(f.writes, [12])
+                self.assertEqual(f.issues["ab00"]["revision"], 13)
 
     def kata(self, *args, code=0):
         output = io.StringIO()
