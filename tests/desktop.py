@@ -744,7 +744,7 @@ class DesktopTests(unittest.TestCase):
                     self.assertEqual(row["state"], "incompatible")
                     self.assertFalse(active)
 
-    def test_kenn_readiness_requires_this_chat_and_monitor(self):
+    def test_kenn_delivery_requires_this_chat_and_report(self):
         import kenn_doctor
         config = dict(HELPER_KATA_PROJECT="acme", HELPER_KATA_PROJECT_UID="p", HELPER_KATA_KENN="1",
                       HELPER_KATA_RUNTIME="lantern")
@@ -767,12 +767,30 @@ class DesktopTests(unittest.TestCase):
                 self.assertEqual(argv[1:3], ["get", "--json"])
                 return json.dumps(home.terminals[argv[-1]])
 
-            with patch.object(desktop, "run", side_effect=read), patch.object(
+            history = []
+
+            def runs(argv, **kwargs):
+                self.assertEqual(argv[:5], ["kata", "--project=acme", "cron", "run", "list"])
+                self.assertIn("--executor-label=" + target, argv)
+                return subprocess.CompletedProcess(argv, 0, json.dumps(dict(kata_api_version=1, runs=history)))
+
+            with patch.object(subprocess, "run", side_effect=runs), patch.object(desktop, "run", side_effect=read), patch.object(
                     kata_runtime, "windows_tool", side_effect=lambda name: name):
                 job = "01J00000000000000000000002"
                 active = {job: "01J00000000000000000000003"}
                 self.assertEqual(kenn_doctor.delivery(config, state, now, {})[0], "configured")
                 self.assertEqual(kenn_doctor.delivery(config, state, now, active)[0], "ready")
+                wake = dict(uid=kata_runtime.run_uid("p", target, "minute:40", job), job_uid=job, occurrence_key="minute:40",
+                            definition_event_uid="01J00000000000000000000003", actor="lantern", executor_label=target,
+                            status="succeeded", revision=2, summary={"version": 1, "message": "Schedule completed"})
+                history.append(wake)
+                self.assertEqual(kenn_doctor.delivery(config, state, now, active)[0], "ready")
+                kata_runtime.write_wake_proof(state, wake, chat, {"turn": 4})
+                self.assertEqual(kenn_doctor.delivery(config, state, now, active)[0], "proven")
+                with patch.dict(active, {job: "changed"}):
+                    self.assertEqual(kenn_doctor.delivery(config, state, now, active)[0], "ready")
+                with patch.dict(wake, definition_event_uid="01J00000000000000000000004"):
+                    self.assertEqual(kenn_doctor.delivery(config, state, now, active)[0], "ready")
                 with patch.dict(chat, created_ms=2):
                     self.assertEqual(kenn_doctor.delivery(config, state, now, active)[0], "configured")
                 with patch.dict(chat["status"], state="working"):

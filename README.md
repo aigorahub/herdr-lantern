@@ -186,8 +186,8 @@ handoff.
 
 Doctor reports `can_enable`, `phase` and the result of each check in `rows`.
 `configured` can mean the prerequisites passed before a chat was opened.
-`ready` also needs the matching idle chat, Field Status and an active Lantern monitor.
-Use the row's
+`ready` also needs the matching idle chat, Field Status and an active Lantern monitor. `proven` requires
+a matching dispatch receipt and successful Kata report. Use the row's
 `next_action` to resolve a missing check. The doctor never sends a wake.
 
 The four optional service rows use only the URLs saved in `helper.conf`

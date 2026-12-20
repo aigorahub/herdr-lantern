@@ -198,6 +198,11 @@ def delivery(config, state, now, approved):
     if not approved:
         return blocked("unconfigured", "Idle chat without an active monitor",
                        "Check the Lantern monitor for this chat")
+    try:
+        if runtime.has_proven_wake(state, start, kata, approved):
+            return "proven", make_row("chat", True, "ready", "Matching chat and successful wake report", "", checked_at=now)
+    except PROBE_ERRORS:
+        pass
     return "ready", make_row("chat", True, "ready", "Matching idle chat and Field Status",
                              "Verify a scheduled wake before relying on delivery", checked_at=now)
 

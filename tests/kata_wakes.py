@@ -1,4 +1,4 @@
-"""Focused tests for Kenn wake authority and settings drift."""
+"""Focused tests for Kenn wake authority and private dispatch proof."""
 from __future__ import annotations
 
 import json
@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 from pathlib import Path
+from typing import ClassVar
 from unittest.mock import patch
 
 BIN = Path(__file__).resolve().parents[1] / "bin"
@@ -15,6 +16,28 @@ sys.path.insert(0, str(BIN))
 
 
 import kata_runtime
+
+
+class FakeKata:
+    project_uid = "project-uid"
+    native_jobs: ClassVar[set[str]] = set()
+
+    def __init__(self, run):
+        self.run = run
+
+    def __call__(self, *args, **kwargs):
+        if args[:2] == ("run", "list"):
+            return {"kata_api_version": 1, "runs": [self.run]}
+        if args[:2] == ("run", "show"):
+            return {"kata_api_version": 1, "run": self.run}
+        if args[:2] == ("job", "show"):
+            return {"kata_api_version": 1, "job": {
+                "uid": self.run["job_uid"],
+                "definition_event_uid": self.run["definition_event_uid"],
+                "definition": {"version": 1, "enabled": True, "action": {"kind": "execute", "prompt": "Check"},
+                                "options": {"adapter": "lantern", "executor": self.run["executor_label"]}},
+            }}
+        raise AssertionError(args)
 
 
 class WakeTests(unittest.TestCase):
@@ -109,6 +132,96 @@ class WakeTests(unittest.TestCase):
         self.assertNotIn("secret.example", encoded)
         self.assertNotIn("TOKEN", encoded)
         self.assertNotIn("Vladimir", encoded)
+
+    def test_wake_proof_is_private_sanitized_and_proves_a_settled_current_chat(self):
+        run = {
+            "uid": "01J00000000000000000000001",
+            "job_uid": "01J00000000000000000000002",
+            "definition_event_uid": "01J00000000000000000000003",
+            "occurrence_key": "minute:29954091",
+            "actor": "lantern",
+            "executor_label": "lantern-target",
+            "teammate": None,
+            "status": "succeeded",
+            "revision": 2,
+            "started_at": "2026-12-20T17:00:00Z",
+            "created_at": "2026-12-20T17:00:00Z",
+        }
+        run["uid"] = kata_runtime.run_uid("project-uid", "lantern-target", run["occurrence_key"], run["job_uid"])
+        terminal = {"address": "t1", "created_ms": 1234, "secret": "do-not-store"}
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            with self.assertRaises(ValueError):
+                kata_runtime.write_wake_proof(state, run, terminal, {"accepted": True})
+            path = kata_runtime.write_wake_proof(state, run, terminal, {"turn": 4,
+                                                                          "transcript": "do-not-store"})
+            self.assertEqual(path.parent, state / "wake-proofs")
+            proof = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(set(proof), {"run_uid", "job_uid", "definition_event_uid", "occurrence_key", "target",
+                                          "terminal_address", "terminal_created_ms", "dispatched_at", "accepted",
+                                          "result"})
+            self.assertTrue(proof["accepted"])
+            self.assertEqual(proof["result"], "accepted")
+            self.assertNotIn("do-not-store", path.read_text(encoding="utf-8"))
+            self.assertTrue(kata_runtime.has_proven_wake(state, {
+                "terminal": "t1", "created_ms": 1234, "target": "lantern-target", "project_uid": "project-uid",
+            }, FakeKata(run)))
+
+    def test_hc_ack_requires_the_real_integer_turn_and_rejects_contradictions(self):
+        self.assertEqual(kata_runtime._send_acceptance({"turn": 0}), (True, "accepted"))
+        for payload in ({}, {"turn": True}, {"turn": "1"}, {"turn": -1},
+                        {"turn": 1, "accepted": False}, {"turn": 1, "success": False}):
+            with self.subTest(payload=payload):
+                self.assertIsNone(kata_runtime._send_acceptance(payload))
+
+    def test_report_success_requires_a_matching_accepted_proof(self):
+        run = {
+            "uid": "01J00000000000000000000001", "job_uid": "01J00000000000000000000002",
+            "definition_event_uid": "01J00000000000000000000003", "occurrence_key": "minute:29954091",
+            "actor": "lantern", "executor_label": "lantern-target", "teammate": None,
+            "status": "running", "revision": 1, "started_at": "2026-12-20T17:00:00Z",
+            "created_at": "2026-12-20T17:00:00Z",
+        }
+        run["uid"] = kata_runtime.run_uid("project-uid", "lantern-target", run["occurrence_key"], run["job_uid"])
+        class ReportKata(FakeKata):
+            project = "sample"
+
+            def finish(self, current, status, message):
+                current.update(status=status, revision=2, summary={"version": 1, "message": message})
+                return current
+
+        fake = ReportKata(run)
+        start = {"terminal": "t1", "created_ms": 1234, "target": "lantern-target", "project_uid": "project-uid",
+                 "project": "sample", "kata": {"project": "sample", "runtime": "lantern", "kenn": "1"}}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(kata_runtime, "chat", return_value=(start, fake, "project-uid")):
+            state = Path(tmp)
+            with self.assertRaisesRegex(RuntimeError, "proof"):
+                kata_runtime.report(state, [run["uid"], "succeeded", "Checked outstanding work"])
+            kata_runtime.write_wake_proof(state, run, {"address": "t1", "created_ms": 1234}, {"turn": 1})
+            kata_runtime.report(state, [run["uid"], "succeeded", "Checked outstanding work"])
+            self.assertEqual(run["status"], "succeeded")
+
+    def test_plain_chat_report_does_not_need_a_kenn_dispatch_receipt(self):
+        run = {
+            "uid": "01J00000000000000000000001", "job_uid": "01J00000000000000000000002",
+            "definition_event_uid": "01J00000000000000000000003", "occurrence_key": "minute:29954091",
+            "actor": "lantern", "executor_label": "lantern-target", "teammate": None,
+            "status": "running", "revision": 1, "started_at": "2026-12-20T17:00:00Z",
+            "created_at": "2026-12-20T17:00:00Z",
+        }
+        run["uid"] = kata_runtime.run_uid("project-uid", "lantern-target", run["occurrence_key"], run["job_uid"])
+
+        class ReportKata(FakeKata):
+            def finish(self, current, status, message):
+                current.update(status=status, revision=2, summary={"version": 1, "message": message})
+                return current
+
+        fake = ReportKata(run)
+        start = {"terminal": "t1", "created_ms": 1234, "target": "lantern-target", "project_uid": "project-uid",
+                 "project": "sample", "kata": {"project": "sample", "runtime": "lantern"}}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(kata_runtime, "chat", return_value=(start, fake, "project-uid")):
+            kata_runtime.report(Path(tmp), [run["uid"], "succeeded", "Checked outstanding work"])
+            self.assertEqual(run["status"], "succeeded")
 
     def test_stale_kenn_settings_stop_task_chat_and_delivery_writes(self):
         class GuardKata:

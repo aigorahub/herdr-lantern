@@ -24,6 +24,9 @@ NOTES = {"succeeded": ("Checked outstanding work", "Waiting for the user", "All 
 IDENTITY = ("job_uid", "definition_event_uid", "occurrence_key", "actor", "executor_label", "teammate")
 WAKE_AUTHORITY_FIELDS = ("project_uid", "paused", "replica", "mode", "source", "define", "observe",
                          "daemon_kind", "daemon_state")
+WAKE_PROOF_FIELDS = ("run_uid", "job_uid", "definition_event_uid", "occurrence_key", "target",
+                     "terminal_address", "terminal_created_ms", "dispatched_at", "accepted", "result")
+WAKE_PROOF_RESULTS = {"accepted", "not_delivered", "ambiguous"}
 
 
 class WakePreflightError(ValueError):
@@ -632,6 +635,144 @@ def stamp():
     return datetime.fromtimestamp(time.time(), timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
+def _wake_proof_path(state: Path, run_uid: str, *, create=False) -> Path:
+    if not isinstance(run_uid, str) or not re.fullmatch(ULID, run_uid):
+        raise ValueError("Invalid wake run UID")
+    if state.is_symlink():
+        raise RuntimeError("Private state directory is a symlink")
+    directory = state / "wake-proofs"
+    if create:
+        desktop.runtime.private_dir(state)
+        directory = desktop.runtime.private_dir(directory)
+    elif directory.is_symlink():
+        raise RuntimeError("Private wake proof directory is a symlink")
+    return directory / (run_uid + ".json")
+
+
+def _send_acceptance(send_result: object) -> tuple[bool, str] | None:
+    """Extract only the bounded delivery bit needed for a private receipt."""
+    if not isinstance(send_result, dict):
+        return None
+    # hc's SendResult schema requires a non-negative integer turn. Boolean and
+    # string lookalikes, synthetic accepted flags and contradictory payloads
+    # are not delivery evidence.
+    if "accepted" in send_result or "success" in send_result:
+        return None
+    turn = send_result.get("turn")
+    if type(turn) is int and turn >= 0:
+        return True, "accepted"
+    return None
+
+
+def _send_payload(result: subprocess.CompletedProcess) -> dict | None:
+    output = result.stdout
+    if isinstance(output, bytes):
+        try:
+            output = output.decode("utf-8")
+        except UnicodeDecodeError:
+            return None
+    if not isinstance(output, str) or len(output) > 16 * 1024:
+        return None
+    try:
+        payload = json.loads(output)
+    except (TypeError, ValueError, json.JSONDecodeError):
+        return None
+    return payload if isinstance(payload, dict) else None
+
+
+def write_wake_proof(state: Path, run: dict, terminal: dict, send_result: dict) -> Path:
+    """Persist only the dispatch receipt needed to prove one current wake."""
+    if not isinstance(run, dict) or not isinstance(terminal, dict):
+        raise ValueError("Invalid wake proof identity")
+    values = {
+        "run_uid": run.get("uid"),
+        "job_uid": run.get("job_uid"),
+        "definition_event_uid": run.get("definition_event_uid"),
+        "occurrence_key": run.get("occurrence_key"),
+        "target": run.get("executor_label"),
+        "terminal_address": terminal.get("address"),
+        "terminal_created_ms": terminal.get("created_ms"),
+    }
+    created_ms = values["terminal_created_ms"]
+    valid_created_ms = ((type(created_ms) is int and created_ms > 0)
+                        or (isinstance(created_ms, str) and created_ms.strip()))
+    if (not all(isinstance(values[key], str) and values[key].strip()
+                for key in ("run_uid", "job_uid", "definition_event_uid", "occurrence_key", "target", "terminal_address"))
+            or "/" in values["terminal_address"] or values["terminal_address"].startswith("-")
+            or not valid_created_ms):
+        raise ValueError("Incomplete wake proof identity")
+    if send_result == {"accepted": False, "result": "ambiguous"}:
+        accepted, result = False, "ambiguous"
+    else:
+        parsed = _send_acceptance(send_result)
+        if parsed is None:
+            raise ValueError("Ambiguous wake delivery result")
+        accepted, result = parsed
+    proof = dict(values, dispatched_at=stamp(), accepted=accepted, result=result)
+    path = _wake_proof_path(state, values["run_uid"], create=True)
+    field.write_json(path, proof)
+    return path
+
+
+def _read_wake_proof(state: Path, run_uid: str) -> dict | None:
+    try:
+        path = _wake_proof_path(state, run_uid)
+        proof = field.read_json(path, {})
+    except (OSError, ValueError, TypeError, json.JSONDecodeError):
+        return None
+    if not isinstance(proof, dict) or set(proof) != set(WAKE_PROOF_FIELDS):
+        return None
+    if (not all(isinstance(proof.get(key), str) and proof[key].strip()
+                for key in ("run_uid", "job_uid", "definition_event_uid", "occurrence_key", "target",
+                            "terminal_address", "dispatched_at", "result"))
+            or type(proof.get("accepted")) is not bool
+            or proof.get("result") not in WAKE_PROOF_RESULTS
+            or type(proof.get("terminal_created_ms")) not in (int, str)):
+        return None
+    try:
+        field.parse_schedule_time(proof["dispatched_at"])
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+    return proof
+
+
+def _proof_matches_start(proof: dict, start: dict, run: dict) -> bool:
+    return (proof.get("run_uid") == run.get("uid")
+            and proof.get("job_uid") == run.get("job_uid")
+            and proof.get("definition_event_uid") == run.get("definition_event_uid")
+            and proof.get("occurrence_key") == run.get("occurrence_key")
+            and proof.get("target") == start.get("target") == run.get("executor_label")
+            and proof.get("terminal_address") == start.get("terminal")
+            and proof.get("terminal_created_ms") == start.get("created_ms")
+            and proof.get("accepted") is True and proof.get("result") == "accepted")
+
+
+def has_proven_wake(state: Path, start: dict, kata: Kata, approved=None) -> bool:
+    """Return whether this chat has a matching accepted dispatch and report."""
+    if (not isinstance(start, dict) or not isinstance(start.get("target"), str)
+            or not isinstance(start.get("terminal"), str) or type(start.get("created_ms")) not in (int, str)):
+        return False
+    project_uid = start.get("project_uid")
+    if not isinstance(project_uid, str):
+        return False
+    try:
+        current_uid = kata.project_uid or kata.authority()[0]
+        if current_uid != project_uid:
+            return False
+        kata.project_uid = current_uid
+        for run in runs(kata, "succeeded", start["target"]):
+            if not ours(run, start["target"], project_uid, ("succeeded",)):
+                continue
+            if approved is not None and approved.get(run["job_uid"]) != run.get("definition_event_uid"):
+                continue
+            proof = _read_wake_proof(state, run.get("uid"))
+            if proof and _proof_matches_start(proof, start, run):
+                return True
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        return False
+    return False
+
+
 def run_uid(project_uid, target, key, job_uid):
     # Recreating the one monitor during a minute must not buy another wake.
     monitor = key.startswith("minute:")
@@ -702,6 +843,10 @@ def report(state, args):
     else:
         if job["uid"] != job_uid or native_job(job):
             raise RuntimeError("Not a Lantern wake job")
+    if status == "succeeded" and _kenn_enabled(start):
+        proof = _read_wake_proof(state, uid)
+        if not proof or not _proof_matches_start(proof, start, run):
+            raise RuntimeError("Wake dispatch proof is missing or does not match this chat")
     kata.finish(run, status, message)
 
 
@@ -1139,6 +1284,7 @@ def deliver(kata, state, data, target, feed):
     if (start.get("target") != target or start.get("project") != kata.project
             or start.get("project_uid") != project_uid):
         return "restart the Lantern chat"
+    kenn = _kenn_enabled(start)
     block = idle(state, start, kata)
     if int(time.time() // 60) != due:
         feed.pending = False
@@ -1157,6 +1303,14 @@ def deliver(kata, state, data, target, feed):
         # The recheck may have spent the entire poll budget.
         result = Kata.local(kata.project, 3, project_uid).finish(run, "failed", "reason: not_delivered")
         update_last_run(data, run, result)
+
+    def failed_send():
+        try:
+            write_wake_proof(state, run, {"address": start["terminal"], "created_ms": start["created_ms"]},
+                             {"accepted": False, "result": "ambiguous"})
+        finally:
+            not_delivered()
+        return "not delivered"
 
     sending = False
     # Kata accepts observations even after a pause or a definition change.
@@ -1192,13 +1346,21 @@ def deliver(kata, state, data, target, feed):
                     timeout = kata.remaining()
                     sending = True
                     result = subprocess.run(argv, capture_output=True, timeout=timeout)
-    except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError) as exc:
+        if sending and kenn and isinstance(exc, (OSError, subprocess.SubprocessError)):
+            return failed_send()
         if not sending:
             not_delivered()
         raise
     if not sending:
         not_delivered()
         return block
+    if kenn:
+        payload = None if result.returncode else _send_payload(result)
+        if not _send_acceptance(payload):
+            return failed_send()
+        write_wake_proof(state, run, {"address": start["terminal"], "created_ms": start["created_ms"]}, payload)
+        return ""
     if result.returncode:
         if json.loads(result.stderr)["error"]["kind"] not in ("status_mismatch", "blocked", "not_found", "finished"):
             raise ValueError("Uncertain wake")

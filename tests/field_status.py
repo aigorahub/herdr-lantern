@@ -2390,6 +2390,48 @@ class MonitorTests(unittest.TestCase):
         self.assertFalse(self.runs)
         self.assertFalse(self.sent)
 
+    def test_kenn_dispatch_receipt_and_report_follow_the_same_occurrence(self):
+        import kata_runtime
+
+        self.enable_kenn()
+        self.read()
+        self.assertEqual(len(self.sent), 1)
+        self.report()
+        self.assertEqual(next(iter(self.runs.values()))["status"], "succeeded")
+        self.assertTrue(kata_runtime.has_proven_wake(self.state, self.start, kata_runtime.Kata("sample", 5),
+                                                    {"j": "e"}))
+        self.assertEqual(len(self.sent), 1)
+
+    def test_kenn_nonzero_unparseable_send_fails_without_a_retry(self):
+        self.enable_kenn()
+
+        def uncertain(argv, **kwargs):
+            result = self.command(argv, **kwargs)
+            if argv[:2] == ["hc", "send"]:
+                return subprocess.CompletedProcess(argv, 2, b"", b"uncertain")
+            return result
+
+        with patch.object(subprocess, "run", uncertain):
+            self.read()
+            self.read()
+        self.assertEqual(len(self.sent), 1)
+        self.assertEqual(next(iter(self.runs.values()))["status"], "failed")
+
+    def test_kenn_timeout_settles_once_without_retry_and_keeps_private_failure_receipt(self):
+        self.enable_kenn()
+        self.send_error = subprocess.TimeoutExpired("hc", 1)
+        self.read()
+        uid = next(iter(self.runs))
+        self.assertEqual(self.runs[uid]["status"], "failed")
+        self.assertEqual(self.runs[uid]["summary"]["message"], "reason: not_delivered")
+        proof = status.read_json(self.state / "wake-proofs" / (uid + ".json"), {})
+        self.assertEqual(proof["accepted"], False)
+        self.assertEqual(proof["result"], "ambiguous")
+        self.send_error = None
+        self.now += 60
+        self.read()
+        self.assertEqual(sum(uid in message for message in self.sent), 1)
+
     def test_wake_expires_after_lunch_even_if_monitor_paused_disabled_or_deleted(self):
         for change in ("paused", "disabled", "deleted"):
             self.cap["project_pause"] = None
