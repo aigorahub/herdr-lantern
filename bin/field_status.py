@@ -325,6 +325,26 @@ def reconcile(live: list[dict], previous: dict, now: datetime, *, tracked_epochs
     return live
 
 
+def seat_identity(world: World | None, pane: str) -> dict | None:
+    """Bind the local registration to a Core lifetime, not a status update."""
+    if world is None or not all(world.server.get(k) for k in ("key", "lifetime")):
+        return None
+    matches = [a for a in world.view["agents"] if a.get("pane_id") == pane]
+    if len(matches) != 1:
+        return None
+    agent = matches[0]
+    keys = ["pane_id", "terminal_id", "agent"]
+    if "legacy_pane_id" in agent:
+        keys.extend(["legacy_pane_id", "legacy_binary", "agent_session"])
+    if any(not isinstance(agent.get(k), str) or not agent[k] for k in keys):
+        return None
+    terminal = world.terminals.get(agent["terminal_id"], {})
+    created = terminal.get("created_ms")
+    if terminal.get("state") != "live" or type(created) is not int or created <= 0:
+        return None
+    return dict(server=world.server, created_ms=created, **{k: agent[k] for k in keys})
+
+
 def acceptance_state(state_dir: Path) -> dict:
     data = read_json(state_dir / "field-status-outcomes.json", {"tasks": {}, "outcomes": {}})
     if not isinstance(data.get("tasks"), dict) or not isinstance(data.get("outcomes"), dict):
