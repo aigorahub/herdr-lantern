@@ -1,7 +1,7 @@
 ---
 type: Reference
-title: "Plan: Lantern agent teams implementation"
-description: "Record implementation batches and review for Lantern agent teams."
+title: Plan – Lantern agent teams implementation
+description: Record implementation batches and review for Lantern agent teams.
 generated: { by: human:john-aigora, at: "2026-09-05T23:23:01Z" }
 ---
 

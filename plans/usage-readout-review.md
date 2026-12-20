@@ -1,7 +1,7 @@
 ---
 type: Reference
-title: "Lantern usage readout plan review"
-description: "Record review findings for the Lantern usage readout plan."
+title: Lantern usage readout plan review
+description: Record review findings for the Lantern usage readout plan.
 generated: { by: human:john-aigora, at: "2026-10-10T20:55:21Z" }
 ---
 

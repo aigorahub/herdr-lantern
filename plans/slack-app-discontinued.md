@@ -1,7 +1,7 @@
 ---
 type: Explanation
-title: "Why Aigora stopped building the Lantern Slack app"
-description: "Explain why Aigora stopped building the Lantern Slack app."
+title: Why Aigora stopped building the Lantern Slack app
+description: Explain why Aigora stopped building the Lantern Slack app.
 generated: { by: human:Mason-Hsu-Aigora, at: "2026-08-20T16:45:48Z" }
 ---
 

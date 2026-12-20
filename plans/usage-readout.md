@@ -1,7 +1,7 @@
 ---
 type: Explanation
-title: "Lantern plan usage readout"
-description: "Plan the Lantern plan usage readout."
+title: Lantern plan usage readout
+description: Plan the Lantern plan usage readout.
 generated: { by: human:john-aigora, at: "2026-10-10T20:55:21Z" }
 ---
 

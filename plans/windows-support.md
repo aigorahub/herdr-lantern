@@ -1,7 +1,7 @@
 ---
 type: Explanation
-title: "Plan: Lantern on Windows"
-description: "Plan Lantern support for Windows."
+title: Plan – Lantern on Windows
+description: Plan Lantern support for Windows.
 generated: { by: human:Mason-Hsu-Aigora, at: "2026-09-28T20:04:07Z" }
 ---
 

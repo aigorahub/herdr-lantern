@@ -1,7 +1,7 @@
 ---
 type: Guide
-title: "Explicit Gemini seats"
-description: "Configure explicit Gemini seats and understand their routing contract."
+title: Explicit Gemini seats
+description: Configure explicit Gemini seats and understand their routing contract.
 generated: { by: human:pacificera, at: "2026-11-03T02:50:37Z" }
 ---
 

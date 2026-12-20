@@ -1,7 +1,7 @@
 ---
 type: Explanation
-title: "Plan: Lantern routing and model availability"
-description: "Plan Lantern routing and model availability."
+title: Plan – Lantern routing and model availability
+description: Plan Lantern routing and model availability.
 generated: { by: human:john-aigora, at: "2026-08-22T15:54:05Z" }
 ---
 

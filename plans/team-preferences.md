@@ -1,7 +1,7 @@
 ---
 type: Explanation
-title: "Lantern 0.19.0: managerial guidance, team files, workflow files, general startup rule"
-description: "Plan managerial guidance, team preferences, and startup rules."
+title: Lantern 0.19.0 – managerial guidance, team files, workflow files, general startup rule
+description: Plan managerial guidance, team preferences, and startup rules.
 generated: { by: human:john-aigora, at: "2026-11-22T18:30:56Z" }
 ---
 

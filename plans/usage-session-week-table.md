@@ -1,7 +1,7 @@
 ---
 type: Explanation
-title: "Session and weekly usage table"
-description: "Describe the session and weekly usage table."
+title: Session and weekly usage table
+description: Describe the session and weekly usage table.
 generated: { by: human:john-aigora, at: "2026-10-11T12:06:26Z" }
 ---
 

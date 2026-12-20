@@ -1,7 +1,7 @@
 ---
 type: Explanation
-title: "Split readouts and service table"
-description: "Describe the split readout layout and service table."
+title: Split readouts and service table
+description: Describe the split readout layout and service table.
 generated: { by: human:john-aigora, at: "2026-10-10T22:00:38Z" }
 ---
 

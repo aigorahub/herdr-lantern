@@ -1,7 +1,7 @@
 ---
 type: Explanation
-title: "Lantern 0.19.3: cross-provider fallbacks and saved yolo"
-description: "Describe cross-provider fallbacks and saved unattended settings."
+title: Lantern 0.19.3 – cross-provider fallbacks and saved yolo
+description: Describe cross-provider fallbacks and saved unattended settings.
 generated: { by: human:john-aigora, at: "2026-11-23T00:28:59Z" }
 ---
 

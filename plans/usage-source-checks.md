@@ -1,7 +1,7 @@
 ---
 type: Reference
-title: "Usage source checks"
-description: "Record checks of the sources used for plan usage."
+title: Usage source checks
+description: Record checks of the sources used for plan usage.
 generated: { by: human:john-aigora, at: "2026-10-10T20:55:21Z" }
 ---
 

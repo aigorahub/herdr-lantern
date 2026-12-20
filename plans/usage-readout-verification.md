@@ -1,7 +1,7 @@
 ---
 type: Reference
-title: "Usage readout verification"
-description: "Record verification of the Lantern usage readout."
+title: Usage readout verification
+description: Record verification of the Lantern usage readout.
 generated: { by: human:john-aigora, at: "2026-10-10T20:55:21Z" }
 ---
 
