@@ -741,8 +741,6 @@ def chat() -> int | None:
     prompt += "\n" + (ROOT / "manager-duty.md").read_text(encoding="utf-8") + "\n"
     mode = config.get("HELPER_KATA_RUNTIME", "")
     if mode:
-        if mode != "lantern" or not config.get("HELPER_KATA_PROJECT", "").strip():
-            raise RuntimeError('HELPER_KATA_RUNTIME must be empty or "lantern" with a Kata project')
         import kata_runtime
         target = kata_runtime.bind(state, config["HELPER_KATA_PROJECT"], config.get("HELPER_KATA_PROJECT_UID"))
         os.environ["KATA_CLOSE_TRANSCRIPT_ENABLED"] = "false"

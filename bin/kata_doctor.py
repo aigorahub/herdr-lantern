@@ -36,6 +36,28 @@ def probe(label, read, *, prerequisite=False):
     print(label + ":", reason + (" Dependent checks skipped." if prerequisite else ""))
 
 
+def chat_drift_status(config, state):
+    """Read the saved chat identity without private-dir setup or other writes."""
+    try:
+        home = desktop.read_state(state / "home.json")
+        start = desktop.read_state(state / "chat-start.json")
+        address = home.get("terminal")
+        saved = start.get("kata")
+        if (not address or address != start.get("terminal") or not isinstance(saved, dict)
+                or not all(isinstance(saved.get(key), str) for key in ("project", "runtime"))
+                or home.get("instance") not in (None, desktop.instance_id(state))):
+            return ""
+        terminal = json.loads(desktop.run([runtime.executable("hc"), "get", "--json", address], timeout=5))
+        if (terminal.get("address") == address and terminal.get("state") == "live"
+                and ("created_ms" not in start or start["created_ms"] == terminal.get("created_ms"))
+                and desktop.active_helper(terminal, config, home.get("helper_binary"))
+                and saved != desktop.kata_settings(config)):
+            return "restart to apply"
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
+        pass
+    return ""
+
+
 def diagnose(conf, state, ref):
     config = probe("settings", lambda: runtime.read_settings(conf) if runtime.configured(conf) else {}, prerequisite=True)
     if config is None:
@@ -47,8 +69,7 @@ def diagnose(conf, state, ref):
         return
     settings = desktop.kata_settings(config)
     project, mode = settings["project"], settings["runtime"]
-    saved = desktop.read_state(state / "chat-start.json")
-    chat_status = desktop.kata_chat_status(config) if isinstance(saved.get("kata"), dict) else ""
+    chat_status = chat_drift_status(config, state)
     if not mode:
         if project.strip():
             print("settings: external monitor. Run herdr-kata doctor.")

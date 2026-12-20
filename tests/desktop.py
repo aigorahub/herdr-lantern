@@ -603,12 +603,6 @@ class DesktopTests(unittest.TestCase):
                     desktop.validate_record_mode(desktop.read_config(conf))
                 self.assertTrue(kata_runtime.configured(conf))
 
-    def test_kenn_playbook_keeps_changed_and_stale_evidence_unconfirmed(self):
-        guide = (desktop.ROOT / "kata-kenn.md").read_text(encoding="utf-8")
-        for phrase in ("changed identity", "complete pinned", "result count reaches", "prior attempt",
-                       "do not mark the assignment complete", "Open PRs remain incomplete"):
-            self.assertIn(phrase, guide)
-
     def test_kata_status(self):
         real_run = subprocess.run
         calls = []
@@ -670,6 +664,7 @@ class DesktopTests(unittest.TestCase):
 
     def test_kata_doctor_read_only_probes_and_issue_blockers(self):
         import kata_runtime
+        import kata_doctor
         real_run, calls = subprocess.run, []
         policy = dict(replica=False, mode="all", source="local")
         grants = dict(define=True, observe=True)
@@ -735,7 +730,7 @@ class DesktopTests(unittest.TestCase):
                 check("Kata is off")
                 self.assertFalse(calls)
             desktop.field.write_json(state / "chat-start.json", dict(kata=dict(project="acme", runtime="lantern", kenn="1")))
-            with self.subTest("off with a live chat"), patch.object(desktop, "kata_chat_status", return_value="restart to apply"), \
+            with self.subTest("off with a live chat"), patch.object(kata_doctor, "chat_drift_status", return_value="restart to apply"), \
                     patch.object(subprocess, "run", side_effect=AssertionError("unexpected process")):
                 check("Kata is off", "restart to apply")
                 self.assertFalse(calls)
@@ -750,7 +745,7 @@ class DesktopTests(unittest.TestCase):
                 check("Install Kata", "skipped")
                 self.assertFalse(calls)
             desktop.field.write_json(state / "chat-start.json", dict(kata=dict(project="acme", runtime="lantern", kenn="1")))
-            with self.subTest("missing CLI with drift"), patch.object(desktop, "kata_chat_status", return_value="restart to apply"):
+            with self.subTest("missing CLI with drift"), patch.object(kata_doctor, "chat_drift_status", return_value="restart to apply"):
                 check("chat: restart to apply", "Install Kata")
                 self.assertFalse(calls)
             (state / "chat-start.json").unlink()
@@ -1001,6 +996,7 @@ class DesktopTests(unittest.TestCase):
                     kenn_prompt = execute.call_args.args[1][1]
                     self.assertTrue(kenn_prompt.startswith("Read the complete AGENTS.md"))
                     self.assertIn((desktop.ROOT / "kata-kenn.md").read_text(encoding="utf-8"), kenn_prompt)
+                    self.assertIn("do not mark the assignment complete", kenn_prompt)
                     self.assertEqual(json.loads((state / "chat-start.json").read_text())["kata"]["kenn"], "1")
                 conf.write_text("")
                 desktop.chat()

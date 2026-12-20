@@ -212,8 +212,8 @@ for kenn_guide in README.md howto.html docs/index.html; do
 done
 grep -qF '"$LANTERN_DESKTOP_COMMAND" kata status' "$root/kata-kenn.md" ||
     fail "Kenn playbook lacks the bound status launcher"
-grep -qF 'roborev review --quiet --branch --base "$base"' "$root/kata-kenn.md" ||
-    fail "Kenn playbook does not guard manual review hooks"
+grep -qF 'do not enqueue a manual review from Kenn' "$root/kata-kenn.md" ||
+    fail "Kenn playbook does not preserve hook-owned review coverage"
 
 for guide in README.md howto.html docs/index.html; do
     grep -qE 'lantern-app kata doctor(<|`)' "$root/$guide" || fail "missing Kata doctor example in $guide"
