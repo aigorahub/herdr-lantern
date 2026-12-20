@@ -631,19 +631,17 @@ def helper_command(config: dict[str, str]) -> tuple[str, str]:
     return kind, binary
 
 
-def codex_coordinator_route(model: str) -> tuple[str, str]:
-    """Return the canonical Astra model and persistent effort when confirmed."""
+def codex_route_info(model: str, *, coordinator: bool) -> tuple[str, str, str]:
+    """Return the catalog model, effort, and service tier for a Codex phrase."""
     if not model:
-        return "", ""
+        return "", "", ""
+    command = [sys.executable, str(ROOT / "bin/model-route.py")]
+    if coordinator:
+        command.append("--coordinator")
+    command.extend(["codex", model])
     try:
         result = subprocess.run(
-            native_command([
-                sys.executable,
-                str(ROOT / "bin/model-route.py"),
-                "--coordinator",
-                "codex",
-                model,
-            ]),
+            native_command(command),
             capture_output=True,
             text=True,
             encoding="utf-8",
@@ -651,43 +649,60 @@ def codex_coordinator_route(model: str) -> tuple[str, str]:
             check=False,
         )
         if result.returncode:
-            return "", ""
+            return "", "", ""
         route = json.loads(result.stdout)
     except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError, AttributeError):
-        return "", ""
-    model_id = str(route.get("model", "")).lower()
-    if (
-        route.get("kind") == "codex"
-        and "astra" in model_id
-        and route.get("effort") == "persistent"
-    ):
-        return str(route["model"]), "persistent"
-    return "", ""
+        return "", "", ""
+    if route.get("kind") != "codex" or not route.get("model"):
+        return "", "", ""
+    return str(route["model"]), str(route.get("effort") or ""), str(route.get("service_tier") or "")
 
 
-def codex_extra_args_choose_model_or_effort(value: str) -> bool:
+def codex_extra_args_overrides(value: str) -> tuple[bool, bool, bool]:
     try:
         tokens = shlex.split(value)
     except ValueError:
-        return True
-    config_keys = {"model", "model_reasoning_effort", "profile"}
+        return True, True, True
+    model_override = effort_override = tier_override = False
+
+    def config_key(raw: str) -> str:
+        return raw.split("=", 1)[0]
+
     for index, token in enumerate(tokens):
         if token in {"--model", "-m", "--profile", "-p"} or token.startswith(
             ("--model=", "-m=", "--profile=")
-        ):
-            return True
+        ) or (token.startswith("-m") and token != "-m") or (token.startswith("-p") and token != "-p"):
+            model_override = True
         if "model_reasoning_effort" in token:
-            return True
+            effort_override = True
         if token in {"--config", "-c"}:
             if index + 1 >= len(tokens):
-                return True
-            if tokens[index + 1].split("=", 1)[0] in config_keys:
-                return True
+                model_override = effort_override = tier_override = True
+            else:
+                key = config_key(tokens[index + 1])
+                if key in {"model", "profile"}:
+                    model_override = True
+                elif key == "model_reasoning_effort":
+                    effort_override = True
+                elif key == "service_tier":
+                    tier_override = True
         elif token.startswith(("--config=", "-c=")):
-            key = token.split("=", 1)[1].split("=", 1)[0]
-            if key in config_keys:
-                return True
-    return False
+            key = config_key(token.split("=", 1)[1])
+            if key in {"model", "profile"}:
+                model_override = True
+            elif key == "model_reasoning_effort":
+                effort_override = True
+            elif key == "service_tier":
+                tier_override = True
+        elif token.startswith("-c") and token != "-c":
+            key = config_key(token[2:])
+            if key in {"model", "profile"}:
+                model_override = True
+            elif key == "model_reasoning_effort":
+                effort_override = True
+            elif key == "service_tier":
+                tier_override = True
+    return model_override, effort_override, tier_override
 
 
 def validate_helper_config(config: dict[str, str]) -> None:
@@ -707,15 +722,26 @@ def helper_argv(config: dict[str, str], prompt: str) -> list[str]:
     model, effort = config.get("HELPER_MODEL", ""), config.get("HELPER_EFFORT", "")
     if kind == "agent" and not model:
         model = run(["sh", "-c", '. "$1"; helper_cursor_default_model', "lantern-default", str(ROOT / "lib.sh")]).strip()
-    if (
-        kind == "codex"
-        and model
-        and not effort
-        and not codex_extra_args_choose_model_or_effort(config.get("HELPER_EXTRA_ARGS", ""))
-    ):
-        resolved_model, effort = codex_coordinator_route(model)
-        if effort:
-            model = resolved_model
+    service_tier = ""
+    if kind == "codex" and model:
+        model_override, effort_override, tier_override = codex_extra_args_overrides(
+            config.get("HELPER_EXTRA_ARGS", "")
+        )
+        if not model_override:
+            coordinator = not effort and not effort_override
+            resolved_model, routed_effort, routed_tier = codex_route_info(
+                model, coordinator=coordinator
+            )
+            if resolved_model:
+                model = resolved_model
+                # Only a confirmed Astra coordinator gets the new persistent
+                # default and its explicit normal service tier. Other catalog
+                # routes remain on the legacy argv unless the user supplied
+                # their own effort or service tier.
+                if coordinator and routed_effort == "persistent":
+                    effort = routed_effort
+                    if not tier_override:
+                        service_tier = routed_tier
     if kind == "pi" and config.get("HELPER_PROVIDER"):
         args += ["--provider", config["HELPER_PROVIDER"]]
     if model and kind != "devin":
@@ -726,6 +752,8 @@ def helper_argv(config: dict[str, str], prompt: str) -> list[str]:
             args += [flag, effort]
         elif kind == "codex":
             args += ["--config", f'model_reasoning_effort="{effort}"']
+    if kind == "codex" and service_tier:
+        args += ["--config", f'service_tier="{service_tier}"']
     permission = config.get("HELPER_PERMISSION") or "smart"
     # Keep the legacy helper's policy. Claude and Grok use their own saved
     # settings; Codex retains the established orchestration launch flags.

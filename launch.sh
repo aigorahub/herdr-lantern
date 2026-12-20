@@ -69,6 +69,7 @@ HELPER_AGENT=""
 HELPER_PROVIDER=""
 HELPER_MODEL=""
 HELPER_EFFORT=""
+HELPER_SERVICE_TIER=""
 HELPER_CWD=""
 HELPER_SPAWN_KIND=""
 HELPER_SPAWN_MODEL=""
@@ -88,18 +89,35 @@ codex | claude | grok | devin | agent | cursor | pi) ;;
 *) die "unsupported HELPER_AGENT '$HELPER_AGENT' in $conf (use agent, devin, claude, codex, grok, or pi)" ;;
 esac
 
-# Persistent mode is a coordinator default only. An explicit effort remains
-# authoritative, and a missing or stale catalog keeps today's behavior.
-if [ "$HELPER_AGENT" = codex ] && [ -n "$HELPER_MODEL" ] && [ -z "$HELPER_EFFORT" ]; then
-    _helper_coordinator_route=$(helper_codex_coordinator_route \
-        "$plugin_root" "$HELPER_MODEL" "$HELPER_EXTRA_ARGS" 2>/dev/null) ||
-        _helper_coordinator_route=
-    case $_helper_coordinator_route in
-    *'|persistent')
-        HELPER_MODEL=${_helper_coordinator_route%%|*}
-        HELPER_EFFORT=${_helper_coordinator_route#*|}
-        ;;
-    esac
+# Resolve a Codex model against the live catalog whenever no extra model or
+# profile overrides it. Persistent remains a coordinator-only default, while
+# an explicit effort or reasoning-effort config keeps its value authoritative.
+if [ "$HELPER_AGENT" = codex ] && [ -n "$HELPER_MODEL" ]; then
+    helper_codex_extra_args_overrides "$HELPER_EXTRA_ARGS" || true
+    if [ "$_helper_ce_model_override" != 1 ]; then
+        _helper_coordinator=0
+        if [ -z "$HELPER_EFFORT" ] && [ "$_helper_ce_effort_override" != 1 ]; then
+            _helper_coordinator=1
+        fi
+        _helper_codex_route=$(helper_codex_route \
+            "$plugin_root" "$HELPER_MODEL" "$HELPER_EXTRA_ARGS" \
+            "$_helper_coordinator" 2>/dev/null) || _helper_codex_route=
+        case $_helper_codex_route in
+        *'|'*'|'*)
+            HELPER_MODEL=${_helper_codex_route%%|*}
+            _helper_codex_route=${_helper_codex_route#*|}
+            _helper_codex_effort=${_helper_codex_route%%|*}
+            _helper_codex_tier=${_helper_codex_route#*|}
+            if [ "$_helper_coordinator" = 1 ] &&
+                [ "$_helper_codex_effort" = persistent ]; then
+                HELPER_EFFORT=$_helper_codex_effort
+                if [ "$_helper_ce_tier_override" != 1 ]; then
+                    HELPER_SERVICE_TIER=$_helper_codex_tier
+                fi
+            fi
+            ;;
+        esac
+    fi
 fi
 
 helper_bin=$HELPER_AGENT
@@ -777,6 +795,9 @@ if [ -n "$HELPER_EFFORT" ] && helper_agent_takes_effort "$HELPER_AGENT"; then
     grok) set -- "$@" --reasoning-effort "$HELPER_EFFORT" ;;
     pi) set -- "$@" --thinking "$HELPER_EFFORT" ;;
     esac
+fi
+if [ "$HELPER_AGENT" = codex ] && [ -n "$HELPER_SERVICE_TIER" ]; then
+    set -- "$@" --config "service_tier=\"$HELPER_SERVICE_TIER\""
 fi
 if [ "$HELPER_AGENT" = "grok" ]; then
     set -- "$@" --no-subagents

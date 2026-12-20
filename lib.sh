@@ -496,30 +496,36 @@ helper_agent_takes_effort() {
     esac
 }
 
-helper_codex_extra_args_choose_model_or_effort() {
-    # Return true when extra args can replace the configured model, profile,
-    # or effort. Unrelated -c/--config settings remain compatible with the
-    # coordinator default.
+helper_codex_extra_args_overrides() {
+    # Classify extra args without changing their order. The launcher's own
+    # route flags are emitted before these tokens, so model/profile, effort,
+    # and service_tier settings here each win their corresponding route field.
+    # Unknown config keys remain compatible with the coordinator default.
+    _helper_ce_model_override=0
+    _helper_ce_effort_override=0
+    _helper_ce_tier_override=0
     set -f
     _helper_ce_prev=
-    for _helper_ce_token in $1; do
+    for _helper_ce_token in ${1:-}; do
         case $_helper_ce_token in
-        --model | -m | --model=* | -m=* | \
-        --profile | -p | --profile=* | -p=* | *model_reasoning_effort*)
-            set +f
-            return 0
+        --model | -m | --model=* | -m=* | -m?* | \
+        --profile | -p | --profile=* | -p=* | -p?*)
+            _helper_ce_model_override=1
             ;;
+        *model_reasoning_effort*) _helper_ce_effort_override=1 ;;
         --config | -c)
             _helper_ce_prev=config
             ;;
-        --config=* | -c=*)
-            _helper_ce_key=${_helper_ce_token#*=}
+        --config=* | -c=* | -c?*)
+            case $_helper_ce_token in
+            --config=* | -c=*) _helper_ce_key=${_helper_ce_token#*=} ;;
+            *) _helper_ce_key=${_helper_ce_token#-c} ;;
+            esac
             _helper_ce_key=${_helper_ce_key%%=*}
             case $_helper_ce_key in
-            model | model_reasoning_effort | profile)
-                set +f
-                return 0
-                ;;
+            model | profile) _helper_ce_model_override=1 ;;
+            model_reasoning_effort) _helper_ce_effort_override=1 ;;
+            service_tier) _helper_ce_tier_override=1 ;;
             esac
             _helper_ce_prev=
             ;;
@@ -527,10 +533,9 @@ helper_codex_extra_args_choose_model_or_effort() {
             if [ "$_helper_ce_prev" = config ]; then
                 _helper_ce_key=${_helper_ce_token%%=*}
                 case $_helper_ce_key in
-                model | model_reasoning_effort | profile)
-                    set +f
-                    return 0
-                    ;;
+                model | profile) _helper_ce_model_override=1 ;;
+                model_reasoning_effort) _helper_ce_effort_override=1 ;;
+                service_tier) _helper_ce_tier_override=1 ;;
                 esac
                 _helper_ce_prev=
             fi
@@ -538,44 +543,72 @@ helper_codex_extra_args_choose_model_or_effort() {
         esac
     done
     set +f
-    return 1
+    [ "$_helper_ce_model_override" = 1 ] ||
+        [ "$_helper_ce_effort_override" = 1 ] ||
+        [ "$_helper_ce_tier_override" = 1 ]
 }
 
-helper_codex_coordinator_route() {
+helper_codex_extra_args_choose_model_or_effort() {
+    # Compatibility wrapper for callers that only need to know whether their
+    # own model or effort would beat the coordinator default.
+    helper_codex_extra_args_overrides "${1:-}" || true
+    [ "$_helper_ce_model_override" = 1 ] ||
+        [ "$_helper_ce_effort_override" = 1 ]
+}
+
+helper_codex_route() {
     # $1 is the Lantern checkout, $2 is the configured Codex model or phrase,
-    # and $3 is extra CLI args. A catalog failure leaves today's default.
+    # $3 is extra CLI args, and $4 selects the coordinator-only default.
+    # A catalog failure leaves today's configured values unchanged.
     _helper_cc_root=$1
     _helper_cc_model=${2:-}
+    _helper_cc_coordinator=${4:-0}
     [ -n "$_helper_cc_model" ] || return 1
-    helper_codex_extra_args_choose_model_or_effort "${3:-}" && return 1
     _helper_cc_python=$(helper_detect_python) || return 1
     # $_helper_cc_python is split on purpose: Windows uses `py -3`.
     # shellcheck disable=SC2086
     _helper_cc_route=$(
-        $_helper_cc_python "$_helper_cc_root/bin/model-route.py" \
-            --coordinator codex "$_helper_cc_model" 2>/dev/null
+        if [ "$_helper_cc_coordinator" = 1 ]; then
+            $_helper_cc_python "$_helper_cc_root/bin/model-route.py" \
+                --coordinator codex "$_helper_cc_model" 2>/dev/null
+        else
+            $_helper_cc_python "$_helper_cc_root/bin/model-route.py" \
+                codex "$_helper_cc_model" 2>/dev/null
+        fi
     ) || return 1
+    # model-route emits compact JSON in a stable field order. Parse the
+    # values, then let the caller decide which explicit fields to retain.
     case $_helper_cc_route in
-    *'"effort":"persistent"'*)
-        # model-route emits compact JSON: require the resolved model too,
-        # rather than trusting an effort string from an indirect profile.
-        case $_helper_cc_route in
-        *\"model\":\"*astra*\"*)
-            _helper_cc_resolved_model=${_helper_cc_route#*'"model":"'}
-            _helper_cc_resolved_model=${_helper_cc_resolved_model%%'"'*}
-            [ -n "$_helper_cc_resolved_model" ] || return 1
-            printf '%s|persistent' "$_helper_cc_resolved_model"
-            return 0
-            ;;
-        esac
-        ;;
+    *'"kind":"codex"'*'"model":"'*'"effort":"'*'"service_tier":"'*) ;;
+    *) return 1 ;;
     esac
-    return 1
+    _helper_cc_resolved_model=${_helper_cc_route#*'"model":"'}
+    _helper_cc_resolved_model=${_helper_cc_resolved_model%%'"'*}
+    _helper_cc_effort=${_helper_cc_route#*'"effort":"'}
+    _helper_cc_effort=${_helper_cc_effort%%'"'*}
+    _helper_cc_service_tier=${_helper_cc_route#*'"service_tier":"'}
+    _helper_cc_service_tier=${_helper_cc_service_tier%%'"'*}
+    [ -n "$_helper_cc_resolved_model" ] || return 1
+    printf '%s|%s|%s' "$_helper_cc_resolved_model" \
+        "$_helper_cc_effort" "$_helper_cc_service_tier"
+}
+
+helper_codex_coordinator_route() {
+    # Keep the coordinator wrapper strict for labels and callers that need
+    # persistent: a model/profile or effort override means no coordinator
+    # default. An unrelated service_tier remains eligible.
+    helper_codex_extra_args_overrides "${3:-}" || true
+    if [ "$_helper_ce_model_override" = 1 ] ||
+        [ "$_helper_ce_effort_override" = 1 ]; then
+        return 1
+    fi
+    helper_codex_route "${1:-}" "${2:-}" "${3:-}" 1
 }
 
 helper_codex_coordinator_effort() {
     _helper_cc_result=$(helper_codex_coordinator_route "$@") || return 1
-    printf '%s' "${_helper_cc_result#*|}"
+    _helper_cc_result=${_helper_cc_result#*|}
+    printf '%s' "${_helper_cc_result%%|*}"
 }
 
 helper_effective_flag() {

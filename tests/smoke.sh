@@ -684,15 +684,21 @@ coordinator_effort=$(PATH="$model_path" helper_codex_coordinator_effort \
     fail "shell coordinator route returned '$coordinator_effort'"
 coordinator_route=$(PATH="$model_path" helper_codex_coordinator_route \
     "$root" "astra" "") || fail "shell coordinator route did not resolve the model"
-[ "$coordinator_route" = 'gpt-6.3-astra|persistent' ] ||
+[ "$coordinator_route" = 'gpt-6.3-astra|persistent|default' ] ||
     fail "shell coordinator route returned '$coordinator_route'"
 coordinator_route=$(PATH="$model_path" helper_codex_coordinator_route \
     "$root" "astra" '--config service_tier=default') ||
     fail "shell coordinator route rejected an unrelated config"
-[ "$coordinator_route" = 'gpt-6.3-astra|persistent' ] ||
+[ "$coordinator_route" = 'gpt-6.3-astra|persistent|default' ] ||
     fail "shell coordinator route changed for an unrelated config"
-for extra_args in '--model gpt-5.6-sol' '--config model=sol' \
-    '--config model_reasoning_effort="high"' '--profile sol'; do
+ordinary_route=$(PATH="$model_path" helper_codex_route \
+    "$root" "astra" "" 0) || fail "shell ordinary route did not resolve the model"
+[ "$ordinary_route" = 'gpt-6.3-astra|medium|default' ] ||
+    fail "shell ordinary route returned '$ordinary_route'"
+for extra_args in '--model gpt-5.6-sol' '-mwork' '-pwork' \
+    '--config model=sol' '-cmodel=sol' \
+    '--config model_reasoning_effort="high"' '-cmodel_reasoning_effort=high' \
+    '--profile sol'; do
     if PATH="$model_path" helper_codex_coordinator_effort \
         "$root" "gpt-6.3-astra" "$extra_args" >/dev/null; then
         fail "shell coordinator route ignored extra args: $extra_args"
@@ -2266,6 +2272,30 @@ printf '\n'
 exit 0
 EOF
 chmod +x "$argv_bin/codex"
+cat >"$argv_bin/codex.cmd" <<'EOF'
+@echo off
+if "%1 %2"=="debug models" (
+    echo {"models":[{"slug":"gpt-6.3-astra","display_name":"GPT-6.3-Astra","visibility":"list","default_reasoning_level":"medium","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},{"effort":"max"},{"effort":"ultra"},{"effort":"persistent"}],"service_tiers":[],"additional_speed_tiers":[]}]}
+    exit /b 0
+)
+set "line=ARGV:"
+:args
+if "%~1"=="" goto done
+set "line=%line% [%~1]"
+shift
+goto args
+:done
+echo %line%
+exit /b 0
+EOF
+
+# Keep the isolated launch PATH honest on Windows too: route discovery needs
+# the same working interpreter that the smoke harness already selected.
+launch_python_command=$(helper_detect_python) || fail "launch fixture needs Python 3"
+launch_python_name=${launch_python_command%% *}
+launch_python_path=$(command -v "$launch_python_name" 2>/dev/null) || launch_python_path=
+launch_python_dir=
+[ -n "$launch_python_path" ] && launch_python_dir=$(dirname "$launch_python_path")
 
 run_launch() {
     # $1 is the helper.conf body. Prints the stub's ARGV line. The update
@@ -2278,7 +2308,7 @@ run_launch() {
     mkdir -p "$argv_dir/state"
     env -i \
         HOME="$argv_home" \
-        PATH="/usr/bin:/bin" \
+        PATH="${launch_python_dir:+$launch_python_dir:}/usr/bin:/bin" \
         LANTERN_UPDATE_URL="file:///nonexistent-lantern-update" \
         HERDR_PLUGIN_ROOT="$root" \
         HERDR_PLUGIN_CONFIG_DIR="$argv_dir/config" \
@@ -2381,7 +2411,7 @@ HELPER_CWD="~"' ' [--model] [gpt-x] [--config] [model_reasoning_effort="high"] [
 
 argv_is "codex Astra persistent" 'HELPER_AGENT="codex"
 HELPER_MODEL="astra"
-HELPER_CWD="~"' ' [--model] [gpt-6.3-astra] [--config] [model_reasoning_effort="persistent"] [--dangerously-bypass-approvals-and-sandbox]'
+HELPER_CWD="~"' ' [--model] [gpt-6.3-astra] [--config] [model_reasoning_effort="persistent"] [--config] [service_tier="default"] [--dangerously-bypass-approvals-and-sandbox]'
 
 argv_is "grok" 'HELPER_AGENT="grok"
 HELPER_MODEL="grok-x"
@@ -2703,7 +2733,7 @@ grep -q 'helper_effective_model' "$root/launch.sh" ||
     fail "launch.sh identity should use the effective model"
 grep -q 'helper_effective_model' "$root/open.sh" ||
     fail "open.sh tab label should use the effective model"
-grep -q 'helper_codex_coordinator_route' "$root/open.sh" ||
+grep -q 'helper_codex_route' "$root/open.sh" ||
     fail "open.sh tab label should use the effective Codex coordinator effort"
 grep -q 'helper_agent_takes_effort' "$root/launch.sh" ||
     fail "launch.sh effort flags should share the lib.sh membership"

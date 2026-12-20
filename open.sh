@@ -209,17 +209,28 @@ if [ -n "${HERDR_PLUGIN_CONFIG_DIR:-}" ]; then
         codex | claude | grok | devin | agent | cursor | pi)
             label_model=$(helper_effective_model "$HELPER_MODEL" "$HELPER_EXTRA_ARGS")
             label_effort=$HELPER_EFFORT
-            if [ "$HELPER_AGENT" = codex ] && [ -n "$label_model" ] &&
-                [ -z "$label_effort" ]; then
-                label_route=$(helper_codex_coordinator_route \
-                    "$plugin_root" "$label_model" "$HELPER_EXTRA_ARGS" 2>/dev/null) ||
-                    label_route=
-                case $label_route in
-                *'|persistent')
-                    label_model=${label_route%%|*}
-                    label_effort=${label_route#*|}
-                    ;;
-                esac
+            if [ "$HELPER_AGENT" = codex ] && [ -n "$label_model" ]; then
+                helper_codex_extra_args_overrides "$HELPER_EXTRA_ARGS" || true
+                if [ "$_helper_ce_model_override" != 1 ]; then
+                    _helper_label_coordinator=0
+                    if [ -z "$label_effort" ] &&
+                        [ "$_helper_ce_effort_override" != 1 ]; then
+                        _helper_label_coordinator=1
+                    fi
+                    label_route=$(helper_codex_route \
+                        "$plugin_root" "$label_model" "$HELPER_EXTRA_ARGS" \
+                        "$_helper_label_coordinator" 2>/dev/null) || label_route=
+                    case $label_route in
+                    *'|'*'|'*)
+                        label_model=${label_route%%|*}
+                        label_route=${label_route#*|}
+                        if [ "$_helper_label_coordinator" = 1 ] &&
+                            [ "${label_route%%|*}" = persistent ]; then
+                            label_effort=${label_route%%|*}
+                        fi
+                        ;;
+                    esac
+                fi
             fi
             tab_label="home · $(helper_chat_identity "$HELPER_AGENT" \
                 "$label_model" "$label_effort" \
