@@ -141,3 +141,51 @@ revision evidence unchanged during a handoff.
 
 These fields record the manager's assertions. The command cannot verify
 a receipt or worker result independently. Leave ambiguous intent in place.
+
+### Reconcile a recovered assignment
+
+Record only expected direct prerequisites from the approved run in
+`requires`, each as `{"project_uid":"...","issue_uid":"..."}`. Use `[]`
+only for a known root. Never infer the set from the visible links. If any
+prerequisite is private to a narrower audience, keep it on the restricted
+supervisor issue and hold the assignment for manual review. Never replace
+an unknown set with an empty one.
+
+For unclaimed candidates, read `kenn_forge_get_worklist` on the owning hub
+and pass `kata_checks` with each returned `item`, verified `daemon_id`,
+`project_uid`, `issue_uid` and the same approved `requires` array. A missing
+check, changed edge, reopened issue, disputed proof or non-done closure
+blocks advancement. Verify human gates independently. Recheck ownership,
+current close events and evidence even for a claimed task. Kata readiness
+alone cannot authorize dispatch.
+
+Keep `item` null before the first verified binding. On a later step save
+the Forge item type (`pr` or `issue`), number, provider, platform_host,
+owner and name, platform_external_id and exactly one stable repository key.
+Use positive `platform_repo_id` except for Bitbucket Cloud, where you use
+`bitbucket_repository_uuid` alone. At checkpoint top level record UTC
+`detail_fetched_at` and, for a PR, full `checked_head` and `ci_status` when
+verified. Keep the full diff revision with its review evidence in Kata.
+
+Read `kenn_forge_get_item_context` again for each binding. Use the saved
+item without the output-only external ID. For example
+
+```json
+{"item":{"type":"pr","number":7,"provider":"github","platform_host":"github.com","owner":"team","name":"repo","platform_repo_id":123},"include_external_id":true,"include_events":false,"include_checks":false,"include_stack":false,"include_workspace":false}
+```
+
+Pass the structured result itself to
+`lantern-app kata recover ab12 --forge-stdin` in memory. Never copy the
+response to Kata. Compare `checkpoint` with `observed`. A changed head
+makes every earlier review or CI result historical. Equal cache times
+give no newer detail. A newer cache entry still cannot establish the
+current provider head. Verify the current revision independently and use
+the original full revision guard before any guarded dispatch.
+
+On `receipt_unknown`, check the original mailbox result or read
+`kenn_forge_list_workspace_agent_sessions` with `{"dispatch_id":"<effect_id>"}`
+on the saved executor. Compare workspace and runtime with live inventory.
+If the receipt is missing, ambiguous or unsupported, leave it unresolved.
+Before any prompt, repeat the reads and independently check the original
+Herdr assignment, foreground helper, prompt, seat and delivery channel.
+A notification only requests another read. Recovery never dispatches.

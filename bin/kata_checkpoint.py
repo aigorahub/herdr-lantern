@@ -109,7 +109,7 @@ def time_value(value):
     if not isinstance(value, str) or not re.fullmatch(
             r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-]\d\d:\d\d)", value):
         raise ValueError()
-    return datetime.fromisoformat(value.replace("Z", "+00:00"))
+    return field.parse_schedule_time(value)
 
 
 def claim_state(kata, reply, actor):
@@ -235,7 +235,22 @@ def recover(state: Path, ref: str | None, observation: dict | None = None) -> di
                     holds.append("receipt_unknown")
                 elif saved["phase"] == "received":
                     holds.append("result_unknown")
-            row["claim"] = claim_state(kata, reply, actor)
+                if saved:
+                    if saved["item"]:
+                        if observation is None:
+                            holds.append("forge_unknown")
+                        else:
+                            comparison = compare(saved, observation)
+                            holds.extend(comparison)
+                            if not {"identity_unknown", "identity_changed"}.intersection(comparison):
+                                row["observed"] = projection(observation)
+                    holds.extend(dependencies(kata, saved, reply))
+            current = show(kata, key, uid)
+            if current["issue"]["revision"] != issue["revision"]:
+                holds.append("revision_changed")
+            elif current.get("links") != reply.get("links"):
+                holds.append("links_changed")
+            row["claim"] = claim_state(kata, current, actor)
             if row["claim"] not in ("active", "closed"):
                 holds.append("claim_" + row["claim"])
         except UNAVAILABLE:
@@ -251,12 +266,14 @@ def recover(state: Path, ref: str | None, observation: dict | None = None) -> di
 def command(state, args):
     if args == ["recover"]:
         return recover(state, None)
+    if len(args) == 3 and args[0] == "recover" and short_ref(args[1]) and args[2] == "--forge-stdin":
+        return recover(state, args[1], read_input())
     if len(args) == 2 and args[0] == "recover" and short_ref(args[1]):
         return recover(state, args[1])
     if (len(args) == 4 and args[0] == "checkpoint" and short_ref(args[1])
             and args[2] == "--if-match" and re.fullmatch("[1-9][0-9]{0,18}", args[3])):
         return checkpoint(state, args[1], int(args[3]), read_input())
-    raise ValueError("Usage: lantern-app kata recover [REF] | checkpoint REF --if-match REV")
+    raise ValueError("Usage: lantern-app kata recover [REF [--forge-stdin]] | checkpoint REF --if-match REV")
 
 
 def read_input():
@@ -416,3 +433,138 @@ def checkpoint(state: Path, ref: str, revision: int, value: dict) -> dict:
         return outcome("recorded" if stored == value else "conflict")
     except UNAVAILABLE:
         return outcome("unknown")
+
+
+def item_identity(item):
+    return (item["provider"], item["platform_host"], item.get("platform_repo_id"),
+            item.get("bitbucket_repository_uuid"), item["type"], item["number"], item["platform_external_id"])
+
+
+def projection(observation):
+    cache = observation.get("cache")
+    pull = observation.get("pull_status")
+    cache = cache if isinstance(cache, dict) else {}
+    pull = pull if isinstance(pull, dict) else {}
+    state = observation["item"].get("state")
+    timestamp = cache.get("detail_fetched_at")
+    try:
+        time_value(timestamp)
+    except UNAVAILABLE:
+        timestamp = None
+    return {
+        "state": state if state in ("open", "closed", "merged") else None,
+        "head_sha": pull.get("head_sha") if valid_sha(pull.get("head_sha")) else None,
+        "ci_status": pull.get("ci_status") if pull.get("ci_status") in CI else None,
+        "detail_loaded": cache.get("detail_loaded") is True,
+        "detail_fetched_at": timestamp,
+    }
+
+
+def compare(saved: dict, observation: dict) -> list[str]:
+    try:
+        target = saved["item"]
+        validate_item(target)
+        item = {k: observation["item"][k] for k in (
+            "type", "number", "provider", "platform_host", "owner", "name")}
+        item["platform_external_id"] = observation["platform_external_id"]
+        for key in ("platform_repo_id", "bitbucket_repository_uuid"):
+            if key in observation["item"]:
+                item[key] = observation["item"][key]
+        # Forge serializes the numeric zero alongside a Cloud UUID.
+        if "bitbucket_repository_uuid" in item and type(item.get("platform_repo_id")) is int and item["platform_repo_id"] == 0:
+            del item["platform_repo_id"]
+        validate_item(item)
+    except UNAVAILABLE:
+        return ["identity_unknown"]
+    if item_identity(item) != item_identity(target):
+        return ["identity_changed"]
+    holds = []
+    current = projection(observation)
+    timestamp = current["detail_fetched_at"]
+    previous = saved.get("detail_fetched_at")
+    if (not current["detail_loaded"] or not previous or not timestamp
+            or time_value(timestamp) < time_value(previous)):
+        holds.append("cache_unknown")
+    elif time_value(timestamp) == time_value(previous):
+        holds.append("cache_unchanged")
+    if current["state"] != "open":
+        holds.append("item_closed" if current["state"] else "state_unknown")
+    if item["type"] == "pr":
+        if not current["head_sha"] or not saved.get("checked_head"):
+            holds.append("head_unknown")
+        elif current["head_sha"] != saved["checked_head"]:
+            holds.append("head_changed")
+        if current["ci_status"] in ("failure", "failed", "error"):
+            holds.append("ci_failed")
+        elif current["ci_status"] != "success":
+            holds.append("ci_pending" if current["ci_status"] == "pending" else "ci_unknown")
+    return holds
+
+
+def populated(value):
+    return isinstance(value, str) and bool(value.strip())
+
+
+def check_evidence(reply):
+    entries = reply["close_evidence"]
+    require(token(reply["close_event_uid"]) and isinstance(entries, list) and entries)
+    verification = reply.get("verification", {})
+    require(isinstance(verification, dict))
+    if "verification" in reply:
+        require(verification["open_refutations"] == [] and type(verification["required"]) is bool)
+    confirmed = {v["comment"] for v in verification.get("confirmed", []) if positive(v["confirmations"])}
+    fields = {"commit": "sha", "pr": "url", "test": "command", "external": "account", "attachment": "attachment_id"}
+    cited = False
+    for entry in entries:
+        kind = entry["type"]
+        if kind == "confirmed":
+            require(populated(entry["comment"]) and entry["comment"] in confirmed)
+            cited = True
+        elif kind == "reviewed-paths":
+            paths = entry["paths"]
+            require(isinstance(paths, list) and paths and all(map(populated, paths)))
+        elif kind == "file":
+            require(all(populated(entry["file"][k]) for k in ("source", "path")))
+        else:
+            require(populated(entry[fields[kind]]))
+    if verification.get("required") or reply["issue"]["metadata"].get("verify.required"):
+        require(cited)
+
+
+def prerequisite(kata, expected, peer):
+    # Another project's route hint is usable only with the approved UID.
+    if expected["project_uid"] != kata.project_uid:
+        kata = runtime.Kata.local(peer["project"], kata.remaining(), expected["project_uid"])
+    reply = kata.read("show", expected["issue_uid"])
+    issue = reply["issue"]
+    require(issue["uid"] == expected["issue_uid"] and issue["project_uid"] == expected["project_uid"])
+    if issue["status"] == "open":
+        return "dependency_blocked"
+    require(issue["status"] == "closed" and populated(issue["closed_reason"]))
+    if issue["closed_reason"] != "done":
+        return "dependency_rejected"
+    check_evidence(reply)
+    return None
+
+
+def dependencies(kata, saved, reply):
+    try:
+        links = reply["links"]
+        require(isinstance(links, list))
+        peers = {}
+        for link in links:
+            if link["type"] == "blocks" and link["to"]["uid"] == saved["issue_uid"]:
+                uid = link["from"]["uid"]
+                if uid in peers:
+                    return ["links_changed"]
+                peers[uid] = link["from"]
+        if set(peers) != {d["issue_uid"] for d in saved["requires"]}:
+            return ["links_changed"]
+        holds = set()
+        for dep in saved["requires"]:
+            reason = prerequisite(kata, dep, peers[dep["issue_uid"]])
+            if reason:
+                holds.add(reason)
+        return sorted(holds)
+    except UNAVAILABLE:
+        return ["dependency_unknown"]
