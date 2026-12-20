@@ -573,11 +573,35 @@ class DesktopTests(unittest.TestCase):
             self.kata(*args, "team/me", "--replace-monitor")
             self.assertIn(b'HELPER_KATA_INBOX="team/me"\r\n', conf.read_bytes())
             self.assertIn("inbox: team/me", self.kata("status"))
+            for bad in (("--kenn", "--kenn"), ("--inbox",), ("--project", "x")):
+                before = conf.read_bytes()
+                self.kata("on", "--project", "acme", *bad, code=1)
+                self.assertEqual(conf.read_bytes(), before)
+            before = conf.read_bytes()
+            self.kata("on", "--project", "--kenn", code=1)
+            self.assertEqual(conf.read_bytes(), before)
+            self.kata("on", "--project", "acme", "--kenn")
+            self.assertIn(b'HELPER_KATA_KENN="1"', conf.read_bytes())
+            self.assertIn("Kenn: on", self.kata("status"))
             self.kata("on", "--project", "acme")
+            self.assertNotIn(b"HELPER_KATA_KENN=", conf.read_bytes())
             self.assertIn(b'HELPER_KATA_INBOX="team/me"\r\n', conf.read_bytes())
             self.kata("off")
             self.assertEqual(desktop.read_config(conf)["HELPER_KATA_INBOX"], "")
             self.assertEqual(conf.read_bytes(), b'HELPER_KATA_PROJECT=""\r\n')
+
+    def test_kenn_configuration_requires_explicit_record_mode(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"HELPER_KATA_KENN": "1"}):
+            conf = Path(tmp) / "helper.conf"
+            conf.write_text('HELPER_KATA_PROJECT="acme"\nHELPER_KATA_RUNTIME="lantern"\n')
+            self.assertEqual(desktop.read_config(conf)["HELPER_KATA_KENN"], "")
+            for content in ('HELPER_KATA_KENN="0"\n',
+                            'HELPER_KATA_KENN="1"\nHELPER_KATA_PROJECT="acme"\n',
+                            'HELPER_KATA_KENN="1"\nHELPER_KATA_RUNTIME="lantern"\n'):
+                conf.write_text(content)
+                with self.assertRaises(RuntimeError):
+                    desktop.validate_kenn(desktop.read_config(conf))
+                self.assertTrue(kata_runtime.configured(conf))
 
     def test_kata_status(self):
         real_run = subprocess.run
@@ -623,6 +647,13 @@ class DesktopTests(unittest.TestCase):
             desktop.field.write_json(state / "chat-start.json", start)
             home["foreground"]["pid"] = os.getpid()
             self.assertIn("chat: current", self.kata("status"))
+            conf = state / "helper.conf"
+            conf.write_text('HELPER_KATA_PROJECT="acme"\nHELPER_KATA_RUNTIME="lantern"\nHELPER_KATA_KENN="1"\n')
+            self.assertIn("chat: restart to apply", self.kata("status"))
+            desktop.field.write_json(state / "chat-start.json", dict(start, kata=dict(start["kata"], kenn="1")))
+            self.assertIn("chat: current", self.kata("status"))
+            conf.write_text('HELPER_KATA_PROJECT="acme"\nHELPER_KATA_RUNTIME="lantern"\n')
+            self.assertIn("chat: restart to apply", self.kata("status"))
             desktop.field.write_json(state / "chat-start.json", dict(start, start="stale"))
             self.assertIn("restart", self.kata("status"))
             home["state"] = "exited"
@@ -944,6 +975,12 @@ class DesktopTests(unittest.TestCase):
                     self.assertNotEqual(target, wake["target"])
                     desktop.chat()
                     self.assertIn(wake["target"], execute.call_args.args[1][1])
+                    conf.write_text('HELPER_KATA_PROJECT="example-project"\nHELPER_KATA_RUNTIME="lantern"\nHELPER_KATA_KENN="1"\n')
+                    desktop.chat()
+                    kenn_prompt = execute.call_args.args[1][1]
+                    self.assertTrue(kenn_prompt.startswith("Read the complete AGENTS.md"))
+                    self.assertIn((desktop.ROOT / "kata-kenn.md").read_text(), kenn_prompt)
+                    self.assertEqual(json.loads((state / "chat-start.json").read_text())["kata"]["kenn"], "1")
                 conf.write_text("")
                 desktop.chat()
                 self.assertNotIn("target", json.loads((state / "chat-start.json").read_text()))
@@ -1050,7 +1087,7 @@ class DesktopTests(unittest.TestCase):
             self.assertTrue(command.startswith('"' + executable + '" '), command)
 
     def test_windows_native_chat_moves_oversized_kata_instructions_to_files(self):
-        config = dict(HELPER_KATA_PROJECT="sample", HELPER_KATA_RUNTIME="lantern",
+        config = dict(HELPER_KATA_PROJECT="sample", HELPER_KATA_RUNTIME="lantern", HELPER_KATA_KENN="1",
                       HELPER_EXTRA_ARGS="--tag " + "🦊" * 750)
         binary = r"C:\Program Files\Claude\claude.exe"
         with tempfile.TemporaryDirectory() as tmp, desktop_platform("nt"), \
@@ -1068,11 +1105,11 @@ class DesktopTests(unittest.TestCase):
             self.assertFalse((Path(tmp) / "workdir/.claude/settings.local.json").exists())
             self.assertEqual(argv[0], binary)
             self.assertLess(len(subprocess.list2cmdline(argv).encode("utf-16-le")), 32767 * 2)
-            self.assertIn("Read the full Lantern instructions in this folder.", argv)
+            self.assertTrue(any("Read the complete AGENTS.md" in arg and "kata-kenn.md" in arg for arg in argv))
             work = Path(tmp) / "workdir"
             for name in ("CLAUDE.md", "AGENTS.md", "GEMINI.md"):
                 instructions = (work / name).read_text(encoding="utf-8")
-                for source in ("desktop-prompt.md", "manager-duty.md", "guidance.md", "kata-runtime.md", "kata-tasks.md"):
+                for source in ("desktop-prompt.md", "manager-duty.md", "guidance.md", "kata-runtime.md", "kata-tasks.md", "kata-kenn.md"):
                     self.assertIn((desktop.ROOT / source).read_text(encoding="utf-8"), instructions)
             config.clear()
             desktop.chat()

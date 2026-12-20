@@ -166,6 +166,14 @@ line below the others. `refresh` and the review commands are unchanged.
 
 ### Optional Kata integration
 
+For advisory Kenn checkout, review and CI handoff guidance, run
+`lantern-app kata on --project acme --kenn` and start a fresh chat. Status
+shows Kenn and whether the chat needs a restart. Plain `kata on --project acme`
+returns to ordinary Kata; `kata off` disables it. Optional tools are not run at
+startup, and missing evidence never counts as a pass. Older Lantern installations
+sharing this config must upgrade or use a separate config directory.
+
+
 Kata is off by default. With the project and runtime empty, Field Status
 makes no Kata calls and reviews stay local. Only the desktop uses these
 settings. Install the Kata CLI on `PATH` for either mode. On Windows use

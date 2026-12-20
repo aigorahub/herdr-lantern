@@ -58,6 +58,11 @@ helper_parse_conf "$tmp" || fail "parse good conf"
     fail "parsed HELPER_SPAWN_MODEL"
 [ "$HELPER_SPAWN_EFFORT" = high ] || fail "parsed HELPER_SPAWN_EFFORT"
 
+printf '%s\n' 'HELPER_KATA_KENN="1"' >"$tmp"
+HELPER_KATA_KENN=""
+helper_parse_conf "$tmp" || fail "parse Kenn opt-in"
+[ "$HELPER_KATA_KENN" = 1 ] || fail "parsed Kenn opt-in"
+
 helper_conf_set "$tmp" HELPER_SPAWN_KIND cursor || fail "conf set kind"
 helper_conf_set "$tmp" HELPER_SPAWN_MODEL "5.6 sol high fast" ||
     fail "conf set model"
@@ -199,6 +204,15 @@ HELPER_PERMISSION=""
 HELPER_EXTRA_ARGS=""
 helper_parse_conf "$root/helper.conf.example" ||
     fail "helper.conf.example should parse"
+[ -s "$root/kata-kenn.md" ] || fail "missing shipped Kenn playbook"
+for kenn_guide in README.md howto.html docs/index.html; do
+    grep -qF 'lantern-app kata on --project acme --kenn' "$root/$kenn_guide" ||
+        fail "$kenn_guide lacks Kenn opt-in documentation"
+    grep -qF 'Older Lantern installations' "$root/$kenn_guide" ||
+        fail "$kenn_guide lacks the shared-config upgrade warning"
+    grep -qF 'separate config directory' "$root/$kenn_guide" ||
+        fail "$kenn_guide lacks the isolated-config guidance"
+done
 
 for guide in README.md howto.html docs/index.html; do
     grep -qE 'lantern-app kata doctor(<|`)' "$root/$guide" || fail "missing Kata doctor example in $guide"

@@ -47,6 +47,8 @@ HELPER_PERMISSION="smart"
 # Extra CLI tokens appended before the prompt. Unquoted words only.
 HELPER_EXTRA_ARGS=""
 
+# Kenn is enabled with lantern-app kata on --project NAME --kenn; start a fresh chat.
+# Older installations sharing this config must upgrade or use a separate config directory.
 # Optional desktop Kata integration. Leave the project and runtime empty for local reviews.
 # Project alone uses the external herdr-kata monitor. Enroll it with a default_checkout first.
 HELPER_KATA_PROJECT=""

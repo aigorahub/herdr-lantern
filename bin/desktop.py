@@ -460,13 +460,13 @@ def read_config(path: Path, *, inherit_project=True, shell="sh") -> dict[str, st
         return {}
     keys = ["HELPER_AGENT", "HELPER_MODEL", "HELPER_PROVIDER", "HELPER_EFFORT", "HELPER_CWD",
             "HELPER_SPAWN_KIND", "HELPER_SPAWN_MODEL", "HELPER_SPAWN_EFFORT", "HELPER_PERMISSION", "HELPER_EXTRA_ARGS",
-            "HELPER_KATA_PROJECT", "HELPER_KATA_PROJECT_UID", "HELPER_KATA_RUNTIME", "HELPER_KATA_INBOX",
+            "HELPER_KATA_PROJECT", "HELPER_KATA_PROJECT_UID", "HELPER_KATA_RUNTIME", "HELPER_KATA_INBOX", "HELPER_KATA_KENN",
             "HELPER_DECISIONS_FOR"]
     # The legacy parser is the configuration contract for both backends.
     # The legacy chat may inherit a project from its launching shell.
     fallback = "$HELPER_KATA_PROJECT" if inherit_project else ""
     # BSD tr rejects ANSI bytes in a UTF-8 locale before we can decode each setting.
-    script = (f'project={fallback}; unset HELPER_KATA_RUNTIME HELPER_KATA_PROJECT HELPER_KATA_PROJECT_UID HELPER_KATA_INBOX '
+    script = (f'project={fallback}; unset HELPER_KATA_RUNTIME HELPER_KATA_PROJECT HELPER_KATA_PROJECT_UID HELPER_KATA_INBOX HELPER_KATA_KENN '
               'HELPER_DECISIONS_FOR; '
               '. "$1"; helper_parse_conf "$2" || exit 1; '
               '[ -n "$HELPER_KATA_RUNTIME" ] || HELPER_KATA_PROJECT=${HELPER_KATA_PROJECT-$project}; '
@@ -478,7 +478,16 @@ def read_config(path: Path, *, inherit_project=True, shell="sh") -> dict[str, st
 
 
 def kata_settings(config):
-    return {"project": config.get("HELPER_KATA_PROJECT", ""), "runtime": config.get("HELPER_KATA_RUNTIME", "")}
+    result = {"project": config.get("HELPER_KATA_PROJECT", ""), "runtime": config.get("HELPER_KATA_RUNTIME", "")}
+    if config.get("HELPER_KATA_KENN") == "1":
+        result["kenn"] = "1"
+    return result
+
+
+def validate_kenn(config):
+    value = config.get("HELPER_KATA_KENN", "")
+    if value and (value != "1" or config.get("HELPER_KATA_RUNTIME") != "lantern" or not config.get("HELPER_KATA_PROJECT", "").strip()):
+        raise RuntimeError("HELPER_KATA_KENN must be 1 in desktop Kata record mode")
 
 
 def kata_chat_status(config):
@@ -567,6 +576,7 @@ def kata_command(args):
         return
     if args == ["status"]:
         config = read_settings(conf, inherit_project=True)
+        validate_kenn(config)
         settings = kata_settings(config)
         project, mode = settings["project"], settings["runtime"]
         label = "herdr-kata monitor" if project.strip() else "off"
@@ -582,6 +592,7 @@ def kata_command(args):
             except (OSError, ValueError, subprocess.SubprocessError):
                 pass
         kata_print(f"mode: {label}\nproject: {field.kata_text(project) or '-'}\nKata version: {version}")
+        print("Kenn:", "on" if settings.get("kenn") else "off")
         if config.get("HELPER_KATA_INBOX"):
             address = config["HELPER_KATA_INBOX"]
             kata_print("inbox: " + (address if valid_inbox(address) else "invalid"))
@@ -591,19 +602,26 @@ def kata_command(args):
         if conf.exists():
             # The v0.21.0 plugin rejects unknown keys even when their values are empty.
             edit_config(conf, {"HELPER_KATA_PROJECT": ""}, shell=executable("sh"),
-                        remove=("HELPER_KATA_RUNTIME", "HELPER_KATA_INBOX", "HELPER_KATA_PROJECT_UID"))
+                        remove=("HELPER_KATA_RUNTIME", "HELPER_KATA_INBOX", "HELPER_KATA_KENN", "HELPER_KATA_PROJECT_UID"))
         kata_print("mode: off · project: - · start a new Lantern chat")
         return
+    if args[:2] != ["on", "--project"] or len(args) < 3 or not args[2].strip() or args[2].startswith("--"):
+        raise RuntimeError("Usage: lantern-app kata on --project P [--inbox ADDRESS] [--replace-monitor] [--kenn]")
     options = args[3:]
-    replace = options[:1] == ["--replace-monitor"] or options[-1:] == ["--replace-monitor"]
-    if replace:
-        options.remove("--replace-monitor")
-    if (args[:2] != ["on", "--project"] or len(args) < 3 or not args[2].strip()
-            or (options and (len(options) != 2 or options[0] != "--inbox" or options[1].startswith("--")))):
-        raise RuntimeError("Usage: lantern-app kata on --project P [--inbox ADDRESS] [--replace-monitor] | off | status | doctor [REF]")
-    address = options[1] if options else ""
-    if options and not valid_inbox(address):
-        raise RuntimeError("Use a printable inbox address safe for helper.conf (1 to 128 UTF-8 bytes)")
+    seen = set()
+    address = ""
+    while options:
+        option, *options = options
+        if option not in {"--inbox", "--replace-monitor", "--kenn"} or option in seen:
+            raise RuntimeError("Invalid or repeated Kata option")
+        seen.add(option)
+        if option == "--inbox":
+            if not options or options[0].startswith("--"):
+                raise RuntimeError("Missing inbox address")
+            address, *options = options
+            if not valid_inbox(address):
+                raise RuntimeError("Use a printable inbox address safe for helper.conf (1 to 128 UTF-8 bytes)")
+    replace = "--replace-monitor" in seen
     name, uid = active_project(args[2])
 
     def guard(path):
@@ -612,9 +630,11 @@ def kata_command(args):
             raise RuntimeError("Stop the herdr-kata job first, then use --replace-monitor to replace its monitor")
 
     changes = {"HELPER_KATA_PROJECT": name, "HELPER_KATA_PROJECT_UID": uid, "HELPER_KATA_RUNTIME": "lantern"}
-    if options:
+    if "--inbox" in seen:
         changes["HELPER_KATA_INBOX"] = address
-    edit_config(conf, changes, guard, shell=executable("sh"))
+    if "--kenn" in seen:
+        changes["HELPER_KATA_KENN"] = "1"
+    edit_config(conf, changes, guard, shell=executable("sh"), remove=() if "--kenn" in seen else ("HELPER_KATA_KENN",))
     if replace:
         print("Stop any existing herdr-kata job. Lantern cannot stop it for you.")
     kata_print(f"mode: Kata record · project: {name} · start a new Lantern chat")
@@ -698,6 +718,7 @@ def install_claude_hooks(work: Path, monitor: bool = False) -> None:
 def chat() -> int | None:
     preferences = config_dir().resolve()
     config = read_config(preferences / "helper.conf")
+    validate_kenn(config)
     state = state_dir()
     record_start(state, "chat", config)
     work = runtime.private_dir(state / "workdir")
@@ -721,6 +742,9 @@ def chat() -> int | None:
         prompt += "\nKata project and Lantern target: " + json.dumps(
             {"project": config["HELPER_KATA_PROJECT"], "target": target}) + "\n"
         prompt += "\n" + (ROOT / "kata-tasks.md").read_text(encoding="utf-8")
+        if config.get("HELPER_KATA_KENN") == "1":
+            directive = f"Read the complete AGENTS.md in this folder, including Kenn. Read {ROOT / 'kata-kenn.md'} directly if needed.\n"
+            prompt = directive + prompt + "\n" + (ROOT / "kata-kenn.md").read_text(encoding="utf-8")
     elif config.get("HELPER_KATA_PROJECT"):
         prompt += "\n" + (ROOT / "kata-monitor.md").read_text(encoding="utf-8")
         prompt += "\nKata project and wake target: " + json.dumps({"project": config["HELPER_KATA_PROJECT"],
@@ -731,6 +755,8 @@ def chat() -> int | None:
     # cmd.exe cannot carry multiline prompts. For native Windows helpers,
     # reserve headroom below CreateProcess's 32,767 UTF-16 unit limit.
     fallback = "Read the full Lantern instructions in this folder."
+    if config.get("HELPER_KATA_KENN") == "1":
+        fallback = directive.strip()
     args = helper_argv(config, fallback if batch_command(binary) else prompt)
     if os.name == "nt" and len(subprocess.list2cmdline(args).encode("utf-16-le")) > 32_000 * 2:
         args = helper_argv(config, fallback)

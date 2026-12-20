@@ -40,6 +40,11 @@ def diagnose(conf, state, ref):
     config = probe("settings", lambda: runtime.read_settings(conf) if runtime.configured(conf) else {}, prerequisite=True)
     if config is None:
         return
+    try:
+        desktop.validate_kenn(config)
+    except RuntimeError as exc:
+        print("settings: invalid.", exc)
+        return
     settings = desktop.kata_settings(config)
     project, mode = settings["project"], settings["runtime"]
     if not mode:
@@ -52,6 +57,7 @@ def diagnose(conf, state, ref):
         print("settings: invalid. Use lantern-app kata on --project NAME. Other checks skipped.")
         return
     print("settings: Kata record")
+    print("Kenn:", "on" if settings.get("kenn") else "off")
     if not runtime.installed():
         print("CLI: missing. Install Kata on PATH. Other checks skipped.")
         return

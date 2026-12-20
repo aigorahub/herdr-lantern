@@ -83,7 +83,7 @@ def configured(path, *, tracked=False):
         content = path.read_bytes()
     except FileNotFoundError:
         return False
-    keys = (b"HELPER_KATA_PROJECT", b"HELPER_KATA_RUNTIME")
+    keys = (b"HELPER_KATA_PROJECT", b"HELPER_KATA_RUNTIME", b"HELPER_KATA_KENN")
     values = {}
     for line in content.split(b"\n"):
         key, _, value = line.rstrip(b"\r").partition(b"=")
