@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import re
 import runpy
+import secrets
 import shlex
 import shutil
 import subprocess
@@ -455,19 +456,22 @@ def read_model(args: list[str]) -> None:
         raise RuntimeError("This adapter is read only; use herdr-app and hc for native actions")
 
 
+KENN_ENDPOINTS = ["HELPER_KENN_SERVICE_" + name + "_URL" for name in ("FORGE", "BENCHDB", "DOCBANK", "AGENTSVIEW")]
+
+
 def read_config(path: Path, *, inherit_project=True, shell="sh") -> dict[str, str]:
     if not path.exists():
         return {}
     keys = ["HELPER_AGENT", "HELPER_MODEL", "HELPER_PROVIDER", "HELPER_EFFORT", "HELPER_CWD",
             "HELPER_SPAWN_KIND", "HELPER_SPAWN_MODEL", "HELPER_SPAWN_EFFORT", "HELPER_PERMISSION", "HELPER_EXTRA_ARGS",
             "HELPER_KATA_PROJECT", "HELPER_KATA_PROJECT_UID", "HELPER_KATA_RUNTIME", "HELPER_KATA_INBOX", "HELPER_KATA_KENN",
-            "HELPER_DECISIONS_FOR"]
+            "HELPER_DECISIONS_FOR", "HELPER_KATA_KENN_ID", *KENN_ENDPOINTS]
     # The legacy parser is the configuration contract for both backends.
     # The legacy chat may inherit a project from its launching shell.
     fallback = "$HELPER_KATA_PROJECT" if inherit_project else ""
     # BSD tr rejects ANSI bytes in a UTF-8 locale before we can decode each setting.
     script = (f'project={fallback}; unset HELPER_KATA_RUNTIME HELPER_KATA_PROJECT HELPER_KATA_PROJECT_UID HELPER_KATA_INBOX HELPER_KATA_KENN '
-              'HELPER_DECISIONS_FOR; '
+              'HELPER_DECISIONS_FOR HELPER_KATA_KENN_ID ' + " ".join(KENN_ENDPOINTS) + '; '
               '. "$1"; helper_parse_conf "$2" || exit 1; '
               '[ -n "$HELPER_KATA_RUNTIME" ] || HELPER_KATA_PROJECT=${HELPER_KATA_PROJECT-$project}; '
               'printf "%s\\0" ' + " ".join('"$' + key + '"' for key in keys))
@@ -481,6 +485,8 @@ def kata_settings(config):
     result = {"project": config.get("HELPER_KATA_PROJECT", ""), "runtime": config.get("HELPER_KATA_RUNTIME", "")}
     if config.get("HELPER_KATA_KENN") == "1":
         result["kenn"] = "1"
+        if config.get("HELPER_KATA_KENN_ID"):
+            result["enrollment"] = config["HELPER_KATA_KENN_ID"]
     return result
 
 
@@ -579,6 +585,10 @@ def kata_command(args):
     from onboard_apply import edit_config
 
     conf = config_dir() / "helper.conf"
+    if args[:1] == ["doctor"] and "--kenn" in args:
+        from kenn_doctor import command
+        command(conf, state_path(), args[1:])
+        return
     if args[:1] == ["doctor"] and len(args) <= 2:
         from kata_doctor import diagnose
         diagnose(conf, state_path(), args[1] if len(args) == 2 else None)
@@ -605,13 +615,18 @@ def kata_command(args):
         if config.get("HELPER_KATA_INBOX"):
             address = config["HELPER_KATA_INBOX"]
             kata_print("inbox: " + (address if valid_inbox(address) else "invalid"))
-        print("chat:", kata_chat_status(config))
+        current = kata_chat_status(config)
+        print("chat:", current)
+        if settings.get("kenn"):
+            from kenn_doctor import status
+            print("Kenn phase:", status(config, state_path(), current == "current"))
         return
     if args == ["off"]:
         if conf.exists():
             # The v0.21.0 plugin rejects unknown keys even when their values are empty.
             edit_config(conf, {"HELPER_KATA_PROJECT": ""}, shell=executable("sh"),
-                        remove=("HELPER_KATA_RUNTIME", "HELPER_KATA_INBOX", "HELPER_KATA_KENN", "HELPER_KATA_PROJECT_UID"))
+                        remove=("HELPER_KATA_RUNTIME", "HELPER_KATA_INBOX", "HELPER_KATA_KENN", "HELPER_KATA_KENN_ID",
+                                "HELPER_KATA_PROJECT_UID"))
         kata_print("mode: off · project: - · start a new Lantern chat")
         return
     if args[:2] != ["on", "--project"] or len(args) < 3 or not args[2].strip() or args[2].startswith("--"):
@@ -634,16 +649,26 @@ def kata_command(args):
     name, uid = active_project(args[2])
 
     def guard(path):
-        settings = kata_settings(read_settings(path, inherit_project=True))
+        previous = read_settings(path, inherit_project=True)
+        settings = kata_settings(previous)
         if settings["project"].strip() and not settings["runtime"] and not replace:
             raise RuntimeError("Stop the herdr-kata job first, then use --replace-monitor to replace its monitor")
+        if "--kenn" in seen:
+            from kenn_doctor import require_enrollment
+            if (settings["project"] == name and previous.get("HELPER_KATA_PROJECT_UID")
+                    and previous["HELPER_KATA_PROJECT_UID"] != uid):
+                raise RuntimeError("The project UID changed. Verify the new project and turn Kata off before enrolling it.")
+            require_enrollment(name, uid)
 
     changes = {"HELPER_KATA_PROJECT": name, "HELPER_KATA_PROJECT_UID": uid, "HELPER_KATA_RUNTIME": "lantern"}
     if "--inbox" in seen:
         changes["HELPER_KATA_INBOX"] = address
     if "--kenn" in seen:
         changes["HELPER_KATA_KENN"] = "1"
-    edit_config(conf, changes, guard, shell=executable("sh"), remove=() if "--kenn" in seen else ("HELPER_KATA_KENN",))
+        # Off followed by on for the same project must not revive the old chat.
+        changes["HELPER_KATA_KENN_ID"] = secrets.token_hex(16)
+    edit_config(conf, changes, guard, shell=executable("sh"),
+                remove=() if "--kenn" in seen else ("HELPER_KATA_KENN", "HELPER_KATA_KENN_ID"))
     if replace:
         print("Stop any existing herdr-kata job. Lantern cannot stop it for you.")
     kata_print(f"mode: Kata record · project: {name} · start a new Lantern chat")
@@ -733,7 +758,7 @@ def chat() -> int | None:
     work = runtime.private_dir(state / "workdir")
     prompt = (ROOT / "desktop-prompt.md").read_text(encoding="utf-8")
     prompt += "\nSaved settings: " + json.dumps({k: v for k, v in config.items()
-                                               if k != "HELPER_EXTRA_ARGS" and not k.startswith("HELPER_KATA_")})
+                                               if k != "HELPER_EXTRA_ARGS" and not k.startswith(("HELPER_KATA_", "HELPER_KENN_"))})
     prompt += f"\nModel routing: {ROOT / 'bin/model-route'}\nPreflight: {ROOT / 'bin/model-preflight'}\n"
     prompt += f"\nLantern config directory (LANTERN_CONFIG_DIR): {preferences}\n"
     prompt += f"\nSaved Codex reset helper: {ROOT / 'bin/codex_resets.py'}\n"

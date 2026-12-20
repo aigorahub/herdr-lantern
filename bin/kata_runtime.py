@@ -22,6 +22,16 @@ WAIT = 15 * 60
 NOTES = {"succeeded": ("Checked outstanding work", "Waiting for the user", "All work verified", "Schedule completed"),
          "failed": ("Pass could not finish", "Unable to verify progress", "Schedule failed")}
 IDENTITY = ("job_uid", "definition_event_uid", "occurrence_key", "actor", "executor_label", "teammate")
+WAKE_AUTHORITY_FIELDS = ("project_uid", "paused", "replica", "mode", "source", "define", "observe",
+                         "daemon_kind", "daemon_state")
+
+
+class WakePreflightError(ValueError):
+    """A safe, machine-readable reason that blocks Kenn enrollment."""
+
+    def __init__(self, reason: str, message: str):
+        self.reason = reason
+        super().__init__(message)
 
 
 def windows_tool(name):
@@ -110,6 +120,20 @@ def home_settings(state: Path, *, check_opt_in=False, tracked=False) -> dict:
     return read_settings(path)
 
 
+def _kenn_settings_match(start: dict, config: dict) -> bool:
+    current = desktop.kata_settings(config)
+    saved = start.get("kata")
+    if (current.get("kenn") != "1"
+            and not (isinstance(saved, dict) and saved.get("kenn") == "1")):
+        return True
+    return saved == current
+
+
+def _kenn_enabled(start: dict) -> bool:
+    saved = start.get("kata")
+    return isinstance(saved, dict) and saved.get("kenn") == "1"
+
+
 def task_project(state: Path, binary: str, task: dict) -> str:
     if not task.get("project") and not desktop.reads(binary):
         return ""
@@ -118,7 +142,8 @@ def task_project(state: Path, binary: str, task: dict) -> str:
         bound = start.get("project")
         # The chat's environment can establish opt-in for an older home,
         # but record mode still requires a saved home binding.
-        directory = home_config_dir(desktop.read_state(state / "home.json"))
+        home = desktop.read_state(state / "home.json")
+        directory = home_config_dir(home)
         path = (directory or desktop.config_dir()) / "helper.conf"
         if not configured(path, tracked=bool(bound or task.get("project"))):
             return ""
@@ -130,9 +155,19 @@ def task_project(state: Path, binary: str, task: dict) -> str:
         return ""
     project = settings.get("HELPER_KATA_PROJECT", "")
     uid = start.get("project_uid")
+    # Older record-mode chats have no saved kata-settings record. Kenn is an
+    # explicit mode, so a missing or changed saved record must stop assignment
+    # writes rather than silently inheriting a stale coordinator binding.
+    if not _kenn_settings_match(start, settings):
+        raise ValueError("Check the Kata project and restart the Lantern chat")
     if (directory is None or mode != "lantern" or not uid or not project.strip() or bound != project
             or (settings.get("HELPER_KATA_PROJECT_UID") or uid) != uid or task.get("project_uid", uid) != uid):
         raise ValueError("Check the Kata project and restart the Lantern chat")
+    if _kenn_enabled(start):
+        from kenn_doctor import live_gate
+        ok, reason = live_gate(settings, start, home, state=state, action="assign")
+        if not ok:
+            raise ValueError(reason)
     return project
 
 
@@ -251,6 +286,7 @@ class Kata:
     def __init__(self, project, timeout):
         self.project = project
         self.project_uid = None
+        self._health = None
         self.expired = None
         self.native_jobs = set()
         self.deadline = time.monotonic() + timeout
@@ -259,6 +295,7 @@ class Kata:
     def local(cls, project, timeout, expected_uid=None):
         kata = cls(None, timeout)
         health = kata.read("health")
+        kata._health = health
         selected = health.get("selected")
         if (health.get("ok") is not True or not isinstance(selected, dict)
                 or selected.get("state") != "ready" or selected.get("kind") not in ("local", "local_profile")):
@@ -355,6 +392,54 @@ class Kata:
     def authority(self):
         return self.parse_authority(self("capabilities"))
 
+    def wake_authority(self):
+        """Return the exact, safe capability facts required by a live wake.
+
+        The normal record-mode authority tuple predates Kenn and deliberately
+        keeps a small compatibility surface. Kenn needs the daemon role and
+        explicit cron grants as well, but it must never copy arbitrary health
+        or capability data into diagnostics.
+        """
+        health = self._health or self.read("health")
+        selected = health.get("selected") if isinstance(health, dict) else None
+        if (health.get("ok") is not True or not isinstance(selected, dict)
+                or selected.get("state") != "ready"
+                or selected.get("kind") not in ("local", "local_profile")):
+            raise ValueError("Kata daemon is not ready locally")
+        daemon_kind, daemon_state = selected.get("kind"), selected.get("state")
+        caps = self("capabilities")
+        if (type(caps.get("kata_api_version")) is not int or caps["kata_api_version"] != 1
+                or "member_actor" in caps or not isinstance(caps.get("event_features"), list)
+                or "cron_v1" not in caps["event_features"]):
+            raise ValueError("Kata authority does not support cron_v1")
+        policy = caps.get("execution")
+        if (not isinstance(policy, dict)
+                or type(policy.get("replica")) is not bool
+                or not isinstance(policy.get("mode"), str)
+                or not isinstance(policy.get("source"), str)):
+            raise ValueError("Kata execution authority is incomplete")
+        project_uid = caps.get("project_uid")
+        if not isinstance(project_uid, str) or not project_uid.strip():
+            raise ValueError("Kata authority has no project UID")
+        if "project_pause" not in caps or (caps["project_pause"] is not None
+                                            and not isinstance(caps["project_pause"], dict)):
+            raise ValueError("Kata project pause state is invalid")
+        access = caps.get("access")
+        if (not isinstance(access, dict) or type(access.get("define")) is not bool
+                or type(access.get("observe")) is not bool):
+            raise ValueError("Kata cron grants are incomplete")
+        return {
+            "project_uid": project_uid,
+            "paused": caps["project_pause"] is not None,
+            "replica": policy["replica"],
+            "mode": policy["mode"],
+            "source": policy["source"],
+            "define": access["define"],
+            "observe": access["observe"],
+            "daemon_kind": daemon_kind,
+            "daemon_state": daemon_state,
+        }
+
     @staticmethod
     def parse_authority(data):
         policy = data.get("execution")
@@ -375,6 +460,56 @@ class Kata:
         if reply["run"]["status"] != status or reply["run"]["uid"] != run["uid"]:
             raise ValueError("Kata did not settle this run")
         return reply["run"]
+
+
+def preflight_wake(project: str, expected_uid: str | None = None) -> dict[str, object]:
+    """Check whether one active local project may own a Kenn live-chat wake.
+
+    This function only performs Kata reads. It returns a bounded, sanitized
+    record on success and raises a safe ``ValueError`` before any enrollment
+    caller can write configuration on a failed check.
+    """
+    if not isinstance(project, str) or not project.strip():
+        raise WakePreflightError("project", "Select an active Kata project by name")
+    try:
+        kata = Kata.local(project, 15)
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
+        if isinstance(exc, RequestFailed):
+            raise
+        raise WakePreflightError("daemon", str(exc)) from None
+    try:
+        project_uid = kata.project_uid or kata.resolve_project()
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
+        raise WakePreflightError("project", str(exc)) from None
+    if expected_uid and project_uid != expected_uid:
+        raise WakePreflightError("project", "Kata project changed. Verify it and run lantern-app kata on again.")
+    kata.project_uid = project_uid
+    try:
+        authority = kata.wake_authority()
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, subprocess.SubprocessError) as exc:
+        if isinstance(exc, RequestFailed):
+            raise
+        message = str(exc)
+        reason = "cron" if "cron_v1" in message else "authority"
+        raise WakePreflightError(reason, message) from None
+    require_wake_authority(authority, project_uid)
+    return {"project": project, **authority, "eligible": True}
+
+
+def require_wake_authority(authority, project_uid):
+    if authority["project_uid"] != project_uid:
+        raise WakePreflightError("project", "Kata project changed during wake preflight")
+    if authority["paused"]:
+        raise WakePreflightError("paused", "Kata project is paused")
+    if authority["replica"]:
+        raise WakePreflightError("replica", "Kata execution authority is a replica")
+    if authority["mode"] != "all":
+        raise WakePreflightError("mode", "Kata execution mode is not all (mode)")
+    if authority["source"] != "local":
+        raise WakePreflightError("source", "Kata execution authority source is not local")
+    for grant in ("define", "observe"):
+        if authority[grant] is not True:
+            raise WakePreflightError(grant, f"Kata cron {grant} access is not granted")
 
 
 def issues_by_uid(data, kata):
@@ -531,10 +666,18 @@ def chat(state):
     if (config.get("HELPER_KATA_RUNTIME") != "lantern" or start.get("project") != config.get("HELPER_KATA_PROJECT")
             or not start.get("terminal") or start["terminal"] != os.environ.get("HC_TERMINAL_ID")):
         raise RuntimeError("This chat has no active Lantern monitor")
+    if not _kenn_settings_match(start, config):
+        raise RuntimeError("Kata settings changed. Restart the Lantern chat.")
     kata = Kata.local(start["project"], 15)
     project_uid, _ = kata.authority()
     if project_uid != start.get("project_uid") or (config.get("HELPER_KATA_PROJECT_UID") or project_uid) != project_uid:
         raise RuntimeError("Kata project changed. Restart the Lantern chat.")
+    if _kenn_enabled(start):
+        from kenn_doctor import live_gate
+        ok, reason = live_gate(config, start, desktop.read_state(state / "home.json"),
+                               state=state, action="report", kata=kata)
+        if not ok:
+            raise RuntimeError(reason)
     return start, kata, project_uid
 
 
@@ -825,17 +968,30 @@ def update_last_run(data, run, result=None):
 
 
 @contextmanager
-def delivery_guard(state, kata):
+def delivery_guard(state, kata, expected=None, *, expire=False):
     from onboard_apply import config_lock
 
-    Kata.local(kata.project, kata.remaining(), kata.project_uid)
-    path = Path(field.read_json(state / "home.json", {})["config"]) / "helper.conf"
+    local = Kata.local(kata.project, kata.remaining(), kata.project_uid)
+    home = field.read_json(state / "home.json", {})
+    path = Path(home["config"]) / "helper.conf"
     with config_lock(path):
         settings = read_settings(path)
+        start = field.read_json(state / "chat-start.json", {})
+        if not _kenn_settings_match(start, settings):
+            raise ValueError("Kata settings changed")
         if (settings.get("HELPER_KATA_RUNTIME") != "lantern"
                 or settings.get("HELPER_KATA_PROJECT") != kata.project
                 or (settings.get("HELPER_KATA_PROJECT_UID") or kata.project_uid) != kata.project_uid):
             raise ValueError("Kata settings changed")
+        if _kenn_enabled(start) and not expire:
+            from kenn_doctor import live_gate
+            if expected is not None and expected != start:
+                raise ValueError("Restart the Lantern chat")
+            ok, reason = live_gate(settings, start, home, state=state, action="wake", kata=kata)
+            if not ok:
+                raise ValueError(reason)
+            local.deadline = kata.deadline
+            require_wake_authority(local.wake_authority(), kata.project_uid)
         yield
 
 
@@ -848,7 +1004,7 @@ def sweep(kata, target, project_uid, data, state):
                 waiting = True
             else:
                 try:
-                    with delivery_guard(state, kata):
+                    with delivery_guard(state, kata, expire=True):
                         result = kata.finish(run, "failed", "reason: no_result")
                     kata.expired = run["created_at"]
                 except Conflict:
@@ -898,7 +1054,7 @@ def bound_helper(terminal, binary, start):
     return desktop.active_helper({"foreground": dict(fg, argv=[*argv[:1], script])}, {}, binary)
 
 
-def idle(state, start, kata):
+def idle(state, start, kata, *, require_idle=True):
     home = field.read_json(state / "home.json", {})
     address = start.get("terminal")
     if (not address or home.get("terminal") != address or "/" in address or address.startswith("-")
@@ -916,6 +1072,8 @@ def idle(state, start, kata):
     binary = home.get("helper_binary")
     if not bound_helper(terminal, binary, start):
         return "restart the Lantern chat"
+    if not require_idle:
+        return ""
     if terminal.get("reported") is not True:
         return "helper must report idle (no status)"
     reported = terminal["status"]["state"]
@@ -989,7 +1147,7 @@ def deliver(kata, state, data, target, feed):
         # The previous turn can report before the chat becomes idle.
         feed.pending = queued and block == "home not idle"
         return block
-    with delivery_guard(state, kata):
+    with delivery_guard(state, kata, start):
         run = admit(kata, project_uid, job, target, key)
     if not run:
         data["last_runs"].pop(job["uid"], None)
@@ -1023,7 +1181,7 @@ def deliver(kata, state, data, target, feed):
         line = f"Lantern {signal}. Read $LANTERN_MONITOR_PROMPT (kata-runtime.md) for this pass."
         argv = desktop.native_command([executable("hc"), "send", "--json", "--if", "idle", start["terminal"], line])
         if not block:
-            with delivery_guard(state, kata):
+            with delivery_guard(state, kata, start):
                 observed = kata("run", "show", run["uid"])["run"]
                 if (observed["uid"] != run["uid"] or observed.get("status") != "running"
                         or type(observed.get("revision")) is not int or observed["revision"] != 1

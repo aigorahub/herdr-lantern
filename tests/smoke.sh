@@ -2748,6 +2748,10 @@ $model_test_python "$root/tests/models.py" || fail "model regression tests"
 $model_test_python "$root/tests/gemini_models.py" || fail "Gemini model regression tests"
 $model_test_python "$root/tests/codex_jobs.py" || fail "headless Codex job tests"
 $model_test_python "$root/tests/field_status.py" || fail "Field Status tests"
+$model_test_python "$root/tests/kata_wakes.py" || fail "Kata wake tests"
+$model_test_python "$root/tests/kenn_services.py" || fail "Kenn service tests"
+$model_test_python "$root/tests/desktop.py" DesktopTests.test_kenn_doctor_before_enrollment_and_failed_enable ||
+    fail "Kenn preflight and enrollment"
 $model_test_python "$root/tests/desktop.py" DesktopTests.test_desktop_prompt_includes_manager_rules_with_or_without_kata ||
     fail "desktop launch did not include the shipped manager rules"
 if $model_test_python "$root/bin/desktop.py" unknown-desktop-command >"$tmp" 2>"$err"; then

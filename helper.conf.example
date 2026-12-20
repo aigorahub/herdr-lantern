@@ -65,6 +65,13 @@ HELPER_KATA_PROJECT=""
 # under NEEDS YOU. Leave empty to skip inbox reads.
 # HELPER_KATA_INBOX=""
 
+# Optional endpoints for lantern-app kata doctor --kenn. Use trusted service
+# URLs without credentials. Leave commented out to skip all network probes.
+# HELPER_KENN_SERVICE_FORGE_URL="https://forge.example.org"
+# HELPER_KENN_SERVICE_BENCHDB_URL="https://benchdb.example.org"
+# HELPER_KENN_SERVICE_DOCBANK_URL="https://docbank.example.org"
+# HELPER_KENN_SERVICE_AGENTSVIEW_URL="https://agentsview.example.org/mcp"
+
 # Desktop Lantern: show only the date, time and "Decisions for <name>"
 # in Field Status.
 # Lantern keeps the list with field_status.py decision set|clear.

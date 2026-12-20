@@ -551,9 +551,15 @@ class DesktopTests(unittest.TestCase):
         real_run = subprocess.run
 
         def run(argv, **kwargs):
+            if argv == ["roborev", "config", "validate", "--global"]:
+                return subprocess.CompletedProcess(argv, 0, "")
+            if argv[0] in ("kwt", "roborev") and argv[-1] == "--help":
+                return subprocess.CompletedProcess(argv, 0, "--expected-repository --expected-generation --json --confirm --refute")
             if argv[0] != "kata":
                 return real_run(argv, **kwargs)
             data = dict(kata_api_version=1, ok=True, selected=dict(kind="local_profile", state="ready"),
+                        project_uid="p", project_pause=None, jobs=[], event_features=["cron_v1"],
+                        execution=dict(replica=False, mode="all", source="local"), access=dict(define=True, observe=True),
                         project=dict(name="acme", uid="p", active=True), version="v0.27.0")
             return subprocess.CompletedProcess(argv, 0, json.dumps(data))
 
@@ -582,13 +588,207 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(conf.read_bytes(), before)
             self.kata("on", "--project", "acme", "--kenn")
             self.assertIn(b'HELPER_KATA_KENN="1"', conf.read_bytes())
-            self.assertIn("Kenn: on", self.kata("status"))
+            status = self.kata("status")
+            self.assertIn("Kenn: on", status)
+            self.assertIn("Kenn phase: configured", status)
             self.kata("on", "--project", "acme")
             self.assertNotIn(b"HELPER_KATA_KENN=", conf.read_bytes())
             self.assertIn(b'HELPER_KATA_INBOX="team/me"\r\n', conf.read_bytes())
             self.kata("off")
             self.assertEqual(desktop.read_config(conf)["HELPER_KATA_INBOX"], "")
             self.assertEqual(conf.read_bytes(), b'HELPER_KATA_PROJECT=""\r\n')
+
+    def test_kenn_doctor_before_enrollment_and_failed_enable(self):
+        real_run = subprocess.run
+        project = dict(name="acme", uid="p", active=True)
+        execution = dict(replica=False, mode="all", source="local")
+        tools = {"roborev": "--confirm --refute --reason", "kwt": "--expected-repository --expected-generation --json"}
+        calls = []
+
+        def run(argv, **kwargs):
+            if argv[0] == "sh":
+                return real_run(argv, **kwargs)
+            calls.append(argv)
+            if argv[0] == "kata":
+                self.assertNotIn("input", kwargs)
+                data = dict(kata_api_version=1, ok=True, selected=dict(kind="local", state="ready"),
+                            version="0.27.0", project=project, project_uid=project["uid"], project_pause=None,
+                            event_features=["cron_v1"], execution=execution, access=dict(define=True, observe=True), jobs=[])
+                return subprocess.CompletedProcess(argv, 0, json.dumps(data))
+            if argv == ["roborev", "config", "validate", "--global"]:
+                return subprocess.CompletedProcess(argv, tools.get("invalid_config", 0), "", "PRIVATE ERROR")
+            self.assertEqual(argv[-1], "--help")
+            return subprocess.CompletedProcess(argv, 0, tools[argv[0]])
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, dict(
+                LANTERN_CONFIG_DIR=tmp, LANTERN_DESKTOP_STATE_DIR=str(Path(tmp) / "state"),
+                HELPER_KENN_SERVICE_FORGE_URL="https://unexpected.invalid")), \
+                patch.object(subprocess, "run", run), patch.object(shutil, "which", side_effect=lambda name: name):
+            conf = Path(tmp) / "helper.conf"
+            args = ["doctor", "--kenn", "--json", "--project", "acme"]
+            report = json.loads(self.kata(*args))
+            self.assertEqual((report["phase"], report["can_enable"]), ("configured", True))
+            by_id = {row["id"]: row for row in report["rows"]}
+            self.assertEqual(len(by_id), len(report["rows"]))
+            for service in ("forge", "benchdb", "docbank", "agentsview"):
+                self.assertEqual(by_id[service]["state"], "unconfigured")
+                self.assertFalse(by_id[service]["required"])
+            for row in report["rows"]:
+                self.assertEqual(set(row), {"id", "required", "state", "checked_at", "detail", "next_action"})
+                self.assertTrue(row["checked_at"].endswith("Z"))
+            self.assertEqual(list(Path(tmp).iterdir()), [])
+            for bad in (["--json"], ["--project", "abc"], ["--kenn"], ["abcd"], ["--other"]):
+                self.kata(*args, *bad, code=1)
+            conf.write_text('HELPER_KENN_SERVICE_FORGE_URL="https://example.invalid"\n')
+            with patch("urllib.request.OpenerDirector.open") as http:
+                response = http.return_value.__enter__.return_value
+                response.status = 200
+                response.headers = {"Content-Type": "application/json"}
+                response.read.return_value = b'{"status":"ok","secret":"never share"}'
+                result = self.kata(*args)
+                self.assertNotIn("never share", result)
+                self.assertNotIn("example.invalid", result)
+                self.assertEqual(next(r for r in json.loads(result)["rows"] if r["id"] == "forge")["state"], "ready")
+                self.assertEqual(http.call_args.args[0].full_url, "https://example.invalid/healthz")
+                http.side_effect = TimeoutError()
+                result = json.loads(self.kata(*args))
+                self.assertTrue(result["can_enable"])
+                self.assertEqual(next(r for r in result["rows"] if r["id"] == "forge")["state"], "unreachable")
+            original = b'HELPER_KATA_PROJECT="other"\r\nHELPER_KATA_RUNTIME="lantern"\r\n'
+            conf.write_bytes(original)
+            execution.update(replica=True, mode="none")
+            self.assertFalse(json.loads(self.kata(*args))["can_enable"])
+            self.kata("on", "--project", "acme", "--kenn", code=1)
+            self.assertEqual(conf.read_bytes(), original)
+            execution.update(replica=False, mode="all")
+            with patch.dict(tools, invalid_config=1):
+                output = self.kata(*args)
+                self.assertNotIn("PRIVATE ERROR", output)
+                self.assertFalse(json.loads(output)["can_enable"])
+                self.kata("on", "--project", "acme", "--kenn", code=1)
+                self.assertEqual(conf.read_bytes(), original)
+            tools["kwt"] = "SECRET: old version"
+            output = self.kata(*args)
+            self.assertNotIn("SECRET", output)
+            self.assertFalse(json.loads(output)["can_enable"])
+            self.kata("on", "--project", "acme", "--kenn", code=1)
+            self.assertEqual(conf.read_bytes(), original)
+            tools["kwt"] = "--expected-repository --expected-generation --json"
+            self.kata("on", "--project", "acme", "--kenn")
+            self.assertIn("Kenn: on", self.kata("status"))
+            enrolled = desktop.kata_settings(desktop.read_config(conf))
+            self.kata("off")
+            self.kata("on", "--project", "acme", "--kenn")
+            self.assertNotEqual(desktop.kata_settings(desktop.read_config(conf)), enrolled)
+            self.assertTrue(json.loads(self.kata("doctor", "--json", "--kenn"))["can_enable"])
+            state = Path(tmp) / "state"
+            start = dict(project="acme", project_uid="p", target="lantern-" + "a" * 32,
+                         kata=desktop.kata_settings(desktop.read_config(conf)))
+            desktop.field.write_json(state / "chat-start.json", start)
+            missing = json.loads(self.kata("doctor", "--json", "--kenn"))
+            self.assertFalse(missing["can_enable"])
+            self.assertEqual(next(r for r in missing["rows"] if r["id"] == "monitor")["state"], "stale")
+            self.assertFalse((state / "kata-target.json").exists())
+            project["uid"] = "changed"
+            self.assertFalse(json.loads(self.kata("doctor", "--json", "--kenn"))["can_enable"])
+            before = conf.read_bytes()
+            self.kata("on", "--project", "acme", "--kenn", code=1)
+            self.assertEqual(conf.read_bytes(), before)
+            self.assertIn("HELPER_KATA_PROJECT_UID=\"p\"", conf.read_text())
+            self.kata("on", "--project", "acme")
+            self.assertNotIn("HELPER_KATA_KENN=", conf.read_text())
+
+    def test_kenn_rejects_a_second_monitor_before_enrollment(self):
+        import kenn_doctor
+
+        target = "lantern-" + "a" * 32
+        other = {"adapter": "herdr-kata", "persistent_agent": target}
+        job = dict(uid="job", definition=dict(version=1, enabled=True, action=dict(kind="execute"), options=other))
+        data = dict(jobs=[job], project_pause=None, project_uid="p", kata_api_version=1)
+        with tempfile.TemporaryDirectory() as tmp:
+            state = Path(tmp)
+            desktop.field.write_json(state / "kata-target.json", dict(target=target))
+            def run(argv, **kwargs):
+                self.assertEqual(argv[1:], ["--project=acme", "cron", "job", "list", "--json"])
+                return subprocess.CompletedProcess(argv, 0, json.dumps(data))
+            with patch.object(kata_runtime, "windows_tool", lambda name: name), patch.object(subprocess, "run", run):
+                row, active = kenn_doctor.monitor_check("acme", "p", state, None)
+                self.assertEqual(row["state"], "incompatible")
+                self.assertFalse(active)
+                other["persistent_agent"] = "another-chat"
+                row, active = kenn_doctor.monitor_check("acme", "p", state, None)
+                self.assertEqual(row["state"], "ready")
+                self.assertFalse(active)
+                job.update(definition_event_uid="rev", definition=dict(
+                    kind="job", version=1, enabled=True, catchup="skip", overlap="forbid",
+                    issue=dict(kind="per-run", title="Lantern monitor"),
+                    trigger=dict(kind="cron", cron="* * * * *", timezone="UTC"),
+                    action=dict(kind="execute", prompt="Check outstanding work"),
+                    options=dict(adapter="lantern", executor=target)))
+                row, active = kenn_doctor.monitor_check("acme", "p", state, None)
+                self.assertEqual(active, {"job": "rev"})
+                with patch.dict(job["definition"], enabled=False):
+                    self.assertFalse(kenn_doctor.monitor_check("acme", "p", state, None)[1])
+                with patch.dict(job, deleted_at="today"):
+                    self.assertFalse(kenn_doctor.monitor_check("acme", "p", state, None)[1])
+                with patch.dict(job, uid="01J00000000000000000000002"), patch.dict(
+                        job["definition"], trigger=dict(kind="once", at="2027-01-01T00:00:00Z")):
+                    desktop.field.write_json(state / "kata-schedules.json",
+                                             {job["uid"]: {"fingerprint": kata_runtime.fingerprint(job, "p")}})
+                    row, active = kenn_doctor.monitor_check("acme", "p", state, None)
+                    self.assertEqual(row["state"], "ready")
+                    self.assertFalse(active)
+                (state / "kata-schedules.json").unlink()
+                with patch.dict(job["definition"], catchup="latest"):
+                    row, active = kenn_doctor.monitor_check("acme", "p", state, None)
+                    self.assertEqual(row["state"], "incompatible")
+                    self.assertFalse(active)
+
+    def test_kenn_readiness_requires_this_chat_and_monitor(self):
+        import kenn_doctor
+        config = dict(HELPER_KATA_PROJECT="acme", HELPER_KATA_PROJECT_UID="p", HELPER_KATA_KENN="1",
+                      HELPER_KATA_RUNTIME="lantern")
+        now = datetime.now(timezone.utc)
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, dict(LANTERN_CONFIG_DIR=tmp)):
+            state = Path(tmp)
+            home = ReadoutHome(state, ["field"], "posix")
+            instance = desktop.instance_id(state)
+            target = "lantern-" + "b" * 32
+            desktop.field.write_json(state / "home.json", dict(home.record, instance=instance, config=tmp, helper_binary="codex"))
+            desktop.field.write_json(state / "kata-target.json", dict(target=target))
+            start = dict(terminal="t1", project="acme", project_uid="p", target=target, pid=os.getpid(),
+                         start=desktop.runtime.process_start(os.getpid()), created_ms=1, kata=desktop.kata_settings(config))
+            desktop.field.write_json(state / "chat-start.json", start)
+            chat = home.terminals["t1"] = dict(address="t1", state="live", created_ms=1, reported=True,
+                foreground=dict(name="codex", pid=os.getpid()), labels={"lantern.desktop": "home", "lantern.instance": instance},
+                status=dict(state="idle"))
+
+            def read(argv, **kwargs):
+                self.assertEqual(argv[1:3], ["get", "--json"])
+                return json.dumps(home.terminals[argv[-1]])
+
+            with patch.object(desktop, "run", side_effect=read), patch.object(
+                    kata_runtime, "windows_tool", side_effect=lambda name: name):
+                job = "01J00000000000000000000002"
+                active = {job: "01J00000000000000000000003"}
+                self.assertEqual(kenn_doctor.delivery(config, state, now, {})[0], "configured")
+                self.assertEqual(kenn_doctor.delivery(config, state, now, active)[0], "ready")
+                with patch.dict(chat, created_ms=2):
+                    self.assertEqual(kenn_doctor.delivery(config, state, now, active)[0], "configured")
+                with patch.dict(chat["status"], state="working"):
+                    self.assertEqual(kenn_doctor.delivery(config, state, now, active)[0], "configured")
+                for key, value in (("project_uid", "other"), ("target", "old"), ("kata", dict(start["kata"], kenn=""))):
+                    desktop.field.write_json(state / "chat-start.json", dict(start, **{key: value}))
+                    self.assertEqual(kenn_doctor.delivery(config, state, now, active)[0], "configured")
+
+    def test_kenn_service_configuration_is_local_only(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+                "HELPER_KENN_SERVICE_FORGE_URL": "https://unexpected.invalid"}):
+            conf = Path(tmp) / "helper.conf"
+            conf.write_text('HELPER_KENN_SERVICE_BENCHDB_URL="https://bench.example"\n')
+            settings = desktop.read_config(conf)
+            self.assertFalse(settings.get("HELPER_KENN_SERVICE_FORGE_URL"))
+            self.assertEqual(settings["HELPER_KENN_SERVICE_BENCHDB_URL"], "https://bench.example")
 
     def test_kenn_configuration_requires_explicit_record_mode(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"HELPER_KATA_KENN": "1"}):

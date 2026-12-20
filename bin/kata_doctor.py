@@ -168,7 +168,7 @@ def authority_checks(kata, uid):
     return local
 
 
-def watcher_check(kata, state):
+def watcher_running(kata, state):
     home = field.read_json(state / "home.json", {})
     address = home.get("field", {}).get("terminal")
     if address and not address.startswith("-") and "/" not in address:
@@ -176,9 +176,15 @@ def watcher_check(kata, state):
         if terminal.get("address") == address and terminal.get("state") == "live":
             fg = desktop.readout_process(terminal, state, "field")
             if desktop.current_watcher({"foreground_processes": [fg]}, desktop.ROOT, state, "field"):
-                print("Field Status: running")
-                return
-    print("Field Status: missing or outdated. Reopen Lantern to start the watcher.")
+                return True
+    return False
+
+
+def watcher_check(kata, state):
+    if watcher_running(kata, state):
+        print("Field Status: running")
+    else:
+        print("Field Status: missing or outdated. Reopen Lantern to start the watcher.")
 
 
 def chat_check(kata, state, target, settings):

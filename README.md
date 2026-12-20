@@ -166,12 +166,41 @@ line below the others. `refresh` and the review commands are unchanged.
 
 ### Optional Kata integration
 
-For advisory Kenn checkout, review and CI handoff guidance, run
-`lantern-app kata on --project acme --kenn` and start a fresh chat. Status
-shows Kenn and whether the chat needs a restart. Plain `kata on --project acme`
-returns to ordinary Kata; `kata off` disables it. Optional tools are not run at
-startup, and missing evidence never counts as a pass. Older Lantern installations
-sharing this config must upgrade or use a separate config directory.
+For Kenn mode, use a dedicated project on the machine that owns the chat.
+
+```sh
+lantern-app kata doctor --kenn --project acme
+lantern-app kata on --project acme --kenn
+# Open a fresh Lantern chat and leave Field Status running.
+lantern-app kata status
+lantern-app kata doctor --kenn --json
+```
+
+Enrollment checks the project identity, local Kata execution, cron permissions
+and competing monitors. It validates RoboRev’s global configuration and
+checks support for typed Kata replies, kwt repository listing and checkout
+identity checks. A failed check preserves the current
+settings. A replica cannot own a live wake. Choose an eligible project without
+changing the replica. Check actual hook coverage and the checkout again at
+handoff.
+
+Doctor reports `can_enable`, `phase` and the result of each check in `rows`.
+`configured` can mean the prerequisites passed before a chat was opened.
+`ready` also needs the matching idle chat, Field Status and an active Lantern monitor.
+Use the row's
+`next_action` to resolve a missing check. The doctor never sends a wake.
+
+The four optional service rows use only the URLs saved in `helper.conf`
+(see [helper.conf.example](helper.conf.example)). Leave a URL unset to skip
+that network request. Only point them at trusted services. Health checks
+cannot establish permission to read a workspace, a current benchmark result,
+a particular document revision or a conversation. Unavailable services leave
+unrelated work usable. Doctor never installs tools or changes service settings.
+
+Plain `lantern-app kata on --project acme` returns to ordinary tracking.
+`lantern-app kata off` disables tracking. Start a fresh chat after either change.
+Older Lantern installations sharing this config must upgrade or use a
+separate config directory.
 
 
 Kata is off by default. With the project and runtime empty, Field Status

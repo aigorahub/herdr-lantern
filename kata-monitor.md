@@ -1,5 +1,11 @@
 ## Kata monitor
 
+This document describes the external `herdr-kata` adapter. It must not run
+alongside the Lantern live-chat monitor in `kata-runtime.md` for the same
+target. Kenn uses the Lantern monitor as its only scheduler; a duplicate,
+changed, paused, disabled or external-adapter job is a block that requires
+inspection, not automatic replacement.
+
 At start read `LANTERN_HERD_STATE_DIR/kata-monitor.json` if present and adopt
 its job as below. Its shape is `{"version":1,"owner":{"terminal":"...",
 "core_id":"...","created_ms":0},"project":"...","target":"...",

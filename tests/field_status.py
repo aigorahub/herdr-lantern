@@ -2337,6 +2337,59 @@ class MonitorTests(unittest.TestCase):
                 self.read(feed)
             self.assertFalse(feed.alerts)
 
+    def enable_kenn(self):
+        instance = self.desktop.instance_id(self.state)
+        self.home["labels"]["lantern.instance"] = instance
+        path = self.state / "home.json"
+        status.write_json(path, dict(status.read_json(path, {}), instance=instance))
+        self.cap["access"] = dict(define=True, observe=True)
+        self.config.write_bytes(self.config.read_bytes() + b'HELPER_KATA_KENN="1"\nHELPER_KATA_PROJECT_UID="p"\n')
+        self.start["kata"] = {"project": "sample", "runtime": "lantern", "kenn": "1"}
+        status.write_json(self.state / "chat-start.json", self.start)
+
+    def test_kenn_assignments_allow_a_working_chat_but_reject_a_replaced_terminal(self):
+        import kata_runtime
+
+        self.enable_kenn()
+        task = {"project": "sample", "project_uid": "p"}
+        self.home["status"]["state"] = "working"
+        self.assertEqual(kata_runtime.task_project(self.state, "desktop", task), "sample")
+        for replacement in (dict(created_ms=2), dict(address="other"), dict(state="finished"),
+                            dict(foreground={"name": "different", "pid": 99999}),
+                            dict(labels={"lantern.desktop": "home", "lantern.instance": "other"})):
+            with self.subTest(replacement=replacement), patch.dict(self.home, replacement):
+                with self.assertRaises(ValueError):
+                    kata_runtime.task_project(self.state, "desktop", task)
+        self.home["status"]["state"] = "idle"
+        with patch.dict(self.home, created_ms=2):
+            with self.assertRaises(ValueError), kata_runtime.delivery_guard(
+                    self.state, kata_runtime.Kata.local("sample", 5, "p")):
+                self.fail("changed terminal admitted")
+
+    def test_kenn_assignment_requires_current_authority_and_valid_saved_identity(self):
+        import kata_runtime
+
+        self.enable_kenn()
+        task = {"project": "sample", "project_uid": "p"}
+        with patch.dict(self.cap, project_uid="new"), self.assertRaises(ValueError):
+            kata_runtime.task_project(self.state, "desktop", task)
+        original = self.config.read_bytes()
+        self.config.write_bytes(original.replace(b'HELPER_KATA_PROJECT_UID="p"\n', b''))
+        with self.assertRaises(ValueError):
+            kata_runtime.task_project(self.state, "desktop", task)
+        self.config.write_bytes(original)
+        status.write_json(self.state / "chat-start.json", dict(self.start, target="--invalid"))
+        status.write_json(self.state / "kata-target.json", {"target": "--invalid"})
+        with self.assertRaises(ValueError):
+            kata_runtime.task_project(self.state, "desktop", task)
+
+    def test_kenn_rechecks_observe_access_before_admitting_a_wake(self):
+        self.enable_kenn()
+        self.cap["access"]["observe"] = False
+        self.read()
+        self.assertFalse(self.runs)
+        self.assertFalse(self.sent)
+
     def test_wake_expires_after_lunch_even_if_monitor_paused_disabled_or_deleted(self):
         for change in ("paused", "disabled", "deleted"):
             self.cap["project_pause"] = None
