@@ -603,6 +603,29 @@ class DesktopTests(unittest.TestCase):
                     desktop.validate_kenn(desktop.read_config(conf))
                 self.assertTrue(kata_runtime.configured(conf))
 
+    def test_kenn_playbook_keeps_changed_and_stale_evidence_unconfirmed(self):
+        guide = (desktop.ROOT / "kata-kenn.md").read_text(encoding="utf-8")
+        fixture = {
+            "canonical": {"repository": "acme", "path": "/repo/new", "generation": "new", "head": "new-head"},
+            "handoff": {"repository": "acme", "path": "/repo/old", "generation": "old", "head": "old-head"},
+            "review": {"count": 50, "limit": 50, "range": "last-commit"},
+            "bench": {"tested_head": "old-head", "attempt": "prior"},
+        }
+        changed_checkout = fixture["canonical"]["generation"] != fixture["handoff"]["generation"]
+        complete_review = fixture["review"]["count"] < fixture["review"]["limit"] and fixture["review"]["range"] == "full"
+        current_benchmark = fixture["bench"]["tested_head"] == fixture["canonical"]["head"] and fixture["bench"]["attempt"] == "current"
+        report = []
+        if changed_checkout:
+            report.append("Checkout changed. Verify assignment again.")
+        if not complete_review:
+            report.append("Full review and")
+        if not current_benchmark:
+            report.append("current benchmark results are unconfirmed.")
+        self.assertEqual(" ".join(report),
+                         "Checkout changed. Verify assignment again. Full review and current benchmark results are unconfirmed.")
+        for phrase in ("changed identity", "complete pinned", "result count reaches", "prior attempt", "Open PRs remain incomplete"):
+            self.assertIn(phrase, guide)
+
     def test_kata_status(self):
         real_run = subprocess.run
         calls = []
@@ -729,8 +752,13 @@ class DesktopTests(unittest.TestCase):
                 check("Kata is off")
                 self.assertFalse(calls)
             desktop.field.write_json(state / "chat-start.json", dict(kata=dict(project="acme", runtime="lantern", kenn="1")))
-            with self.subTest("off with a live chat"), patch.object(subprocess, "run", side_effect=AssertionError("unexpected process")):
+            with self.subTest("off with a live chat"), patch.object(desktop, "kata_chat_status", return_value="restart to apply"), \
+                    patch.object(subprocess, "run", side_effect=AssertionError("unexpected process")):
                 check("Kata is off", "restart to apply")
+                self.assertFalse(calls)
+            with self.subTest("off with a malformed receipt"), patch.object(subprocess, "run", side_effect=AssertionError("unexpected process")):
+                (state / "chat-start.json").write_bytes(b"{")
+                check("Kata is off")
                 self.assertFalse(calls)
             (state / "chat-start.json").unlink()
             conf.write_bytes(b'HELPER_KATA_PROJECT="acme"\r\nHELPER_KATA_RUNTIME="lantern"\r\n')

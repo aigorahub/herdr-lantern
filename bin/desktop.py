@@ -490,6 +490,13 @@ def validate_kenn(config):
         raise RuntimeError("HELPER_KATA_KENN must be 1 in desktop Kata record mode")
 
 
+def validate_record_mode(config):
+    mode = config.get("HELPER_KATA_RUNTIME", "")
+    if mode and (mode != "lantern" or not config.get("HELPER_KATA_PROJECT", "").strip()):
+        raise RuntimeError('HELPER_KATA_RUNTIME must be empty or "lantern" with a Kata project')
+    validate_kenn(config)
+
+
 def kata_chat_status(config):
     from kata_runtime import Kata, bound_helper, executable
 
@@ -576,7 +583,7 @@ def kata_command(args):
         return
     if args == ["status"]:
         config = read_settings(conf, inherit_project=True)
-        validate_kenn(config)
+        validate_record_mode(config)
         settings = kata_settings(config)
         project, mode = settings["project"], settings["runtime"]
         label = "herdr-kata monitor" if project.strip() else "off"
@@ -718,7 +725,7 @@ def install_claude_hooks(work: Path, monitor: bool = False) -> None:
 def chat() -> int | None:
     preferences = config_dir().resolve()
     config = read_config(preferences / "helper.conf")
-    validate_kenn(config)
+    validate_record_mode(config)
     state = state_dir()
     record_start(state, "chat", config)
     work = runtime.private_dir(state / "workdir")

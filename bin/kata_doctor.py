@@ -41,7 +41,7 @@ def diagnose(conf, state, ref):
     if config is None:
         return
     try:
-        desktop.validate_kenn(config)
+        desktop.validate_record_mode(config)
     except RuntimeError as exc:
         print("settings: invalid.", exc)
         return
@@ -51,15 +51,11 @@ def diagnose(conf, state, ref):
         if project.strip():
             print("settings: external monitor. Run herdr-kata doctor.")
         else:
-            saved = field.read_json(state / "chat-start.json", {}).get("kata")
-            if isinstance(saved, dict) and saved and saved != settings:
+            if desktop.kata_chat_status(config) == "restart to apply":
                 print("settings: Kata is off. Start a new Lantern chat to apply disabled settings.")
                 print("chat: restart to apply")
             else:
                 print("settings: Kata is off. Use lantern-app kata on --project NAME to enable it.")
-        return
-    if mode != "lantern" or not project.strip():
-        print("settings: invalid. Use lantern-app kata on --project NAME. Other checks skipped.")
         return
     print("settings: Kata record")
     print("Kenn:", "on" if settings.get("kenn") else "off")

@@ -40,29 +40,24 @@ fake_agents=
 argv_dir=
 open_dir=
 elves_tmp=
-kenn_tmp=
 update_dir=
 model_dir=
-trap 'rm -f "$tmp" "$err"; [ -n "$onboard_cli" ] && rm -rf "$onboard_cli"; [ -n "$fake" ] && rm -rf "$fake"; [ -n "$fake_prompt" ] && rm -rf "$fake_prompt"; [ -n "$fake_start" ] && rm -rf "$fake_start"; [ -n "$fake_ws" ] && rm -rf "$fake_ws"; [ -n "$fake_cmd" ] && rm -rf "$fake_cmd"; [ -n "$fake_py" ] && rm -rf "$fake_py"; [ -n "$fake_agents" ] && rm -rf "$fake_agents"; [ -n "$argv_dir" ] && rm -rf "$argv_dir"; [ -n "$open_dir" ] && rm -rf "$open_dir"; [ -n "$elves_tmp" ] && rm -rf "$elves_tmp"; [ -n "$kenn_tmp" ] && rm -rf "$kenn_tmp"; [ -n "$update_dir" ] && rm -rf "$update_dir"; [ -n "$model_dir" ] && rm -rf "$model_dir"' EXIT
+trap 'rm -f "$tmp" "$err"; [ -n "$onboard_cli" ] && rm -rf "$onboard_cli"; [ -n "$fake" ] && rm -rf "$fake"; [ -n "$fake_prompt" ] && rm -rf "$fake_prompt"; [ -n "$fake_start" ] && rm -rf "$fake_start"; [ -n "$fake_ws" ] && rm -rf "$fake_ws"; [ -n "$fake_cmd" ] && rm -rf "$fake_cmd"; [ -n "$fake_py" ] && rm -rf "$fake_py"; [ -n "$fake_agents" ] && rm -rf "$fake_agents"; [ -n "$argv_dir" ] && rm -rf "$argv_dir"; [ -n "$open_dir" ] && rm -rf "$open_dir"; [ -n "$elves_tmp" ] && rm -rf "$elves_tmp"; [ -n "$update_dir" ] && rm -rf "$update_dir"; [ -n "$model_dir" ] && rm -rf "$model_dir"' EXIT
 
 printf '%s\n' 'HELPER_AGENT="devin"' 'HELPER_SPAWN_KIND="claude"' \
     'HELPER_SPAWN_MODEL="cursor grok 4.6 high fast"' \
-    'HELPER_SPAWN_EFFORT="high"' >"$tmp"
+    'HELPER_SPAWN_EFFORT="high"' 'HELPER_KATA_KENN="1"' >"$tmp"
 HELPER_AGENT=""
 HELPER_SPAWN_KIND=""
 HELPER_SPAWN_MODEL=""
 HELPER_SPAWN_EFFORT=""
+HELPER_KATA_KENN=""
 helper_parse_conf "$tmp" || fail "parse good conf"
 [ "$HELPER_AGENT" = devin ] || fail "parsed HELPER_AGENT"
 [ "$HELPER_SPAWN_KIND" = claude ] || fail "parsed HELPER_SPAWN_KIND"
 [ "$HELPER_SPAWN_MODEL" = "cursor grok 4.6 high fast" ] ||
     fail "parsed HELPER_SPAWN_MODEL"
 [ "$HELPER_SPAWN_EFFORT" = high ] || fail "parsed HELPER_SPAWN_EFFORT"
-
-kenn_tmp=$(mktemp)
-printf '%s\n' 'HELPER_KATA_KENN="1"' >"$kenn_tmp"
-HELPER_KATA_KENN=""
-helper_parse_conf "$kenn_tmp" || fail "parse Kenn opt-in"
 [ "$HELPER_KATA_KENN" = 1 ] || fail "parsed Kenn opt-in"
 
 helper_conf_set "$tmp" HELPER_SPAWN_KIND cursor || fail "conf set kind"
