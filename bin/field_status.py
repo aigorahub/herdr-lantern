@@ -1490,11 +1490,11 @@ def main() -> int:
                     return 3 if pending else 0
                 if args.command == "task":
                     row = find_agent(rows, args.pane)
-                    if bound != kata_runtime.task_project(state_dir, binary, task):
-                        raise ValueError("Project changed. Register the task again.")
                     if args.track_history and row.get("desktop_seat") != "":
                         task["history_epoch"] = row["session_epoch"]
                         task["history_started_at"] = datetime.now(timezone.utc).isoformat()
+                    if bound != kata_runtime.task_project(state_dir, binary, task):
+                        raise ValueError("Project changed. Register the task again.")
                     data["tasks"][args.pane] = task
                     data["outcomes"].pop(args.pane, None)
                 else:
