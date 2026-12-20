@@ -1115,6 +1115,12 @@ cat >"$open_dir/bin/codex" <<'EOF'
 printf '%s\n' '{"models":[{"slug":"gpt-6.3-astra","display_name":"GPT-6.3-Astra","visibility":"list","default_reasoning_level":"medium","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"persistent"}],"service_tiers":[],"additional_speed_tiers":[]}]}'
 EOF
 chmod +x "$open_dir/bin/codex"
+cat >"$open_dir/bin/codex.cmd" <<'EOF'
+@echo off
+if not "%1 %2"=="debug models" exit /b 2
+echo {"models":[{"slug":"gpt-6.3-astra","display_name":"GPT-6.3-Astra","visibility":"list","default_reasoning_level":"medium","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"persistent"}],"service_tiers":[],"additional_speed_tiers":[]}]}
+EOF
+chmod +x "$open_dir/bin/codex.cmd"
 STUB_LOG=$open_dir/calls.txt
 export STUB_LOG STUB_WS_EXTRA STUB_WS STUB_WS_LABEL STUB_PANE STUB_PANE_LABEL
 export STUB_OPEN_WS STUB_OPEN_FAIL STUB_PANE_EXTRA STUB_FOCUS_FAIL
