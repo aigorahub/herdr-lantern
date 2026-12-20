@@ -1117,7 +1117,7 @@ class DesktopTests(unittest.TestCase):
             with self.subTest(extra=extra), \
                     patch.object(desktop, "helper_command", return_value=("codex", "codex")), \
                     patch.object(desktop, "codex_route_info",
-                                 return_value=("gpt-6.3-astra", "persistent", "default", "", True)) as resolve:
+                                 return_value=("gpt-6.3-astra", "persistent", "priority", "", True)) as resolve:
                 args = desktop.helper_argv({
                     "HELPER_AGENT": "codex", "HELPER_MODEL": "astra",
                     "HELPER_EXTRA_ARGS": extra,
