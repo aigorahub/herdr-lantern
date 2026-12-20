@@ -1240,6 +1240,9 @@ class MonitorTests(unittest.TestCase):
         lines = [duplicate, json.dumps(self.snapshot("input", extra=float("nan"))),
                  json.dumps(failure(project, "0" * 40)), json.dumps(failure(project, "0" * 64)),
                  json.dumps(failure(cloud, "a" * 40))]
+        cloud["bitbucket_repository_uuid"] = "11111111-1111-4111-8111-111111111111"
+        lines.extend(json.dumps(failure(dict(cloud, platform_repo_id=value), "a" * 40))
+                     for value in (False, 0.0))
         for line in lines:
             with self.subTest(line=line):
                 self.runs.clear()
@@ -1261,6 +1264,12 @@ class MonitorTests(unittest.TestCase):
         self.assertFalse(feed.children)
         self.assertFalse(self.runs)
 
+    def forge_minute(self, feed):
+        with patch.dict(self.home, status={"state": "working"}):
+            for _ in range(6):
+                self.now += 10
+                self.poll_feed(feed)
+
     def test_forge_waits_for_the_original_chat_to_bind_once(self):
         start = self.state / "chat-start.json"
         receipt = {key: self.start[key] for key in ("terminal", "pid", "start")}
@@ -1268,26 +1277,64 @@ class MonitorTests(unittest.TestCase):
         feed = self.forge_feed()
         self.assertFalse(feed.children)
 
-        def minute():
-            with patch.dict(self.home, status={"state": "working"}):
-                for _ in range(6):
-                    self.now += 10
-                    self.poll_feed(feed)
-
         status.write_json(start, self.start)
-        minute()
+        self.forge_minute(feed)
         self.assertEqual(len(feed.children), 1)
         self.emit(feed, self.snapshot("approval"))
         self.wait_for(lambda: self.poll_feed(feed) and self.sent)
         self.report()
 
         status.write_json(start, dict(self.start, created_ms=2))
-        minute()
+        self.forge_minute(feed)
         self.assertIsNotNone(feed.children[0].poll())
         status.write_json(start, self.start)
-        minute()
+        self.forge_minute(feed)
         self.assertEqual(len(feed.children), 1)
         self.assertEqual(len(self.sent), 1)
+
+    def test_forge_bind_between_display_and_observer_start_waits_for_confirmed_uid(self):
+        start = self.state / "chat-start.json"
+        status.write_json(start, {key: self.start[key] for key in ("terminal", "pid", "start")})
+        read = self.desktop.read_state
+
+        def bind_after_read(path):
+            receipt = read(path)
+            if path == start:
+                status.write_json(start, self.start)
+            return receipt
+
+        with patch.object(self.desktop, "read_state", bind_after_read):
+            feed = self.forge_feed()
+        self.assertFalse(feed.children)
+        self.forge_minute(feed)
+        self.assertEqual(len(feed.children), 1)
+        self.assertFalse(self.sent)
+
+    def test_forge_reaps_and_rechecks_the_pinned_project_after_kata_timeout(self):
+        for command in ("health", "projects"):
+            with self.subTest(command=command):
+                feed = self.forge_feed()
+
+                def unavailable(argv, **kwargs):
+                    if argv[:2] == ["kata", command]:
+                        raise subprocess.TimeoutExpired(argv, 1)
+                    return self.command(argv, **kwargs)
+
+                with patch.object(subprocess, "run", unavailable):
+                    self.emit(feed, self.snapshot("input"))
+                    self.wait_for(lambda feed=feed: self.poll_feed(feed) and "unknown: Kata did not answer" in feed.rows)
+                self.assertIsNotNone(feed.children[0].poll())
+                self.assertTrue(feed.children[0].stdout.closed)
+                self.assertTrue(any("Forge" in row for row in self.poll_feed(feed)))
+                self.forge_minute(feed)
+                self.assertEqual(len(feed.children), 2)
+                self.assertFalse(self.sent)
+                self.emit(feed, self.snapshot("input"))
+                self.wait_for(lambda feed=feed: self.poll_feed(feed) and self.sent)
+                self.assertEqual(len(self.sent), 1)
+                feed.close()
+                self.sent.clear()
+                self.runs.clear()
 
     def test_forge_stops_if_the_local_kata_binding_is_lost(self):
         for changed in ("remote", "recreated"):
@@ -1303,7 +1350,8 @@ class MonitorTests(unittest.TestCase):
                 self.assertIsNotNone(feed.children[0].poll())
                 self.assertTrue(feed.children[0].stdout.closed)
                 self.daemon, self.project_uid = "local", "p"
-                self.poll_feed(feed)
+                self.forge_minute(feed)
+                self.assertEqual(len(feed.children), 1)
                 self.assertFalse(self.sent)
                 feed.close()
 

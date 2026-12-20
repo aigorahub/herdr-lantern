@@ -832,10 +832,11 @@ def kata_schedules(state_dir: Path, binary: str, timeout: float, feed=None) -> l
         if feed:
             feed.alerts = kata_runtime.alerts(kata, target) if target else []
         return rows
-    except (OSError, RuntimeError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
+    except (OSError, RuntimeError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError, OverflowError) as exc:
         if kata is None and feed and feed.watching:
             # A changed local profile or project can leave both saved receipts unchanged.
-            feed.close()
+            with feed.forge_lock:
+                feed.forge.binding_failed(exc)
         return ["unknown: Kata did not answer"]
 
 

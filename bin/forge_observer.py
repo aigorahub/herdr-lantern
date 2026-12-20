@@ -56,8 +56,11 @@ def failed_head(failure):
     provider, host = identifier(repo["provider"]), identifier(repo["platform_host"])
     if (provider, host) == ("bitbucket", "bitbucket.org"):
         key = repo["bitbucket_repository_uuid"]
-        if (repo.get("platform_repo_id", 0) != 0 or not isinstance(key, str)
-                or not UUID(key).int or str(UUID(key)) != key):
+        numeric = repo.get("platform_repo_id", 0)
+        if type(numeric) is not int or numeric != 0 or not isinstance(key, str):
+            raise ValueError
+        parsed = UUID(key)
+        if not parsed.int or str(parsed) != key:
             raise ValueError
     else:
         key = positive(repo["platform_repo_id"])
@@ -161,12 +164,17 @@ class ForgeObserver:
             # During that window only accept additions to the original chat receipt.
             if not self.chat.get("target"):
                 self.chat = chat
-                if not chat.get("target") or not uid:
+                if not chat.get("target"):
                     return False
-            if (chat != self.chat or uid != self.uid or uid != chat.get("project_uid")
+            if (chat != self.chat or self.uid != chat.get("project_uid")
                     or project != chat.get("project")
                     or chat["target"] != field.read_json(self.state / "kata-target.json", {}).get("target")):
                 self.close()
+                return False
+            # Binding can complete after kata_display read the unbound launcher receipt.
+            if not uid:
+                if self.minute is not None:
+                    self.close()
                 return False
             return True
         except (OSError, ValueError, RecursionError):
@@ -225,8 +233,21 @@ class ForgeObserver:
             pending, self.pending = self.pending, False
             return pending
 
+    def binding_failed(self, error):
+        transient = (isinstance(error, (OSError, subprocess.TimeoutExpired, kata_runtime.DeadlineExpired))
+                     or isinstance(error, kata_runtime.RequestFailed) and error.exit_code in (7, 8))
+        # Losing Kata must never turn a permanent Forge exit into a retry.
+        if not transient or (self.child and self.child.poll() not in (None, 75)):
+            self.args = None
+        self.stop()
+        self.notice = "Forge unavailable · check the local Kata binding"
+
     def close(self) -> None:
         self.args = None
+        self.stop()
+        self.notice = ""
+
+    def stop(self):
         if self.child:
             if self.child.poll() is None:
                 self.child.terminate()
@@ -238,4 +259,3 @@ class ForgeObserver:
             self.reader.join()
             self.child = self.reader = None
         self.pending = False
-        self.notice = ""
