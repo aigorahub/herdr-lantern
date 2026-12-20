@@ -310,7 +310,7 @@ def reconcile(live: list[dict], previous: dict, now: datetime) -> list[dict]:
     for row in live:
         prior = old.get(row.get("pane_id"), {})
         same_session = all(row.get(key) == prior.get(key) for key in
-                           ("tab_id", "terminal_id", "agent_session", "agent"))
+                           ("tab_id", "terminal_id", "agent_session", "agent", "desktop_seat"))
         epoch = prior.get("work_epoch", 0) if same_session else 0
         if not same_session or (row["raw_status"] == "working" and prior.get("raw_status") != "working"):
             epoch += 1
@@ -426,7 +426,8 @@ def assignment_history(state_dir: Path, pane: str) -> dict:
         return unavailable
     row = matches[0]
     epoch = row.get("session_epoch")
-    if (row.get("has_agent") is not True or not (row.get("terminal_id") or row.get("agent_session"))
+    if (row.get("desktop_seat") == "" or row.get("has_agent") is not True
+            or not (row.get("terminal_id") or row.get("agent_session"))
             or not isinstance(epoch, str) or not epoch.strip()
             or sum(row.get("session_epoch") == epoch for row in rows) != 1):
         return unavailable
@@ -1127,6 +1128,13 @@ def live_field(state_dir: Path, binary: str, timeout: float, now: datetime) -> F
     live = rows_for(tabs, agents, workspaces)
     if any(row["has_agent"] and row["raw_status"] == "unknown" for row in live):
         raise RuntimeError("Missing agent status. Refresh again.")
+    if world is not None:
+        from usage_runtime import digest
+        for row in live:
+            if row["has_agent"]:
+                seat = seat_identity(world, row["pane_id"])
+                # An empty digest distinguishes an unidentified desktop seat from a legacy reader.
+                row["desktop_seat"] = digest(seat) if seat else ""
     rows = reconcile(live, previous, now)
     apply_outcomes(rows, acceptance_state(state_dir))
     home_pane_id = clean(read_json(state_dir / "views.json", {}).get("home_pane_id"))
@@ -1452,7 +1460,7 @@ def main() -> int:
                     row = find_agent(rows, args.pane)
                     if bound != kata_runtime.task_project(state_dir, binary, task):
                         raise ValueError("Project changed. Register the task again.")
-                    if args.track_history:
+                    if args.track_history and row.get("desktop_seat") != "":
                         task["history_epoch"] = row["session_epoch"]
                         task["history_started_at"] = datetime.now(timezone.utc).isoformat()
                     data["tasks"][args.pane] = task

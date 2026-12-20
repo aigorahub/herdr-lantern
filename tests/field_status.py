@@ -899,6 +899,35 @@ class FieldStatusTests(unittest.TestCase):
             status.write_json(path, {"rows": invalid})
             self.assertEqual(run("history", "w3:p1"), {"status": "unavailable"})
 
+    def test_history_desktop_pane_reuse_cannot_transfer_a_review(self):
+        import desktop
+
+        live, run, register, accept = self.history_fixture()
+        agent = live[1][-1]
+        agent.pop("agent_session")
+        agent.pop("completion_seq")
+        server = dict(key="core", lifetime="PRIVATE_FIXTURE")
+        terminal = dict(state="live", created_ms=10)
+        world = desktop.World(server, dict(zip(("tabs", "agents", "workspaces"), live)), {"term3": terminal})
+        with patch.object(desktop, "reads", return_value=True), patch.object(desktop, "read_world", return_value=world):
+            for target, changes in ((terminal, dict(created_ms=11)), (server, dict(lifetime="second")),
+                                    (agent, dict(agent="claude")), (terminal, dict(created_ms=None))):
+                with self.subTest(changes=changes):
+                    token = register("--track-history")
+                    accept(token, "blocked")
+                    self.assertEqual(run("history", "w3:p1")["outcomes"], {"blocked": 1})
+                    before = status.acceptance_state(self.state)["assignment_history"]
+                    target.update(changes)
+                    agent["state_change_seq"] += 1
+                    pending = run("pending", expected=3)
+                    self.assertNotIn("PRIVATE_FIXTURE", json.dumps(pending))
+                    self.assertEqual(run("history", "w3:p1"), {"status": "unavailable"})
+                    fresh = next(row["token"] for row in pending if row["pane_id"] == "w3:p1")
+                    accept(fresh, "incomplete")
+                    self.assertEqual(status.acceptance_state(self.state)["assignment_history"], before)
+            accept(register("--track-history"), "cancelled")
+            self.assertEqual(run("history", "w3:p1"), {"status": "unavailable"})
+
     def test_history_isolation(self):
         live, run, register, accept = self.history_fixture()
         old = register("--track-history")
