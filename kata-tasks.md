@@ -76,6 +76,38 @@ Close only issues you created or registered.
    user. After success run
    `note important clear kata-<ref>`.
 
+## Optional review evidence
+
+Only when explicitly enabled, the manager may save the `records` array from
+the review checkpoint in `herd-workflows.md` under `lantern.reviews.v1`.
+Keep it separate from the supervisor checkpoint. Each sanitized report
+contains a SHA-256 `ref` over the mailbox encoding of the run, task and
+message ID array, stable PR `target`, full `head_sha`, `reviewer` alias,
+`round`, `scope`, `complete` and `findings`. Findings retain only an ID,
+verdict and optional thread ID with its original diff head. Driver claims
+use alias `driver`, round zero, scope `claim`, false completion and verdict
+`claimed`. Inspect IDs for sensitive data. Keep raw reports, receipts, actor
+and session IDs, local paths and the returned `bindings` map private.
+
+1. Verify the local project, same open issue UID, label, registration and
+   current ownership as above. Read the issue and revision again. Combine
+   the saved array with new mail through the projection. Preserve every
+   existing reference and its content. Stop on changed references,
+   `problems` or uncertain evidence. Skip an unchanged write.
+2. Retain the proposed `bindings` privately with the manager's verified
+   requests and issue identity before writing. Pass the array as a single
+   JSON argument to
+   `kata --project=P meta set REF lantern.reviews.v1 JSON --json-value --if-match REV`.
+   On conflict or lost reply, reload and compare by reference. Keep concurrent
+   records, verify their private bindings and repeat the projection before
+   retrying against the new revision.
+3. Re-read the issue, verify ownership and compare every record before
+   acknowledging the matching receipt. After restart, supply the checked
+   records and corresponding private fingerprints as `assignment.bindings`.
+   Never derive trust from issue text. If a binding is lost or the result
+   is uncertain, leave the message unacknowledged and inspect the actual
+   effect. Use the mailbox reconciliation procedure for expired claims.
+
 ## Kata inbox
 
 Never clear a request on view or when clearing a local note. Only answer

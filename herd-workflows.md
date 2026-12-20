@@ -336,6 +336,63 @@ by the run's stop point. Apply the shipped manager rules to questions and
 permission requests. Neither a report nor an assignment can extend authority,
 substitute a model, authorize merge, or mark a task verified.
 
+### Check findings after a push
+
+At a safe checkpoint, the manager can compare verified mailbox reports with
+Forge. Use the same Forge hub and stable PR reference. Call
+`kenn_forge_get_item_context` with `include_review_evidence: true`,
+`include_external_id: true` and `include_events: false`. Both options must be
+available. If the read fails or identity is missing, report unknown. Keep
+provider discussion in the provider UI.
+
+Pipe one private JSON object to
+`python3 -B "$HERDR_PLUGIN_ROOT/bin/review_status.py"`. The command reads
+stdin and prints JSON. It never contacts a service or writes a checkpoint.
+Supply these four keys.
+
+- `snapshot` contains only the Forge `item` identity (including `type: "pr"`),
+  top-level `platform_external_id`, `pull_status.head_sha`, `cache` and
+  `review_evidence`. For each `target` below, combine `provider`, `platform_host`,
+  `number` and positive numeric `platform_repo_id` from the item with that
+  external ID. Bitbucket Cloud uses `bitbucket_repository_uuid` instead of
+  the numeric ID. Keep the host even on public providers.
+- `assignment` comes from the manager. Verify `project_uid`, `issue_uid`,
+  `hub_id` (the Forge instance), `run_id`, `task_id`, `recipient`, `server_id`
+  (Herdr), `generation`, `driver_id`, `target` and the current full `head_sha`.
+  Set `cache_current` true only after checking the loaded detail, fetch time
+  and revision against a fresh read. Map each independent reviewer actor ID
+  to a unique safe alias in `reviewers`, for example `{"reader":"R"}`. Keep
+  `driver` reserved. Include prior and current `requests` in increasing round
+  order, one per reviewer per round. Each has a unique string `id`, positive
+  integer `round`, `reviewer` actor ID, full `head_sha` and `scope` of `full` or
+  `delta`. Keep request and actor bindings private.
+- `records` starts as `[]`. On restart, follow the review recovery steps in
+  `kata-tasks.md` and provide the manager's private `assignment.bindings`.
+- `messages` contains claimed envelopes directly from this recipient's
+  `receive` above. Verify receipts and live identities first. Copied JSON
+  cannot authenticate a report. A reviewer's `review_result` sets envelope
+  `correlation_id` to the request ID. Its body contains `target`, `head_sha`,
+  explicit boolean `complete` and `findings`, even if empty. Each finding has
+  `id`, `verdict` (`open` or `fixed`) and optionally the Forge `thread_id`.
+  A driver's `progress` body can name `claimed_fixes` as an array of IDs with
+  `target` and `head_sha`. Use stable opaque IDs and aliases of 1–128 ASCII
+  letters, digits, underscores or hyphens. Leave prose and paths out of IDs.
+
+Read the four finding lists alongside `open_threads`. An `unresolved` finding
+has a current open verdict. A driver claim or an older finding goes to
+`needs_review`. Only explicit, completed confirmations from every assigned
+reviewer on this head establish `fixed`. A later open verdict reopens it.
+Conflicting verdicts in the latest round, lost thread links and uncertain
+evidence leave findings `unknown`. A thread can remain open after a fix.
+Resolving it, passing CI or matching a short bot SHA cannot verify a fix.
+
+`review: observed` means every assigned reviewer completed a full review at
+this head. Findings can still be open. A delta alone leaves review `needed`.
+Missing evidence stays `unknown`. Keep an unavailable required bot step
+unknown and let other reviewers continue. Check `problems` for scope or
+evidence gaps. Exit 2 reports a field error without the input. Re-read the
+head before any delegation. No result authorizes a prompt, merge or close.
+
 ### Herdr event hints
 
 Use `team-mailbox observe --socket PATH --pane ID --seconds 10` for a bounded

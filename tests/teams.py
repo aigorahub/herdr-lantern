@@ -83,6 +83,267 @@ class Mailbox(unittest.TestCase):
     def receive(self, credential):
         return self.invoke("receive", "--actor", credential, "--limit", "20")
 
+    def review_fixture(self):
+        self.driver = self.actor("driver", "driver", peers=["manager"])
+        self.manager = self.actor("manager", "lantern", peers=["driver", "reader"])
+        self.reader = self.actor("reader", "reviewer", peers=["manager"])
+        self.a, self.b, self.c = "a" * 40, "a" * 7 + "b" * 33, "c" * 40
+        self.target = {
+            "provider": "github",
+            "platform_host": "git.example",
+            "number": 7,
+            "platform_repo_id": 22,
+            "platform_external_id": "PR_7",
+        }
+        self.assignment = {
+            "run_id": "run-a",
+            "task_id": "task-a",
+            "recipient": "manager",
+            "project_uid": "project",
+            "issue_uid": "issue",
+            "hub_id": "hub",
+            "server_id": "server-a",
+            "generation": "1",
+            "driver_id": "driver",
+            "reviewers": {"reader": "R"},
+            "target": self.target,
+            "cache_current": True,
+            "requests": [
+                {
+                    "id": f"q{i}",
+                    "reviewer": "reader",
+                    "head_sha": head,
+                    "round": i,
+                    "scope": "full" if i < 3 else "delta",
+                }
+                for i, head in enumerate((self.a, self.b, self.b), 1)
+            ],
+        }
+        self.thread = {"id": "1", "diff_head_sha": self.a, "resolved": False, "revision": "current"}
+        self.snapshot = {
+            "item": {
+                "type": "pr",
+                "name": "renamed",
+                "provider": "github",
+                "number": 7,
+                "platform_host": "git.example",
+                "platform_repo_id": 22,
+            },
+            "platform_external_id": "PR_7",
+            "cache": {"detail_loaded": True, "detail_fetched_at": "2026-12-19T01:02:03Z"},
+            "review_evidence": {"read_supported": True, "incomplete": False, "threads": [self.thread]},
+        }
+        self.checkout = self.root / "checkout"
+        self.checkout.mkdir()
+        (self.checkout / "tracked").write_text("unchanged")
+        (self.root / "sitecustomize.py").write_text("""
+import os, sys
+
+def observe(name, args):
+    if name in ('subprocess.Popen', 'os.system', 'socket.connect', 'socket.sendto',
+                'os.remove', 'os.rename', 'os.mkdir') or (
+            name == 'open' and args[2] & (os.O_WRONLY | os.O_RDWR | os.O_CREAT | os.O_TRUNC)):
+        print(name, file=sys.stderr)
+
+sys.addaudithook(observe)
+print("observing", file=sys.stderr)
+""")
+
+    def report(self, message_id, request, verdict=None, *, actor=None, complete=True, link=False):
+        finding = {"id": "F", "verdict": verdict, "priority": "P3", "text": "body-marker"}
+        if link:
+            finding["thread_id"] = "1"
+        body = {
+            "target": self.target,
+            "head_sha": self.assignment["requests"][request - 1]["head_sha"],
+            "complete": complete,
+            "findings": [finding] if verdict else [],
+        }
+        self.post(
+            actor or self.reader,
+            self.message(message_id, "manager", "review_result", correlation_id=f"q{request}", body=body),
+        )
+        return self.receive(self.manager)["messages"][0]
+
+    def project(self, head, messages=(), prior=None, *, ok=True):
+        snapshot = dict(
+            self.snapshot,
+            pull_status={
+                "head_sha": head,
+                "ci_status": "failure",
+                "review_decision": "APPROVED",
+                "roborev": "aaaaaaa PASS",
+            },
+        )
+        data = {
+            "snapshot": snapshot,
+            "assignment": dict(self.assignment, head_sha=head),
+            "records": prior["records"] if prior else [],
+            "messages": messages,
+        }
+        if prior:
+            data["assignment"]["bindings"] = prior["bindings"]
+        result = subprocess.run(
+            [sys.executable, "-B", str(ROOT / "bin/review_status.py")],
+            cwd=self.checkout,
+            check=False,
+            env=dict(os.environ, PYTHONPATH=str(self.root)),
+            capture_output=True,
+            input=json.dumps(data),
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(result.returncode, 0 if ok else 2, result.stderr + result.stdout)
+        self.assertEqual(result.stderr.splitlines(), ["observing"])
+        self.assertEqual({p.name: p.read_text() for p in self.checkout.iterdir()}, {"tracked": "unchanged"})
+        for marker in ["body-marker", "session-reader", "server-a", *(m["receipt"] for m in messages)]:
+            self.assertNotIn(marker, result.stdout)
+        return json.loads(result.stdout)
+
+    def test_review_status_after_push(self):
+        self.review_fixture()
+        first = self.report("first", 1, "open", link=True)
+        at_a = self.project(self.a, [first])
+        self.assertEqual(at_a["unresolved"], ["F"])
+        self.thread.update(revision="stale", resolved=True)
+        self.post(
+            self.driver,
+            self.message(
+                "progress",
+                "manager",
+                "progress",
+                body={"target": self.target, "head_sha": self.b, "claimed_fixes": ["F"]},
+            ),
+        )
+        claim = self.project(self.b, self.receive(self.manager)["messages"], at_a)
+        self.assertEqual(claim["needs_review"], ["F"])
+        self.assertEqual(claim["fixed"], [])
+        self.thread.update(resolved=False)
+        fix = self.report("fix", 2, "fixed")
+        confirmed = self.project(self.b, [fix, fix], claim)
+        self.assertEqual(confirmed["fixed"], ["F"])
+        self.assertEqual(confirmed["open_threads"], [self.thread])
+        self.assertEqual(len(confirmed["records"]), 3)
+        self.assertEqual(self.project(self.b, prior=confirmed), confirmed)
+        late = self.project(self.b, [dict(first, message_id="late")], confirmed)
+        self.assertEqual(late["fixed"], ["F"])
+        reopened = self.project(self.b, [self.report("again", 3, "open")], confirmed)
+        self.assertEqual(reopened["unresolved"], ["F"])
+        at_c = self.project(self.c, prior=confirmed)
+        self.assertEqual(at_c["fixed"], [])
+        self.assertEqual(at_c["needs_review"], ["F"])
+        self.assertEqual(at_c["review"], "needed")
+        self.thread.update(diff_head_sha=self.c, revision="current")
+        self.assertEqual(self.project(self.c, prior=confirmed)["unknown"], ["F"])
+        self.snapshot["review_evidence"]["threads"] = []
+        self.assertEqual(self.project(self.b, prior=confirmed)["unknown"], ["F"])
+
+    def test_review_status_wrong_scope(self):
+        self.review_fixture()
+        self.thread.update(revision="stale")
+        fix = self.report("fix", 2, "fixed")
+        for change in (
+            {"task_id": "other"},
+            {"correlation_id": "q1"},
+            {"recipient": "other"},
+            {"sender": dict(fix["sender"], role="helper")},
+            {"sender": dict(fix["sender"], generation="2")},
+            {"sender": dict(fix["sender"], actor_id="stranger")},
+        ):
+            result = self.project(self.b, [dict(fix, **change)])
+            self.assertEqual(result["fixed"], [])
+            self.assertTrue(result["problems"])
+        for key, value in (
+            ("platform_host", "other.example"),
+            ("platform_external_id", "PR_8"),
+            ("platform_repo_id", 8),
+            ("number", 8),
+        ):
+            other = dict(fix["body"], target=dict(self.target, **{key: value}))
+            self.assertEqual(self.project(self.b, [dict(fix, body=other)])["fixed"], [])
+        opened = self.report("conflict", 2, "open")
+        for opposite in [opened, dict(opened, message_id="fix")]:
+            self.assertEqual(self.project(self.b, [fix, opposite])["unknown"], ["F"])
+        confirmed = self.project(self.b, [fix])
+        self.assertEqual(self.project("", prior=confirmed)["unknown"], ["F"])
+        self.assignment["cache_current"] = False
+        self.assertEqual(self.project(self.b, prior=confirmed)["unknown"], ["F"])
+        self.assignment["cache_current"] = True
+        external = self.snapshot.pop("platform_external_id")
+        self.assertEqual(self.project(self.b, prior=confirmed)["unknown"], ["F"])
+        self.snapshot["platform_external_id"] = external
+        uid = self.assignment.pop("issue_uid")
+        self.assertEqual(self.project(self.b, prior=confirmed)["unknown"], ["F"])
+        self.assignment["issue_uid"] = "recycled"
+        self.assertEqual(self.project(self.b, prior=confirmed)["unknown"], ["F"])
+        self.assignment["issue_uid"] = uid
+        self.assignment["hub_id"] = "another-hub"
+        self.assertEqual(self.project(self.b, prior=confirmed)["unknown"], ["F"])
+        self.assignment["hub_id"] = "hub"
+        missing = dict(confirmed, bindings={})
+        self.assertEqual(self.project(self.b, prior=missing)["unknown"], ["F"])
+        confirmed["records"][0]["findings"][0]["id"] = "other"
+        self.assertEqual(self.project(self.b, prior=confirmed)["fixed"], [])
+        malformed = dict(fix, body=dict(fix["body"], complete="body-marker"))
+        self.assertEqual(self.project(self.b, [malformed], ok=False)["error"], "invalid_complete")
+
+    def test_review_status_bound_replay_after_lost_record(self):
+        self.review_fixture()
+        first = self.report("first", 1, "open")
+        prior = self.project(self.a, [first])
+        prior["records"] = []
+        reused = dict(self.report("changed", 1, "fixed"), message_id="first")
+        result = self.project(self.a, [reused], prior)
+        self.assertEqual(result["unknown"], ["F"])
+        self.assertEqual(result["records"], [])
+        self.assertEqual(self.project(self.a, [first], prior)["unresolved"], ["F"])
+
+    def test_review_status_bitbucket_cloud_identity(self):
+        self.review_fixture()
+        uuid = "11111111-2222-3333-4444-555555555555"
+        self.target.update(
+            provider="bitbucket",
+            platform_host="bitbucket.org",
+            bitbucket_repository_uuid=uuid,
+            platform_repo_id=0,
+        )
+        item = self.snapshot["item"]
+        item.update(self.target, bitbucket_repository_uuid="{" + uuid + "}")
+        confirmed = self.project(self.a, [self.report("fix", 1, "fixed")])
+        self.assertEqual(confirmed["fixed"], ["F"])
+        item["platform_repo_id"] = 1
+        self.assertEqual(self.project(self.a, prior=confirmed)["unknown"], ["F"])
+        item.update(platform_repo_id=0, bitbucket_repository_uuid="11111111-2222-3333-4444-555555555556")
+        self.assertEqual(self.project(self.a, prior=confirmed)["unknown"], ["F"])
+
+    def test_review_status_requires_all_assigned_reviewers(self):
+        self.review_fixture()
+        self.thread.update(revision="stale")
+        empty = self.project(self.b, [self.report("empty", 2)])
+        self.assertEqual(self.project(self.b, prior=empty)["review"], "observed")
+        self.assertEqual(self.project(self.b, [self.report("delta", 3)])["review"], "needed")
+        self.assignment["requests"].append(
+            {"id": "other", "round": 3, "head_sha": self.b, "reviewer": "unverified", "scope": "full"}
+        )
+        self.assertEqual(self.project(self.b, prior=empty)["review"], "unknown")
+        self.assignment["requests"].pop()
+        self.snapshot["review_evidence"]["read_supported"] = False
+        self.assertEqual(self.project(self.b, prior=empty)["review"], "unknown")
+        self.snapshot["review_evidence"]["read_supported"] = True
+        other = self.actor("second", "reviewer", peers=["manager"])
+        self.assignment["reviewers"]["second"] = "S"
+        self.assignment["requests"].append(
+            {"id": "q4", "round": 3, "head_sha": self.b, "reviewer": "second", "scope": "full"}
+        )
+        one = self.project(self.b, [self.report("fixed", 2, "fixed")])
+        self.assertEqual(one["needs_review"], ["F"])
+        self.assertEqual(one["review"], "needed")
+        partial = self.report("partial", 4, "fixed", actor=other, complete=False)
+        self.assertEqual(self.project(self.b, [partial], one)["fixed"], [])
+        two = self.project(self.b, [self.report("second", 4, "fixed", actor=other)], one)
+        self.assertEqual(two["fixed"], ["F"])
+        self.assertEqual(two["review"], "observed")
+
     @unittest.skipUnless(os.name == "nt", "Windows native callback path contract")
     def test_windows_callback_paths_round_trip_through_shell(self):
         # Exercise the same conversion used by launch.sh before persisting JSON.
