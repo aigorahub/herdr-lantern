@@ -223,7 +223,9 @@ Check these choices against the live CLI before each seat:
 Codex Astra supports low, medium, high, xhigh, max, ultra, and persistent when
 the live catalog lists it. Its ordinary live default is medium. The Lantern
 coordinator selects persistent only when `HELPER_MODEL` resolves to Astra, no
-`HELPER_EFFORT` is set, and the catalog confirms that capability. Worker and
+`HELPER_EFFORT` is set, the catalog confirms that capability, and
+`HELPER_EXTRA_ARGS` does not select a model, profile, or reasoning effort.
+Unrelated Codex config such as `service_tier` remains compatible. Worker and
 reviewer routes keep the ordinary default. Sol, Terra, and Luna remain
 available only while listed.
 The parser keeps integer generations and distinguishes 5 from 5.1. Cursor

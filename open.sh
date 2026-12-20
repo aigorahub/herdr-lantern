@@ -200,8 +200,8 @@ if [ -n "${HERDR_PLUGIN_CONFIG_DIR:-}" ]; then
         helper_parse_conf "$HERDR_PLUGIN_CONFIG_DIR/helper.conf" 2>/dev/null ||
             conf_ok=
     fi
+    helper_extend_user_path
     if [ -n "$conf_ok" ] && [ -z "$HELPER_AGENT" ]; then
-        helper_extend_user_path
         HELPER_AGENT=$(helper_detect_agent) || HELPER_AGENT=
     fi
     if [ -n "$conf_ok" ]; then
@@ -211,9 +211,15 @@ if [ -n "${HERDR_PLUGIN_CONFIG_DIR:-}" ]; then
             label_effort=$HELPER_EFFORT
             if [ "$HELPER_AGENT" = codex ] && [ -n "$label_model" ] &&
                 [ -z "$label_effort" ]; then
-                label_effort=$(helper_codex_coordinator_effort \
+                label_route=$(helper_codex_coordinator_route \
                     "$plugin_root" "$label_model" "$HELPER_EXTRA_ARGS" 2>/dev/null) ||
-                    label_effort=
+                    label_route=
+                case $label_route in
+                *'|persistent')
+                    label_model=${label_route%%|*}
+                    label_effort=${label_route#*|}
+                    ;;
+                esac
             fi
             tab_label="home · $(helper_chat_identity "$HELPER_AGENT" \
                 "$label_model" "$label_effort" \

@@ -91,11 +91,15 @@ esac
 # Persistent mode is a coordinator default only. An explicit effort remains
 # authoritative, and a missing or stale catalog keeps today's behavior.
 if [ "$HELPER_AGENT" = codex ] && [ -n "$HELPER_MODEL" ] && [ -z "$HELPER_EFFORT" ]; then
-    _helper_coordinator_effort=$(helper_codex_coordinator_effort \
+    _helper_coordinator_route=$(helper_codex_coordinator_route \
         "$plugin_root" "$HELPER_MODEL" "$HELPER_EXTRA_ARGS" 2>/dev/null) ||
-        _helper_coordinator_effort=
-    [ "$_helper_coordinator_effort" = persistent ] &&
-        HELPER_EFFORT=$_helper_coordinator_effort
+        _helper_coordinator_route=
+    case $_helper_coordinator_route in
+    *'|persistent')
+        HELPER_MODEL=${_helper_coordinator_route%%|*}
+        HELPER_EFFORT=${_helper_coordinator_route#*|}
+        ;;
+    esac
 fi
 
 helper_bin=$HELPER_AGENT
@@ -448,9 +452,11 @@ $onboard_note
   \`grok-4.5\`. Codex interactive and review
   use the live Codex route for the configured Astra coordinator. Lantern adds
   persistent only when \`HELPER_MODEL\` resolves to Astra, no explicit
-  \`HELPER_EFFORT\` is set, and the catalog advertises it. Worker and reviewer
-  \`model-route codex default\` calls keep the catalog default. Fast stays off
-  with the explicit normal service tier. Pass
+  \`HELPER_EFFORT\` is set, the catalog advertises it, and
+  \`HELPER_EXTRA_ARGS\` does not select a model, profile, or reasoning effort.
+  Worker and reviewer \`model-route codex default\` calls keep the catalog
+  default. Unrelated Codex config such as \`service_tier\` remains compatible.
+  Fast stays off with the explicit normal service tier. Pass
   \`--dangerously-bypass-approvals-and-sandbox\` on every start, resume,
   fork, and review. Do not seat Codex with only \`-a never -s danger-full-access\`;
   the TUI can still ask. The herdr wrapper puts the Codex flag immediately
@@ -661,7 +667,8 @@ $onboard_note
   consumes private --thinking-level and native settings interpolation;
   never pass a native --effort. Controller capability checks do not prove
   the target shell PATH. Read docs/gemini-routing.md for the owner contract.
-- Live models: Astra supports low, medium, high, xhigh, max, ultra. Codex
+- Live models: Astra supports low, medium, high, xhigh, max, ultra, and
+  persistent when the catalog advertises it. Codex
   also lists gpt-6-sol and gpt-6-luna. Bare gpt-6 is ambiguous: ask for
   Astra, Sol, or Luna. Bare sol and bare luna are ambiguous between
   generation 6 and 5.6. Never silently pick GPT-5.6 or GPT-5.5. There is

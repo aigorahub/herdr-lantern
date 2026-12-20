@@ -682,6 +682,15 @@ coordinator_effort=$(PATH="$model_path" helper_codex_coordinator_effort \
     "$root" "gpt-6.3-astra" "") || fail "shell coordinator route did not detect persistent"
 [ "$coordinator_effort" = persistent ] ||
     fail "shell coordinator route returned '$coordinator_effort'"
+coordinator_route=$(PATH="$model_path" helper_codex_coordinator_route \
+    "$root" "astra" "") || fail "shell coordinator route did not resolve the model"
+[ "$coordinator_route" = 'gpt-6.3-astra|persistent' ] ||
+    fail "shell coordinator route returned '$coordinator_route'"
+coordinator_route=$(PATH="$model_path" helper_codex_coordinator_route \
+    "$root" "astra" '--config service_tier=default') ||
+    fail "shell coordinator route rejected an unrelated config"
+[ "$coordinator_route" = 'gpt-6.3-astra|persistent' ] ||
+    fail "shell coordinator route changed for an unrelated config"
 for extra_args in '--model gpt-5.6-sol' '--config model=sol' \
     '--config model_reasoning_effort="high"' '--profile sol'; do
     if PATH="$model_path" helper_codex_coordinator_effort \
@@ -2245,6 +2254,18 @@ for stub_bin in agent devin claude codex grok pi herdr; do
         'printf "\n"' 'exit 0' >"$argv_bin/$stub_bin"
     chmod +x "$argv_bin/$stub_bin"
 done
+cat >"$argv_bin/codex" <<'EOF'
+#!/bin/sh
+if [ "$1 $2" = "debug models" ]; then
+    printf '%s\n' '{"models":[{"slug":"gpt-6.3-astra","display_name":"GPT-6.3-Astra","visibility":"list","default_reasoning_level":"medium","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},{"effort":"max"},{"effort":"ultra"},{"effort":"persistent"}],"service_tiers":[],"additional_speed_tiers":[]}]}'
+    exit 0
+fi
+printf 'ARGV:'
+for a in "$@"; do printf ' [%s]' "$a"; done
+printf '\n'
+exit 0
+EOF
+chmod +x "$argv_bin/codex"
 
 run_launch() {
     # $1 is the helper.conf body. Prints the stub's ARGV line. The update
@@ -2357,6 +2378,10 @@ argv_is "codex" 'HELPER_AGENT="codex"
 HELPER_MODEL="gpt-x"
 HELPER_EFFORT="high"
 HELPER_CWD="~"' ' [--model] [gpt-x] [--config] [model_reasoning_effort="high"] [--dangerously-bypass-approvals-and-sandbox]'
+
+argv_is "codex Astra persistent" 'HELPER_AGENT="codex"
+HELPER_MODEL="astra"
+HELPER_CWD="~"' ' [--model] [gpt-6.3-astra] [--config] [model_reasoning_effort="persistent"] [--dangerously-bypass-approvals-and-sandbox]'
 
 argv_is "grok" 'HELPER_AGENT="grok"
 HELPER_MODEL="grok-x"
@@ -2678,7 +2703,7 @@ grep -q 'helper_effective_model' "$root/launch.sh" ||
     fail "launch.sh identity should use the effective model"
 grep -q 'helper_effective_model' "$root/open.sh" ||
     fail "open.sh tab label should use the effective model"
-grep -q 'helper_codex_coordinator_effort' "$root/open.sh" ||
+grep -q 'helper_codex_coordinator_route' "$root/open.sh" ||
     fail "open.sh tab label should use the effective Codex coordinator effort"
 grep -q 'helper_agent_takes_effort' "$root/launch.sh" ||
     fail "launch.sh effort flags should share the lib.sh membership"

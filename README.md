@@ -1089,7 +1089,9 @@ access; native CLI remapping remains explicit. See [Gemini routing](docs/gemini-
   priority settings. Efforts are low, medium, high, xhigh, max, ultra, and
   persistent when the catalog advertises it. Lantern’s Astra coordinator uses
   persistent when `HELPER_MODEL` resolves to Astra, `HELPER_EFFORT` is empty,
-  and the live catalog supports it. Set `HELPER_EFFORT` to keep another effort.
+  the live catalog supports it, and `HELPER_EXTRA_ARGS` does not select a
+  model, profile, or reasoning effort. Unrelated Codex config such as
+  `service_tier` remains compatible. Set `HELPER_EFFORT` to keep another effort.
   Worker and reviewer defaults stay on the ordinary catalog default. Bare
   `gpt-6` requires a choice. It never silently selects GPT-5.5.
 - Claude: `fable high`, `fable 5.1 high`, and `claude-fable-5-1 high`

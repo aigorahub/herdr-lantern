@@ -498,15 +498,42 @@ helper_agent_takes_effort() {
 
 helper_codex_extra_args_choose_model_or_effort() {
     # Return true when extra args can replace the configured model, profile,
-    # or effort. A profile/config file may select any of those indirectly.
+    # or effort. Unrelated -c/--config settings remain compatible with the
+    # coordinator default.
     set -f
+    _helper_ce_prev=
     for _helper_ce_token in $1; do
         case $_helper_ce_token in
         --model | -m | --model=* | -m=* | \
-        --config | -c | --config=* | -c=* | \
         --profile | -p | --profile=* | -p=* | *model_reasoning_effort*)
             set +f
             return 0
+            ;;
+        --config | -c)
+            _helper_ce_prev=config
+            ;;
+        --config=* | -c=*)
+            _helper_ce_key=${_helper_ce_token#*=}
+            _helper_ce_key=${_helper_ce_key%%=*}
+            case $_helper_ce_key in
+            model | model_reasoning_effort | profile)
+                set +f
+                return 0
+                ;;
+            esac
+            _helper_ce_prev=
+            ;;
+        *)
+            if [ "$_helper_ce_prev" = config ]; then
+                _helper_ce_key=${_helper_ce_token%%=*}
+                case $_helper_ce_key in
+                model | model_reasoning_effort | profile)
+                    set +f
+                    return 0
+                    ;;
+                esac
+                _helper_ce_prev=
+            fi
             ;;
         esac
     done
@@ -514,7 +541,7 @@ helper_codex_extra_args_choose_model_or_effort() {
     return 1
 }
 
-helper_codex_coordinator_effort() {
+helper_codex_coordinator_route() {
     # $1 is the Lantern checkout, $2 is the configured Codex model or phrase,
     # and $3 is extra CLI args. A catalog failure leaves today's default.
     _helper_cc_root=$1
@@ -533,11 +560,22 @@ helper_codex_coordinator_effort() {
         # model-route emits compact JSON: require the resolved model too,
         # rather than trusting an effort string from an indirect profile.
         case $_helper_cc_route in
-        *\"model\":\"*astra*\"*) printf '%s' persistent; return 0 ;;
+        *\"model\":\"*astra*\"*)
+            _helper_cc_resolved_model=${_helper_cc_route#*'"model":"'}
+            _helper_cc_resolved_model=${_helper_cc_resolved_model%%'"'*}
+            [ -n "$_helper_cc_resolved_model" ] || return 1
+            printf '%s|persistent' "$_helper_cc_resolved_model"
+            return 0
+            ;;
         esac
         ;;
     esac
     return 1
+}
+
+helper_codex_coordinator_effort() {
+    _helper_cc_result=$(helper_codex_coordinator_route "$@") || return 1
+    printf '%s' "${_helper_cc_result#*|}"
 }
 
 helper_effective_flag() {

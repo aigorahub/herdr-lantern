@@ -631,10 +631,10 @@ def helper_command(config: dict[str, str]) -> tuple[str, str]:
     return kind, binary
 
 
-def codex_coordinator_effort(model: str) -> str:
-    """Use persistent only when the live Astra catalog advertises it."""
+def codex_coordinator_route(model: str) -> tuple[str, str]:
+    """Return the canonical Astra model and persistent effort when confirmed."""
     if not model:
-        return ""
+        return "", ""
     try:
         result = subprocess.run(
             native_command([
@@ -651,16 +651,18 @@ def codex_coordinator_effort(model: str) -> str:
             check=False,
         )
         if result.returncode:
-            return ""
+            return "", ""
         route = json.loads(result.stdout)
     except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError, AttributeError):
-        return ""
+        return "", ""
     model_id = str(route.get("model", "")).lower()
-    return "persistent" if (
+    if (
         route.get("kind") == "codex"
         and "astra" in model_id
         and route.get("effort") == "persistent"
-    ) else ""
+    ):
+        return str(route["model"]), "persistent"
+    return "", ""
 
 
 def codex_extra_args_choose_model_or_effort(value: str) -> bool:
@@ -668,17 +670,38 @@ def codex_extra_args_choose_model_or_effort(value: str) -> bool:
         tokens = shlex.split(value)
     except ValueError:
         return True
-    for token in tokens:
-        if token in {"--model", "-m", "--config", "-c", "--profile", "-p"} or token.startswith(
-            ("--model=", "-m=", "--config=", "-c=", "--profile=")
+    config_keys = {"model", "model_reasoning_effort", "profile"}
+    for index, token in enumerate(tokens):
+        if token in {"--model", "-m", "--profile", "-p"} or token.startswith(
+            ("--model=", "-m=", "--profile=")
         ):
             return True
         if "model_reasoning_effort" in token:
             return True
+        if token in {"--config", "-c"}:
+            if index + 1 >= len(tokens):
+                return True
+            if tokens[index + 1].split("=", 1)[0] in config_keys:
+                return True
+        elif token.startswith(("--config=", "-c=")):
+            key = token.split("=", 1)[1].split("=", 1)[0]
+            if key in config_keys:
+                return True
     return False
 
 
+def validate_helper_config(config: dict[str, str]) -> None:
+    permission = config.get("HELPER_PERMISSION") or "smart"
+    if permission not in {"auto", "accept-edits", "smart", "dangerous"}:
+        raise RuntimeError("Invalid HELPER_PERMISSION")
+    try:
+        shlex.split(config.get("HELPER_EXTRA_ARGS", ""))
+    except ValueError as error:
+        raise RuntimeError("Invalid HELPER_EXTRA_ARGS") from error
+
+
 def helper_argv(config: dict[str, str], prompt: str) -> list[str]:
+    validate_helper_config(config)
     kind, binary = helper_command(config)
     args = [binary]
     model, effort = config.get("HELPER_MODEL", ""), config.get("HELPER_EFFORT", "")
@@ -690,7 +713,9 @@ def helper_argv(config: dict[str, str], prompt: str) -> list[str]:
         and not effort
         and not codex_extra_args_choose_model_or_effort(config.get("HELPER_EXTRA_ARGS", ""))
     ):
-        effort = codex_coordinator_effort(model)
+        resolved_model, effort = codex_coordinator_route(model)
+        if effort:
+            model = resolved_model
     if kind == "pi" and config.get("HELPER_PROVIDER"):
         args += ["--provider", config["HELPER_PROVIDER"]]
     if model and kind != "devin":
@@ -702,8 +727,6 @@ def helper_argv(config: dict[str, str], prompt: str) -> list[str]:
         elif kind == "codex":
             args += ["--config", f'model_reasoning_effort="{effort}"']
     permission = config.get("HELPER_PERMISSION") or "smart"
-    if permission not in {"auto", "accept-edits", "smart", "dangerous"}:
-        raise RuntimeError("Invalid HELPER_PERMISSION")
     # Keep the legacy helper's policy. Claude and Grok use their own saved
     # settings; Codex retains the established orchestration launch flags.
     if kind == "codex":
@@ -1257,6 +1280,7 @@ def open_home() -> dict:
             notices = ensure_views(record, state)
             notices.extend(tab_copy.auto_enable_tab_copy(state, run, app, APP))
             return {"terminal": home["address"], "reused": True, "notices": notices}
+        validate_helper_config(config)
         helper_binary = helper_command(config)[1]
         if home:
             labels = [HC, "label", home["address"], "lantern.desktop=", "lantern.instance=", "lantern.helper="]
