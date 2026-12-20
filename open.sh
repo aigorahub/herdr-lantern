@@ -200,16 +200,51 @@ if [ -n "${HERDR_PLUGIN_CONFIG_DIR:-}" ]; then
         helper_parse_conf "$HERDR_PLUGIN_CONFIG_DIR/helper.conf" 2>/dev/null ||
             conf_ok=
     fi
+    helper_extend_user_path
     if [ -n "$conf_ok" ] && [ -z "$HELPER_AGENT" ]; then
-        helper_extend_user_path
         HELPER_AGENT=$(helper_detect_agent) || HELPER_AGENT=
     fi
     if [ -n "$conf_ok" ]; then
         case $HELPER_AGENT in
         codex | claude | grok | devin | agent | cursor | pi)
+            label_model=$(helper_effective_model "$HELPER_MODEL" "$HELPER_EXTRA_ARGS")
+            label_effort=$HELPER_EFFORT
+            if [ "$HELPER_AGENT" = codex ] && [ -n "$label_model" ]; then
+                helper_codex_extra_args_overrides "$HELPER_EXTRA_ARGS" || true
+                if [ "$_helper_ce_model_override" != 1 ]; then
+                    _helper_label_coordinator=0
+                    if [ -z "$label_effort" ] &&
+                        [ "$_helper_ce_effort_override" != 1 ]; then
+                        _helper_label_coordinator=1
+                    fi
+                    _helper_label_ignore_effort=0
+                    [ -n "$label_effort" ] ||
+                        [ "$_helper_ce_effort_override" = 1 ] &&
+                        _helper_label_ignore_effort=1
+                    _helper_label_ignore_fast=0
+                    [ "$_helper_ce_tier_override" = 1 ] &&
+                        _helper_label_ignore_fast=1
+                    label_route=$(helper_codex_route \
+                        "$plugin_root" "$label_model" "$HELPER_EXTRA_ARGS" \
+                        "$_helper_label_coordinator" "$_helper_label_ignore_effort" \
+                        "$_helper_label_ignore_fast" 2>/dev/null) || label_route=
+                    case $label_route in
+                    *'|'*'|'*)
+                        label_model=${label_route%%|*}
+                        label_route=${label_route#*|}
+                        label_route=${label_route#*|}
+                        label_route=${label_route#*|}
+                        label_coordinator_effort=${label_route%%|*}
+                        if [ -n "$label_coordinator_effort" ]; then
+                            label_effort=$label_coordinator_effort
+                        fi
+                        ;;
+                    esac
+                fi
+            fi
             tab_label="home · $(helper_chat_identity "$HELPER_AGENT" \
-                "$(helper_effective_model "$HELPER_MODEL" "$HELPER_EXTRA_ARGS")" \
-                "$HELPER_EFFORT" "$(helper_effective_flag provider "$HELPER_PROVIDER" "$HELPER_EXTRA_ARGS")")"
+                "$label_model" "$label_effort" \
+                "$(helper_effective_flag provider "$HELPER_PROVIDER" "$HELPER_EXTRA_ARGS")")"
             ;;
         esac
     fi

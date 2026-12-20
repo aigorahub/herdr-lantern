@@ -28,12 +28,14 @@ route = load("model_route", "model-route.py")
 preflight = load("model_preflight", "model-preflight.py")
 
 
-def codex_catalog(fast=False):
+def codex_catalog(fast=False, persistent=False):
+    efforts = ("low", "medium", "high", "xhigh", "max", "ultra")
+    if persistent:
+        efforts += ("persistent",)
     return json.dumps({"models": [
         {"slug": "gpt-6-astra", "display_name": "GPT-6-Astra", "visibility": "list",
          "default_reasoning_level": "medium",
-         "supported_reasoning_levels": [{"effort": level} for level in
-                                        ("low", "medium", "high", "xhigh", "max", "ultra")],
+         "supported_reasoning_levels": [{"effort": level} for level in efforts],
          "service_tiers": [{"id": "live-fast", "name": "Fast"}] if fast else [],
          "additional_speed_tiers": ["fast"] if fast else []},
         {"slug": "gpt-5.5", "display_name": "GPT-5.5", "visibility": "list",
@@ -96,6 +98,52 @@ class Models(unittest.TestCase):
             for phrase in ("astra minimal", "astra none", "astra low high"):
                 with self.assertRaises(route.RouteError):
                     route.codex_route(phrase)
+
+    def test_astra_persistent_and_coordinator_default_are_catalog_gated(self):
+        catalog = json.loads(codex_catalog(persistent=True))
+        catalog["models"][1]["supported_reasoning_levels"] = [
+            {"effort": "medium"}, {"effort": "persistent"}
+        ]
+        with patch.object(route, "run_catalog", return_value=json.dumps(catalog)):
+            self.assertEqual(route.codex_route("astra persistent")["effort"], "persistent")
+            self.assertEqual(route.codex_route("default", coordinator=True)["effort"], "persistent")
+            self.assertEqual(route.codex_route("default", coordinator=True)["coordinator_effort"], "persistent")
+            self.assertEqual(route.codex_route("astra high", coordinator=True)["effort"], "high")
+            self.assertEqual(route.codex_route("astra high", coordinator=True)["coordinator_effort"], "high")
+            self.assertEqual(route.codex_route("gpt-5.5", coordinator=True)["effort"], "medium")
+            self.assertEqual(route.codex_route("gpt-5.5", coordinator=True)["coordinator_effort"], "")
+
+        with patch.object(route, "run_catalog", return_value=codex_catalog()):
+            self.assertEqual(route.codex_route("default", coordinator=True)["effort"], "medium")
+
+    def test_codex_explicit_overrides_can_ignore_superseded_phrase_settings(self):
+        with patch.object(route, "run_catalog", return_value=codex_catalog()):
+            result = route.codex_route("astra persistent", ignore_effort=True)
+            self.assertEqual(result["model"], "gpt-6-astra")
+            self.assertEqual(result["effort"], "medium")
+            self.assertFalse(result["fast"])
+            result = route.codex_route("astra fast", ignore_fast=True)
+            self.assertEqual(result["model"], "gpt-6-astra")
+            self.assertEqual(result["service_tier"], "default")
+            self.assertFalse(result["fast"])
+
+    def test_non_astra_persistent_default_is_not_a_coordinator_override(self):
+        catalog = json.loads(codex_catalog())
+        catalog["models"][1]["default_reasoning_level"] = "persistent"
+        catalog["models"][1]["supported_reasoning_levels"].append({"effort": "persistent"})
+        with patch.object(route, "run_catalog", return_value=json.dumps(catalog)):
+            result = route.codex_route("gpt-5.5", coordinator=True)
+        self.assertEqual(result["effort"], "persistent")
+        self.assertEqual(result["coordinator_effort"], "")
+
+    def test_astra_without_default_or_persistent_keeps_empty_effort(self):
+        catalog = json.loads(codex_catalog())
+        catalog["models"][0].pop("default_reasoning_level")
+        with patch.object(route, "run_catalog", return_value=json.dumps(catalog)):
+            result = route.codex_route("astra", coordinator=True)
+        self.assertEqual(result["model"], "gpt-6-astra")
+        self.assertIsNone(result["effort"])
+        self.assertEqual(result["coordinator_effort"], "")
 
     def test_gpt6_sol_and_luna_need_a_generation(self):
         catalog = json.dumps({"models": [

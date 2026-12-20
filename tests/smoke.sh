@@ -530,7 +530,7 @@ cat >"$model_dir/codex" <<'EOF'
 #!/bin/sh
 [ "$1 $2" = "debug models" ] || exit 2
 cat <<'JSON'
-{"models":[{"slug":"gpt-5.6-sol","display_name":"GPT-5.6-Sol","visibility":"list","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},{"effort":"max"}],"service_tiers":[{"id":"priority","name":"Fast"}],"additional_speed_tiers":["fast"]},{"slug":"gpt-5.6-terra","display_name":"GPT-5.6-Terra","visibility":"list","supported_reasoning_levels":[{"effort":"high"}],"service_tiers":[],"additional_speed_tiers":[]},{"slug":"gpt-5.6-luna","display_name":"GPT-5.6-Luna","visibility":"list","supported_reasoning_levels":[{"effort":"high"}],"service_tiers":[],"additional_speed_tiers":["fast"]}]}
+{"models":[{"slug":"gpt-6.3-astra","display_name":"GPT-6.3-Astra","visibility":"list","default_reasoning_level":"medium","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},{"effort":"max"},{"effort":"ultra"},{"effort":"persistent"}],"service_tiers":[],"additional_speed_tiers":[]},{"slug":"gpt-5.6-sol","display_name":"GPT-5.6-Sol","visibility":"list","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},{"effort":"max"}],"service_tiers":[{"id":"priority","name":"Fast"}],"additional_speed_tiers":["fast"]},{"slug":"gpt-5.6-terra","display_name":"GPT-5.6-Terra","visibility":"list","supported_reasoning_levels":[{"effort":"high"}],"service_tiers":[],"additional_speed_tiers":[]},{"slug":"gpt-5.6-luna","display_name":"GPT-5.6-Luna","visibility":"list","supported_reasoning_levels":[{"effort":"high"}],"service_tiers":[],"additional_speed_tiers":["fast"]}]}
 JSON
 EOF
 cat >"$model_dir/agent" <<'EOF'
@@ -598,7 +598,7 @@ EOF
 cat >"$model_dir/codex.cmd" <<'EOF'
 @echo off
 if not "%1 %2"=="debug models" exit /b 2
-echo {"models":[{"slug":"gpt-5.6-sol","display_name":"GPT-5.6-Sol","visibility":"list","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},{"effort":"max"}],"service_tiers":[{"id":"priority","name":"Fast"}],"additional_speed_tiers":["fast"]},{"slug":"gpt-5.6-terra","display_name":"GPT-5.6-Terra","visibility":"list","supported_reasoning_levels":[{"effort":"high"}],"service_tiers":[],"additional_speed_tiers":[]},{"slug":"gpt-5.6-luna","display_name":"GPT-5.6-Luna","visibility":"list","supported_reasoning_levels":[{"effort":"high"}],"service_tiers":[],"additional_speed_tiers":["fast"]}]}
+echo {"models":[{"slug":"gpt-6.3-astra","display_name":"GPT-6.3-Astra","visibility":"list","default_reasoning_level":"medium","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},{"effort":"max"},{"effort":"ultra"},{"effort":"persistent"}],"service_tiers":[],"additional_speed_tiers":[]},{"slug":"gpt-5.6-sol","display_name":"GPT-5.6-Sol","visibility":"list","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},{"effort":"max"}],"service_tiers":[{"id":"priority","name":"Fast"}],"additional_speed_tiers":["fast"]},{"slug":"gpt-5.6-terra","display_name":"GPT-5.6-Terra","visibility":"list","supported_reasoning_levels":[{"effort":"high"}],"service_tiers":[],"additional_speed_tiers":[]},{"slug":"gpt-5.6-luna","display_name":"GPT-5.6-Luna","visibility":"list","supported_reasoning_levels":[{"effort":"high"}],"service_tiers":[],"additional_speed_tiers":["fast"]}]}
 EOF
 cat >"$model_dir/agent.cmd" <<'EOF'
 @echo off
@@ -667,6 +667,60 @@ codex_route=$(run_model_route codex \
     "5.6 sol high fast") || fail "Codex spoken model route"
 printf '%s\n' "$codex_route" | grep -qF '"argv":["-m","gpt-5.6-sol","-c","model_reasoning_effort=\"high\"","-c","service_tier=\"priority\""]' ||
     fail "5.6 sol high fast did not become separate Codex argv"
+astra_persistent=$(run_model_route --coordinator codex \
+    "astra persistent") || fail "Codex persistent Astra route"
+printf '%s\n' "$astra_persistent" | grep -qF '"effort":"persistent"' ||
+    fail "Astra persistent route did not preserve the advertised effort"
+astra_default=$(run_model_route --coordinator codex default) ||
+    fail "Codex coordinator default route"
+printf '%s\n' "$astra_default" | grep -qF '"effort":"persistent"' ||
+    fail "Codex coordinator default did not select persistent Astra"
+worker_default=$(run_model_route codex default) || fail "Codex worker default route"
+printf '%s\n' "$worker_default" | grep -qF '"effort":"medium"' ||
+    fail "Codex worker default changed from the catalog default"
+coordinator_effort=$(PATH="$model_path" helper_codex_coordinator_effort \
+    "$root" "gpt-6.3-astra" "") || fail "shell coordinator route did not detect persistent"
+[ "$coordinator_effort" = persistent ] ||
+    fail "shell coordinator route returned '$coordinator_effort'"
+coordinator_route=$(PATH="$model_path" helper_codex_coordinator_route \
+    "$root" "astra" "") || fail "shell coordinator route did not resolve the model"
+[ "$coordinator_route" = 'gpt-6.3-astra|persistent|default|persistent|false' ] ||
+    fail "shell coordinator route returned '$coordinator_route'"
+coordinator_route=$(PATH="$model_path" helper_codex_coordinator_route \
+    "$root" "astra" '--config service_tier=default') ||
+    fail "shell coordinator route rejected an unrelated config"
+[ "$coordinator_route" = 'gpt-6.3-astra|persistent|default|persistent|false' ] ||
+    fail "shell coordinator route changed for an unrelated config"
+ordinary_route=$(PATH="$model_path" helper_codex_route \
+    "$root" "astra" "" 0) || fail "shell ordinary route did not resolve the model"
+[ "$ordinary_route" = 'gpt-6.3-astra|medium|default||false' ] ||
+    fail "shell ordinary route returned '$ordinary_route'"
+sol_route=$(PATH="$model_path" helper_codex_route \
+    "$root" "sol" "" 0) || fail "shell null-effort route did not resolve the model"
+[ "$sol_route" = 'gpt-5.6-sol||default||false' ] ||
+    fail "shell null-effort route returned '$sol_route'"
+override_effort_route=$(PATH="$model_path" helper_codex_route \
+    "$root" "astra persistent" "" 0 1 0) ||
+    fail "shell route did not ignore a superseded phrase effort"
+[ "$override_effort_route" = 'gpt-6.3-astra|medium|default||false' ] ||
+    fail "shell effort override route returned '$override_effort_route'"
+override_fast_route=$(PATH="$model_path" helper_codex_route \
+    "$root" "astra fast" "" 0 0 1) ||
+    fail "shell route did not ignore a superseded Fast phrase"
+[ "$override_fast_route" = 'gpt-6.3-astra|medium|default||false' ] ||
+    fail "shell Fast override route returned '$override_fast_route'"
+for extra_args in '--model gpt-5.6-sol' '-mwork' '-pwork' \
+    '--config model=sol' '-cmodel=sol' \
+    '--config model_reasoning_effort="high"' '-cmodel_reasoning_effort=high' \
+    '--profile sol'; do
+    if PATH="$model_path" helper_codex_coordinator_effort \
+        "$root" "gpt-6.3-astra" "$extra_args" >/dev/null; then
+        fail "shell coordinator route ignored extra args: $extra_args"
+    fi
+done
+if PATH="$model_path" helper_codex_coordinator_effort "$root" "" "" >/dev/null; then
+    fail "shell coordinator route assumed Astra for an empty model"
+fi
 cursor_route=$(run_model_route cursor \
     "5.6 sol high fast") || fail "Cursor spoken model route"
 printf '%s\n' "$cursor_route" | grep -qF '"argv":["--model","gpt-5.6-sol-high-fast"]' ||
@@ -1064,9 +1118,30 @@ esac
 exit 0
 EOF
 chmod +x "$open_dir/herdr"
+mkdir -p "$open_dir/bin"
+cat >"$open_dir/bin/codex" <<'EOF'
+#!/bin/sh
+[ "$1 $2" = "debug models" ] || exit 2
+printf '%s\n' '{"models":[{"slug":"gpt-6.3-astra","display_name":"GPT-6.3-Astra","visibility":"list","default_reasoning_level":"medium","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"persistent"}],"service_tiers":[],"additional_speed_tiers":[]}]}'
+EOF
+chmod +x "$open_dir/bin/codex"
+cat >"$open_dir/bin/codex.cmd" <<'EOF'
+@echo off
+if not "%1 %2"=="debug models" exit /b 2
+echo {"models":[{"slug":"gpt-6.3-astra","display_name":"GPT-6.3-Astra","visibility":"list","default_reasoning_level":"medium","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"persistent"}],"service_tiers":[],"additional_speed_tiers":[]}]}
+EOF
+chmod +x "$open_dir/bin/codex.cmd"
+open_home=$open_dir/home
+mkdir -p "$open_home/.local/bin"
+cp "$open_dir/bin/codex" "$open_home/.local/bin/codex"
+cp "$open_dir/bin/codex.cmd" "$open_home/.local/bin/codex.cmd"
 STUB_LOG=$open_dir/calls.txt
 export STUB_LOG STUB_WS_EXTRA STUB_WS STUB_WS_LABEL STUB_PANE STUB_PANE_LABEL
 export STUB_OPEN_WS STUB_OPEN_FAIL STUB_PANE_EXTRA STUB_FOCUS_FAIL
+OPEN_PATH_PREFIX=
+export OPEN_PATH_PREFIX
+OPEN_HOME=
+export OPEN_HOME
 STUB_FOCUS_FAIL=
 STUB_WS_EXTRA=
 STUB_WS=
@@ -1086,6 +1161,8 @@ reset_open() {
 run_open() {
     # OPEN_CONF_DIR is empty for most cases: open.sh treats a missing config
     # directory as "no conf" and the tab label stays plain home.
+    HOME="${OPEN_HOME:-$HOME}" \
+    PATH="${OPEN_PATH_PREFIX:+$OPEN_PATH_PREFIX:}$PATH" \
     HERDR_REAL="$open_dir/herdr" \
         HERDR_PLUGIN_STATE_DIR="$open_state" \
         HERDR_PLUGIN_CONFIG_DIR="${OPEN_CONF_DIR:-}" \
@@ -1273,6 +1350,30 @@ export OPEN_CONF_DIR
 run_open || fail "open with a pi helper.conf should succeed"
 logged 'tab rename w9:t2 home · pi · google/gemini-2.5-pro' ||
     fail "the chat tab should name the pi provider and model"
+
+reset_open
+printf '%s\n' 'HELPER_AGENT="codex"' 'HELPER_MODEL="astra"' >"$open_dir/conf/helper.conf"
+OPEN_CONF_DIR=$open_dir/conf
+OPEN_PATH_PREFIX=$open_dir/bin
+OPEN_HOME=$open_home
+run_open || fail "open with a Codex Astra helper.conf should succeed"
+logged 'tab rename w9:t2 home · codex · gpt-6.3-astra · persistent' ||
+    fail "the Codex tab should name the confirmed persistent route"
+
+reset_open
+printf '%s\n' 'HELPER_AGENT="codex"' 'HELPER_MODEL="astra high"' >"$open_dir/conf/helper.conf"
+run_open || fail "open with an explicit Codex effort should succeed"
+logged 'tab rename w9:t2 home · codex · gpt-6.3-astra · high' ||
+    fail "the Codex tab should preserve an explicit phrase effort"
+
+reset_open
+printf '%s\n' 'HELPER_AGENT="codex"' 'HELPER_MODEL="astra"' \
+    'HELPER_EXTRA_ARGS="-mgpt-5.6-sol"' >"$open_dir/conf/helper.conf"
+run_open || fail "open with an attached Codex model override should succeed"
+logged 'tab rename w9:t2 home · codex · gpt-5.6-sol' ||
+    fail "the Codex tab should name an attached short model override"
+OPEN_PATH_PREFIX=
+OPEN_HOME=
 
 # A conf the parser refuses must not break the open, and must not label the
 # tab with a guess.
@@ -2220,6 +2321,42 @@ for stub_bin in agent devin claude codex grok pi herdr; do
         'printf "\n"' 'exit 0' >"$argv_bin/$stub_bin"
     chmod +x "$argv_bin/$stub_bin"
 done
+cat >"$argv_bin/codex" <<'EOF'
+#!/bin/sh
+if [ "$1 $2" = "debug models" ]; then
+    printf '%s\n' '{"models":[{"slug":"gpt-6.3-astra","display_name":"GPT-6.3-Astra","visibility":"list","default_reasoning_level":"medium","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},{"effort":"max"},{"effort":"ultra"},{"effort":"persistent"}],"service_tiers":[],"additional_speed_tiers":[]}]}'
+    exit 0
+fi
+printf 'ARGV:'
+for a in "$@"; do printf ' [%s]' "$a"; done
+printf '\n'
+exit 0
+EOF
+chmod +x "$argv_bin/codex"
+cat >"$argv_bin/codex.cmd" <<'EOF'
+@echo off
+if "%1 %2"=="debug models" (
+    echo {"models":[{"slug":"gpt-6.3-astra","display_name":"GPT-6.3-Astra","visibility":"list","default_reasoning_level":"medium","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},{"effort":"max"},{"effort":"ultra"},{"effort":"persistent"}],"service_tiers":[],"additional_speed_tiers":[]}]}
+    exit /b 0
+)
+set "line=ARGV:"
+:args
+if "%~1"=="" goto done
+set "line=%line% [%~1]"
+shift
+goto args
+:done
+echo %line%
+exit /b 0
+EOF
+
+# Keep the isolated launch PATH honest on Windows too: route discovery needs
+# the same working interpreter that the smoke harness already selected.
+launch_python_command=$(helper_detect_python) || fail "launch fixture needs Python 3"
+launch_python_name=${launch_python_command%% *}
+launch_python_path=$(command -v "$launch_python_name" 2>/dev/null) || launch_python_path=
+launch_python_dir=
+[ -n "$launch_python_path" ] && launch_python_dir=$(dirname "$launch_python_path")
 
 run_launch() {
     # $1 is the helper.conf body. Prints the stub's ARGV line. The update
@@ -2232,7 +2369,7 @@ run_launch() {
     mkdir -p "$argv_dir/state"
     env -i \
         HOME="$argv_home" \
-        PATH="/usr/bin:/bin" \
+        PATH="${launch_python_dir:+$launch_python_dir:}/usr/bin:/bin" \
         LANTERN_UPDATE_URL="file:///nonexistent-lantern-update" \
         HERDR_PLUGIN_ROOT="$root" \
         HERDR_PLUGIN_CONFIG_DIR="$argv_dir/config" \
@@ -2332,6 +2469,19 @@ argv_is "codex" 'HELPER_AGENT="codex"
 HELPER_MODEL="gpt-x"
 HELPER_EFFORT="high"
 HELPER_CWD="~"' ' [--model] [gpt-x] [--config] [model_reasoning_effort="high"] [--dangerously-bypass-approvals-and-sandbox]'
+
+argv_is "codex Astra persistent" 'HELPER_AGENT="codex"
+HELPER_MODEL="astra"
+HELPER_CWD="~"' ' [--model] [gpt-6.3-astra] [--config] [model_reasoning_effort="persistent"] [--config] [service_tier="default"] [--dangerously-bypass-approvals-and-sandbox]'
+
+argv_is "codex Astra explicit high" 'HELPER_AGENT="codex"
+HELPER_MODEL="astra high"
+HELPER_CWD="~"' ' [--model] [gpt-6.3-astra] [--config] [model_reasoning_effort="high"] [--dangerously-bypass-approvals-and-sandbox]'
+
+argv_is "codex explicit effort overrides phrase" 'HELPER_AGENT="codex"
+HELPER_MODEL="astra minimal"
+HELPER_EFFORT="high"
+HELPER_CWD="~"' ' [--model] [gpt-6.3-astra] [--config] [model_reasoning_effort="high"] [--dangerously-bypass-approvals-and-sandbox]'
 
 argv_is "grok" 'HELPER_AGENT="grok"
 HELPER_MODEL="grok-x"
@@ -2639,6 +2789,14 @@ ident=$(helper_chat_identity claude opus high google)
     fail "effective model should follow a --model in the extra args"
 [ "$(helper_effective_model opus '--model=sonnet-x --verbose')" = sonnet-x ] ||
     fail "effective model should follow a --model= in the extra args"
+for extra in '-cmodel=sol' '-c model=sol' '--config model=sol' '--config=model=sol' '-c=model=sol'; do
+    [ "$(helper_effective_model astra "$extra")" = sol ] ||
+        fail "effective model should follow config override $extra"
+done
+[ "$(helper_effective_model astra '--config model="sol" --model terra')" = terra ] ||
+    fail "effective model should follow the last model override"
+[ "$(helper_effective_model astra '--model terra -cmodel="sol"')" = sol ] ||
+    fail "effective model should unquote a config model override"
 [ "$(helper_effective_model opus '--verbose --foo')" = opus ] ||
     fail "extra args without --model keep the conf model"
 [ -z "$(helper_effective_model '' '')" ] ||
@@ -2653,6 +2811,8 @@ grep -q 'helper_effective_model' "$root/launch.sh" ||
     fail "launch.sh identity should use the effective model"
 grep -q 'helper_effective_model' "$root/open.sh" ||
     fail "open.sh tab label should use the effective model"
+grep -q 'helper_codex_route' "$root/open.sh" ||
+    fail "open.sh tab label should use the effective Codex coordinator effort"
 grep -q 'helper_agent_takes_effort' "$root/launch.sh" ||
     fail "launch.sh effort flags should share the lib.sh membership"
 grep -qF 'This chat runs $chat_identity' "$root/launch.sh" ||

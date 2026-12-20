@@ -418,7 +418,7 @@ lantern-app kata status</pre>
 
       <h2>Choose a live model</h2>
       <ul>
-        <li><code>astra</code>, <code>gpt-6 astra</code>, and <code>astra high</code> select Codex <code>gpt-6-astra</code>. The default effort is medium. Supported efforts are low, medium, high, xhigh, max, and ultra. Bare <code>gpt-6</code> needs a model choice.</li>
+        <li><code>astra</code>, <code>gpt-6 astra</code>, and <code>astra high</code> select Codex <code>gpt-6-astra</code>. The ordinary default effort is medium. Supported efforts are low, medium, high, xhigh, max, ultra, and persistent when advertised. The Lantern coordinator selects persistent only after a live Astra catalog check with no explicit effort or model/profile/reasoning-effort override; unrelated config such as <code>service_tier</code> remains compatible. Bare <code>gpt-6</code> needs a model choice.</li>
         <li><code>fable</code>, <code>fable 5.1 high</code>, and <code>claude-fable-5-1 high</code> select Claude Code Fable 5.1. Routing reads the live initialization response and pins <code>claude-fable-5-1</code>. Supported efforts are low, medium, high, xhigh, and max. Old CLI help examples do not limit the model list.</li>
         <li>An explicit Cursor request uses its own live model list. Fable 5.1 IDs are listed. No Cursor Astra ID was listed in the 2026-09-05 check.</li>
       </ul>

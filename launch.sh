@@ -69,6 +69,7 @@ HELPER_AGENT=""
 HELPER_PROVIDER=""
 HELPER_MODEL=""
 HELPER_EFFORT=""
+HELPER_SERVICE_TIER=""
 HELPER_CWD=""
 HELPER_SPAWN_KIND=""
 HELPER_SPAWN_MODEL=""
@@ -87,6 +88,45 @@ case $HELPER_AGENT in
 codex | claude | grok | devin | agent | cursor | pi) ;;
 *) die "unsupported HELPER_AGENT '$HELPER_AGENT' in $conf (use agent, devin, claude, codex, grok, or pi)" ;;
 esac
+
+# Resolve a Codex model against the live catalog whenever no extra model or
+# profile overrides it. Persistent remains a coordinator-only default, while
+# an explicit effort or reasoning-effort config keeps its value authoritative.
+if [ "$HELPER_AGENT" = codex ] && [ -n "$HELPER_MODEL" ]; then
+    helper_codex_extra_args_overrides "$HELPER_EXTRA_ARGS" || true
+    if [ "$_helper_ce_model_override" != 1 ]; then
+        _helper_coordinator=0
+        if [ -z "$HELPER_EFFORT" ] && [ "$_helper_ce_effort_override" != 1 ]; then
+            _helper_coordinator=1
+        fi
+        _helper_ignore_effort=0
+        [ -n "$HELPER_EFFORT" ] || [ "$_helper_ce_effort_override" = 1 ] && _helper_ignore_effort=1
+        _helper_ignore_fast=0
+        [ "$_helper_ce_tier_override" = 1 ] && _helper_ignore_fast=1
+        _helper_codex_route=$(helper_codex_route \
+            "$plugin_root" "$HELPER_MODEL" "$HELPER_EXTRA_ARGS" \
+            "$_helper_coordinator" "$_helper_ignore_effort" \
+            "$_helper_ignore_fast" 2>/dev/null) || _helper_codex_route=
+        case $_helper_codex_route in
+        *'|'*'|'*)
+            HELPER_MODEL=${_helper_codex_route%%|*}
+            _helper_codex_route=${_helper_codex_route#*|}
+            _helper_codex_route=${_helper_codex_route#*|}
+            _helper_codex_tier=${_helper_codex_route%%|*}
+            _helper_codex_route=${_helper_codex_route#*|}
+            _helper_codex_coordinator_effort=${_helper_codex_route%%|*}
+            _helper_codex_fast=${_helper_codex_route#*|}
+            if [ -n "$_helper_codex_coordinator_effort" ]; then
+                HELPER_EFFORT=$_helper_codex_coordinator_effort
+            fi
+            if [ "$_helper_ce_tier_override" != 1 ] &&
+                { [ "$_helper_codex_coordinator_effort" = persistent ] || [ "$_helper_codex_fast" = true ]; }; then
+                HELPER_SERVICE_TIER=$_helper_codex_tier
+            fi
+            ;;
+        esac
+    fi
+fi
 
 helper_bin=$HELPER_AGENT
 if [ "$HELPER_AGENT" = "cursor" ]; then
@@ -436,8 +476,13 @@ $onboard_note
   \`--permission-mode auto\`. It prefers \`grok-4.7-build-fast\` at medium
   effort, then \`grok-4.7\` at high effort, then \`grok-4.6\`, then
   \`grok-4.5\`. Codex interactive and review
-  use \`model-route codex default\`: live Astra, catalog default effort
-  (currently medium), Fast off with the explicit normal service tier. Pass
+  use the live Codex route for the configured Astra coordinator. Lantern adds
+  persistent only when \`HELPER_MODEL\` resolves to Astra, no explicit
+  \`HELPER_EFFORT\` is set, the catalog advertises it, and
+  \`HELPER_EXTRA_ARGS\` does not select a model, profile, or reasoning effort.
+  Worker and reviewer \`model-route codex default\` calls keep the catalog
+  default. Unrelated Codex config such as \`service_tier\` remains compatible.
+  Fast stays off with the explicit normal service tier. Pass
   \`--dangerously-bypass-approvals-and-sandbox\` on every start, resume,
   fork, and review. Do not seat Codex with only \`-a never -s danger-full-access\`;
   the TUI can still ask. The herdr wrapper puts the Codex flag immediately
@@ -648,7 +693,8 @@ $onboard_note
   consumes private --thinking-level and native settings interpolation;
   never pass a native --effort. Controller capability checks do not prove
   the target shell PATH. Read docs/gemini-routing.md for the owner contract.
-- Live models: Astra supports low, medium, high, xhigh, max, ultra. Codex
+- Live models: Astra supports low, medium, high, xhigh, max, ultra, and
+  persistent when the catalog advertises it. Codex
   also lists gpt-6-sol and gpt-6-luna. Bare gpt-6 is ambiguous: ask for
   Astra, Sol, or Luna. Bare sol and bare luna are ambiguous between
   generation 6 and 5.6. Never silently pick GPT-5.6 or GPT-5.5. There is
@@ -757,6 +803,9 @@ if [ -n "$HELPER_EFFORT" ] && helper_agent_takes_effort "$HELPER_AGENT"; then
     grok) set -- "$@" --reasoning-effort "$HELPER_EFFORT" ;;
     pi) set -- "$@" --thinking "$HELPER_EFFORT" ;;
     esac
+fi
+if [ "$HELPER_AGENT" = codex ] && [ -n "$HELPER_SERVICE_TIER" ]; then
+    set -- "$@" --config "service_tier=\"$HELPER_SERVICE_TIER\""
 fi
 if [ "$HELPER_AGENT" = "grok" ]; then
     set -- "$@" --no-subagents
