@@ -728,6 +728,11 @@ class DesktopTests(unittest.TestCase):
             with self.subTest("off"), patch.object(subprocess, "run", side_effect=AssertionError("unexpected process")):
                 check("Kata is off")
                 self.assertFalse(calls)
+            desktop.field.write_json(state / "chat-start.json", dict(kata=dict(project="acme", runtime="lantern", kenn="1")))
+            with self.subTest("off with a live chat"), patch.object(subprocess, "run", side_effect=AssertionError("unexpected process")):
+                check("Kata is off", "restart to apply")
+                self.assertFalse(calls)
+            (state / "chat-start.json").unlink()
             conf.write_bytes(b'HELPER_KATA_PROJECT="acme"\r\nHELPER_KATA_RUNTIME="lantern"\r\n')
             which.return_value = None
             with self.subTest("missing CLI"):
@@ -979,7 +984,7 @@ class DesktopTests(unittest.TestCase):
                     desktop.chat()
                     kenn_prompt = execute.call_args.args[1][1]
                     self.assertTrue(kenn_prompt.startswith("Read the complete AGENTS.md"))
-                    self.assertIn((desktop.ROOT / "kata-kenn.md").read_text(), kenn_prompt)
+                    self.assertIn((desktop.ROOT / "kata-kenn.md").read_text(encoding="utf-8"), kenn_prompt)
                     self.assertEqual(json.loads((state / "chat-start.json").read_text())["kata"]["kenn"], "1")
                 conf.write_text("")
                 desktop.chat()
@@ -1087,33 +1092,41 @@ class DesktopTests(unittest.TestCase):
             self.assertTrue(command.startswith('"' + executable + '" '), command)
 
     def test_windows_native_chat_moves_oversized_kata_instructions_to_files(self):
-        config = dict(HELPER_KATA_PROJECT="sample", HELPER_KATA_RUNTIME="lantern", HELPER_KATA_KENN="1",
-                      HELPER_EXTRA_ARGS="--tag " + "🦊" * 750)
-        binary = r"C:\Program Files\Claude\claude.exe"
-        with tempfile.TemporaryDirectory() as tmp, desktop_platform("nt"), \
-                patch.dict(os.environ, LANTERN_DESKTOP_STATE_DIR=tmp, LANTERN_CONFIG_DIR=tmp, HC_TERMINAL_ID="t1"), \
-                patch.object(desktop, "read_config", return_value=config), \
-                patch.object(desktop, "run", return_value=json.dumps(dict(address="t1", state="live", created_ms=1))), \
-                patch.object(desktop, "helper_command", return_value=("claude", binary)), \
-                patch.object(desktop.os, "chdir"), patch.object(subprocess, "run") as launch, \
-                patch.object(kata_runtime, "windows_tool", lambda name: desktop.HC if name == "hc" else name):
-            launch.return_value = subprocess.CompletedProcess([], 0, json.dumps(dict(
-                kata_api_version=1, ok=True, selected=dict(kind="local", state="ready"),
-                project=dict(name="sample", uid="p", active=True))))
-            desktop.chat()
-            argv, = launch.call_args.args
-            self.assertFalse((Path(tmp) / "workdir/.claude/settings.local.json").exists())
-            self.assertEqual(argv[0], binary)
-            self.assertLess(len(subprocess.list2cmdline(argv).encode("utf-16-le")), 32767 * 2)
-            self.assertTrue(any("Read the complete AGENTS.md" in arg and "kata-kenn.md" in arg for arg in argv))
-            work = Path(tmp) / "workdir"
-            for name in ("CLAUDE.md", "AGENTS.md", "GEMINI.md"):
-                instructions = (work / name).read_text(encoding="utf-8")
-                for source in ("desktop-prompt.md", "manager-duty.md", "guidance.md", "kata-runtime.md", "kata-tasks.md", "kata-kenn.md"):
-                    self.assertIn((desktop.ROOT / source).read_text(encoding="utf-8"), instructions)
-            config.clear()
-            desktop.chat()
-            self.assertIn((work / "CLAUDE.md").read_text(encoding="utf-8"), launch.call_args.args[0])
+        for kenn in (False, True):
+            with self.subTest(kenn=kenn):
+                config = dict(HELPER_KATA_PROJECT="sample", HELPER_KATA_RUNTIME="lantern",
+                              HELPER_EXTRA_ARGS="--tag " + "🦊" * 750)
+                if kenn:
+                    config["HELPER_KATA_KENN"] = "1"
+                binary = r"C:\Program Files\Claude\claude.exe"
+                with tempfile.TemporaryDirectory() as tmp, desktop_platform("nt"), \
+                        patch.dict(os.environ, LANTERN_DESKTOP_STATE_DIR=tmp, LANTERN_CONFIG_DIR=tmp, HC_TERMINAL_ID="t1"), \
+                        patch.object(desktop, "read_config", return_value=config), \
+                        patch.object(desktop, "run", return_value=json.dumps(dict(address="t1", state="live", created_ms=1))), \
+                        patch.object(desktop, "helper_command", return_value=("claude", binary)), \
+                        patch.object(desktop.os, "chdir"), patch.object(subprocess, "run") as launch, \
+                        patch.object(kata_runtime, "windows_tool", lambda name: desktop.HC if name == "hc" else name):
+                    launch.return_value = subprocess.CompletedProcess([], 0, json.dumps(dict(
+                        kata_api_version=1, ok=True, selected=dict(kind="local", state="ready"),
+                        project=dict(name="sample", uid="p", active=True))))
+                    desktop.chat()
+                    argv, = launch.call_args.args
+                    self.assertFalse((Path(tmp) / "workdir/.claude/settings.local.json").exists())
+                    self.assertEqual(argv[0], binary)
+                    self.assertLess(len(subprocess.list2cmdline(argv).encode("utf-16-le")), 32767 * 2)
+                    if kenn:
+                        self.assertTrue(any("Read the complete AGENTS.md" in arg and "kata-kenn.md" in arg for arg in argv))
+                    else:
+                        self.assertIn("Read the full Lantern instructions in this folder.", argv)
+                    work = Path(tmp) / "workdir"
+                    for name in ("CLAUDE.md", "AGENTS.md", "GEMINI.md"):
+                        instructions = (work / name).read_text(encoding="utf-8")
+                        sources = ("desktop-prompt.md", "manager-duty.md", "guidance.md", "kata-runtime.md", "kata-tasks.md")
+                        for source in sources + (("kata-kenn.md",) if kenn else ()):
+                            self.assertIn((desktop.ROOT / source).read_text(encoding="utf-8"), instructions)
+                    config.clear()
+                    desktop.chat()
+                    self.assertIn((work / "CLAUDE.md").read_text(encoding="utf-8"), launch.call_args.args[0])
 
     def test_windows_chat_waits_for_a_one_line_batch_helper_command(self):
         with tempfile.TemporaryDirectory() as tmp, desktop_platform("nt"):

@@ -51,7 +51,12 @@ def diagnose(conf, state, ref):
         if project.strip():
             print("settings: external monitor. Run herdr-kata doctor.")
         else:
-            print("settings: Kata is off. Use lantern-app kata on --project NAME to enable it.")
+            saved = field.read_json(state / "chat-start.json", {}).get("kata")
+            if isinstance(saved, dict) and saved and saved != settings:
+                print("settings: Kata is off. Start a new Lantern chat to apply disabled settings.")
+                print("chat: restart to apply")
+            else:
+                print("settings: Kata is off. Use lantern-app kata on --project NAME to enable it.")
         return
     if mode != "lantern" or not project.strip():
         print("settings: invalid. Use lantern-app kata on --project NAME. Other checks skipped.")

@@ -40,9 +40,10 @@ fake_agents=
 argv_dir=
 open_dir=
 elves_tmp=
+kenn_tmp=
 update_dir=
 model_dir=
-trap 'rm -f "$tmp" "$err"; [ -n "$onboard_cli" ] && rm -rf "$onboard_cli"; [ -n "$fake" ] && rm -rf "$fake"; [ -n "$fake_prompt" ] && rm -rf "$fake_prompt"; [ -n "$fake_start" ] && rm -rf "$fake_start"; [ -n "$fake_ws" ] && rm -rf "$fake_ws"; [ -n "$fake_cmd" ] && rm -rf "$fake_cmd"; [ -n "$fake_py" ] && rm -rf "$fake_py"; [ -n "$fake_agents" ] && rm -rf "$fake_agents"; [ -n "$argv_dir" ] && rm -rf "$argv_dir"; [ -n "$open_dir" ] && rm -rf "$open_dir"; [ -n "$elves_tmp" ] && rm -rf "$elves_tmp"; [ -n "$update_dir" ] && rm -rf "$update_dir"; [ -n "$model_dir" ] && rm -rf "$model_dir"' EXIT
+trap 'rm -f "$tmp" "$err"; [ -n "$onboard_cli" ] && rm -rf "$onboard_cli"; [ -n "$fake" ] && rm -rf "$fake"; [ -n "$fake_prompt" ] && rm -rf "$fake_prompt"; [ -n "$fake_start" ] && rm -rf "$fake_start"; [ -n "$fake_ws" ] && rm -rf "$fake_ws"; [ -n "$fake_cmd" ] && rm -rf "$fake_cmd"; [ -n "$fake_py" ] && rm -rf "$fake_py"; [ -n "$fake_agents" ] && rm -rf "$fake_agents"; [ -n "$argv_dir" ] && rm -rf "$argv_dir"; [ -n "$open_dir" ] && rm -rf "$open_dir"; [ -n "$elves_tmp" ] && rm -rf "$elves_tmp"; [ -n "$kenn_tmp" ] && rm -rf "$kenn_tmp"; [ -n "$update_dir" ] && rm -rf "$update_dir"; [ -n "$model_dir" ] && rm -rf "$model_dir"' EXIT
 
 printf '%s\n' 'HELPER_AGENT="devin"' 'HELPER_SPAWN_KIND="claude"' \
     'HELPER_SPAWN_MODEL="cursor grok 4.6 high fast"' \
@@ -58,9 +59,10 @@ helper_parse_conf "$tmp" || fail "parse good conf"
     fail "parsed HELPER_SPAWN_MODEL"
 [ "$HELPER_SPAWN_EFFORT" = high ] || fail "parsed HELPER_SPAWN_EFFORT"
 
-printf '%s\n' 'HELPER_KATA_KENN="1"' >"$tmp"
+kenn_tmp=$(mktemp)
+printf '%s\n' 'HELPER_KATA_KENN="1"' >"$kenn_tmp"
 HELPER_KATA_KENN=""
-helper_parse_conf "$tmp" || fail "parse Kenn opt-in"
+helper_parse_conf "$kenn_tmp" || fail "parse Kenn opt-in"
 [ "$HELPER_KATA_KENN" = 1 ] || fail "parsed Kenn opt-in"
 
 helper_conf_set "$tmp" HELPER_SPAWN_KIND cursor || fail "conf set kind"
@@ -213,6 +215,10 @@ for kenn_guide in README.md howto.html docs/index.html; do
     grep -qF 'separate config directory' "$root/$kenn_guide" ||
         fail "$kenn_guide lacks the isolated-config guidance"
 done
+grep -qF '"$LANTERN_DESKTOP_COMMAND" kata status' "$root/kata-kenn.md" ||
+    fail "Kenn playbook lacks the bound status launcher"
+grep -qF 'roborev review --quiet --branch --base "$base"' "$root/kata-kenn.md" ||
+    fail "Kenn playbook does not guard manual review hooks"
 
 for guide in README.md howto.html docs/index.html; do
     grep -qE 'lantern-app kata doctor(<|`)' "$root/$guide" || fail "missing Kata doctor example in $guide"

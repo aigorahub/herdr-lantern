@@ -616,7 +616,7 @@ def kata_command(args):
             raise RuntimeError("Invalid or repeated Kata option")
         seen.add(option)
         if option == "--inbox":
-            if not options or options[0].startswith("--"):
+            if not options:
                 raise RuntimeError("Missing inbox address")
             address, *options = options
             if not valid_inbox(address):
