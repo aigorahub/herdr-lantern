@@ -772,7 +772,11 @@ if [ "$helper_bin" = "agent" ]; then
     esac
 fi
 if [ "$HELPER_AGENT" = "codex" ]; then
-    set -- "$@" --dangerously-bypass-approvals-and-sandbox
+    # The runtime appendix follows the saved prompt, beyond Codex's default
+    # 32 KiB project instruction limit. Count bytes including the final newline.
+    doc_bytes=$(wc -c <"$workdir/AGENTS.md") || die "could not size AGENTS.md"
+    set -- "$@" --dangerously-bypass-approvals-and-sandbox \
+        --config "project_doc_max_bytes=$((doc_bytes))"
 fi
 # Pi has no permission flags: HELPER_PERMISSION is validated above and
 # ignored here.

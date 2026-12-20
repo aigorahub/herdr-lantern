@@ -379,6 +379,20 @@ Leave `HELPER_AGENT` empty to use the first of `agent`, `devin`, `claude`, `code
 | Grok | Grok CLI on `PATH` as `grok` (often `~/.grok/bin`) | `HELPER_AGENT="grok"` · optional `HELPER_MODEL` · optional `HELPER_EFFORT` (`--reasoning-effort`) |
 | Pi | Pi CLI on `PATH` as `pi` (typically `~/.local/bin/pi`) | `HELPER_AGENT="pi"` · optional `HELPER_PROVIDER` (`--provider`) · optional `HELPER_MODEL` (`--model`; supports `provider/id`) · optional `HELPER_EFFORT` (`--thinking`) |
 
+To run the Lantern coordinator on GPT-6.3 Astra at medium effort, set
+these three lines in `helper.conf` for desktop or the legacy plugin.
+Use the exact model ID available to your Codex account.
+
+```sh
+HELPER_AGENT="codex"
+HELPER_MODEL="gpt-6.3-astra"
+HELPER_EFFORT="medium"
+```
+
+Leave `HELPER_SPAWN_*` alone to keep your worker defaults. Exit the current
+helper and reopen Lantern to switch coordinators. Desktop reuses a live chat.
+Lantern launches the Codex coordinator with approvals and sandboxing disabled.
+
 Each person on the team sets their own file. Nobody shares one model string.
 
 ```bash

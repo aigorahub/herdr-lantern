@@ -2333,6 +2333,16 @@ HELPER_MODEL="gpt-x"
 HELPER_EFFORT="high"
 HELPER_CWD="~"' ' [--model] [gpt-x] [--config] [model_reasoning_effort="high"] [--dangerously-bypass-approvals-and-sandbox]'
 
+# Runtime instructions follow the saved prompt, past Codex's default 32 KiB.
+cp "$root/prompt.md" "$argv_dir/config/prompt.md"
+argv_is "Codex Astra coordinator" 'HELPER_AGENT="codex"
+HELPER_MODEL="gpt-6.3-astra"
+HELPER_EFFORT="medium"
+HELPER_SPAWN_KIND="claude"' ' [--model] [gpt-6.3-astra] [--config] [model_reasoning_effort="medium"]'
+doc_limit=$(printf '%s\n' "$_argv_got" | sed -n 's/.*\[--config\] \[project_doc_max_bytes=\([0-9][0-9]*\)\].*/\1/p')
+[ "${doc_limit:-32768}" -ge "$(wc -c <"$argv_dir/state/workdir/AGENTS.md")" ] ||
+    fail "Codex would truncate the coordinator instructions"
+
 argv_is "grok" 'HELPER_AGENT="grok"
 HELPER_MODEL="grok-x"
 HELPER_EFFORT="high"
