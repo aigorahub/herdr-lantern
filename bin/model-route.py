@@ -138,7 +138,13 @@ def choose(candidates: list[tuple[str, set[str]]], terms: tuple[str, ...]) -> st
     return names[0]
 
 
-def codex_route(phrase: str, *, coordinator: bool = False) -> dict[str, object]:
+def codex_route(
+    phrase: str,
+    *,
+    coordinator: bool = False,
+    ignore_effort: bool = False,
+    ignore_fast: bool = False,
+) -> dict[str, object]:
     if phrase.strip().lower() == "default":
         phrase = "astra"
     parsed = parse_phrase(phrase, keep_effort=False, effort_aliases=CODEX_EFFORT_ALIASES)
@@ -160,8 +166,9 @@ def codex_route(phrase: str, *, coordinator: bool = False) -> dict[str, object]:
     )
     model = next(item for item in models if item.get("slug") == model_id)
     efforts = {str(item.get("effort")) for item in model.get("supported_reasoning_levels", [])}
-    if parsed.effort and parsed.effort not in efforts:
-        fail(f"{model_id} does not support effort {parsed.effort}")
+    requested_effort = None if ignore_effort else parsed.effort
+    if requested_effort and requested_effort not in efforts:
+        fail(f"{model_id} does not support effort {requested_effort}")
     service_tiers = model.get("service_tiers", [])
     fast_tier_ids = {
         str(item.get("id", "")).strip()
@@ -169,21 +176,22 @@ def codex_route(phrase: str, *, coordinator: bool = False) -> dict[str, object]:
         if str(item.get("name", "")).lower() == "fast" and str(item.get("id", "")).strip()
     }
     fast_advertised = "fast" in model.get("additional_speed_tiers", []) or bool(fast_tier_ids)
-    if parsed.fast and not fast_advertised:
+    requested_fast = False if ignore_fast else parsed.fast
+    if requested_fast and not fast_advertised:
         fail(f"{model_id} does not support fast service")
-    if parsed.fast and len(fast_tier_ids) != 1:
+    if requested_fast and len(fast_tier_ids) != 1:
         fail(f"{model_id} does not publish one Fast service tier ID")
-    service_tier = next(iter(fast_tier_ids)) if parsed.fast else "default"
-    effort = parsed.effort or model.get("default_reasoning_level")
+    service_tier = next(iter(fast_tier_ids)) if requested_fast else "default"
+    effort = requested_effort or model.get("default_reasoning_level")
     coordinator_effort = ""
     if (
         coordinator
-        and parsed.effort is not None
+        and requested_effort is not None
     ):
-        coordinator_effort = parsed.effort
+        coordinator_effort = requested_effort
     elif (
         coordinator
-        and parsed.effort is None
+        and requested_effort is None
         and "astra" in candidate_tokens(model_id, str(model.get("display_name", "")))
         and "persistent" in efforts
     ):
@@ -201,7 +209,7 @@ def codex_route(phrase: str, *, coordinator: bool = False) -> dict[str, object]:
         "model": model_id,
         "effort": effort,
         "coordinator_effort": coordinator_effort,
-        "fast": parsed.fast,
+        "fast": requested_fast,
         "service_tier": service_tier,
         "argv": argv,
     }
@@ -455,8 +463,15 @@ def gemini_route(phrase: str) -> dict[str, object]:
 
 
 def main() -> int:
-    arguments = [argument for argument in sys.argv[1:] if argument != "--coordinator"]
-    coordinator = "--coordinator" in sys.argv[1:]
+    flags = set(sys.argv[1:])
+    arguments = [
+        argument
+        for argument in sys.argv[1:]
+        if argument not in {"--coordinator", "--ignore-effort", "--ignore-fast"}
+    ]
+    coordinator = "--coordinator" in flags
+    ignore_effort = "--ignore-effort" in flags
+    ignore_fast = "--ignore-fast" in flags
     if len(arguments) < 2 or arguments[0] not in {
         "codex", "claude", "cursor", "grok", "fugu", "gemini"
     }:
@@ -475,7 +490,12 @@ def main() -> int:
         if coordinator and arguments[0] != "codex":
             raise RouteError("--coordinator is only supported for Codex")
         if arguments[0] == "codex":
-            route = routes[arguments[0]](phrase, coordinator=coordinator)
+            route = routes[arguments[0]](
+                phrase,
+                coordinator=coordinator,
+                ignore_effort=ignore_effort,
+                ignore_fast=ignore_fast,
+            )
         else:
             route = routes[arguments[0]](phrase)
     except RouteError as error:

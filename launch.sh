@@ -99,9 +99,14 @@ if [ "$HELPER_AGENT" = codex ] && [ -n "$HELPER_MODEL" ]; then
         if [ -z "$HELPER_EFFORT" ] && [ "$_helper_ce_effort_override" != 1 ]; then
             _helper_coordinator=1
         fi
+        _helper_ignore_effort=0
+        [ -n "$HELPER_EFFORT" ] || [ "$_helper_ce_effort_override" = 1 ] && _helper_ignore_effort=1
+        _helper_ignore_fast=0
+        [ "$_helper_ce_tier_override" = 1 ] && _helper_ignore_fast=1
         _helper_codex_route=$(helper_codex_route \
             "$plugin_root" "$HELPER_MODEL" "$HELPER_EXTRA_ARGS" \
-            "$_helper_coordinator" 2>/dev/null) || _helper_codex_route=
+            "$_helper_coordinator" "$_helper_ignore_effort" \
+            "$_helper_ignore_fast" 2>/dev/null) || _helper_codex_route=
         case $_helper_codex_route in
         *'|'*'|'*)
             HELPER_MODEL=${_helper_codex_route%%|*}

@@ -549,23 +549,25 @@ helper_codex_extra_args_overrides() {
 
 helper_codex_route() {
     # $1 is the Lantern checkout, $2 is the configured Codex model or phrase,
-    # $3 is extra CLI args, and $4 selects the coordinator-only default.
+    # $3 is extra CLI args, $4 selects the coordinator-only default, and $5/$6
+    # tell model-route that explicit settings supersede phrase effort/Fast.
     # A catalog failure leaves today's configured values unchanged.
     _helper_cc_root=$1
     _helper_cc_model=${2:-}
     _helper_cc_coordinator=${4:-0}
+    _helper_cc_ignore_effort=${5:-0}
+    _helper_cc_ignore_fast=${6:-0}
     [ -n "$_helper_cc_model" ] || return 1
     _helper_cc_python=$(helper_detect_python) || return 1
     # $_helper_cc_python is split on purpose: Windows uses `py -3`.
     # shellcheck disable=SC2086
     _helper_cc_route=$(
-        if [ "$_helper_cc_coordinator" = 1 ]; then
-            $_helper_cc_python "$_helper_cc_root/bin/model-route.py" \
-                --coordinator codex "$_helper_cc_model" 2>/dev/null
-        else
-            $_helper_cc_python "$_helper_cc_root/bin/model-route.py" \
-                codex "$_helper_cc_model" 2>/dev/null
-        fi
+        set -- "$_helper_cc_root/bin/model-route.py"
+        [ "$_helper_cc_coordinator" = 1 ] && set -- "$@" --coordinator
+        [ "$_helper_cc_ignore_effort" = 1 ] && set -- "$@" --ignore-effort
+        [ "$_helper_cc_ignore_fast" = 1 ] && set -- "$@" --ignore-fast
+        set -- "$@" codex "$_helper_cc_model"
+        $_helper_cc_python "$@" 2>/dev/null
     ) || return 1
     # model-route emits compact JSON in a stable field order. Parse the
     # values, then let the caller decide which explicit fields to retain.
@@ -643,7 +645,39 @@ helper_effective_flag() {
 }
 
 helper_effective_model() {
-    helper_effective_flag model "$1" "$2"
+    _helper_em=$1
+    _helper_em_prev=
+    set -f
+    for _helper_em_token in $2; do
+        case $_helper_em_token in
+        --model)
+            _helper_em_prev=model
+            ;;
+        --model=*)
+            _helper_em=${_helper_em_token#--model=}
+            _helper_em_prev=
+            ;;
+        -m)
+            _helper_em_prev=model
+            ;;
+        -m=*)
+            _helper_em=${_helper_em_token#-m=}
+            _helper_em_prev=
+            ;;
+        -m?*)
+            _helper_em=${_helper_em_token#-m}
+            _helper_em_prev=
+            ;;
+        *)
+            if [ "$_helper_em_prev" = model ]; then
+                _helper_em=$_helper_em_token
+                _helper_em_prev=
+            fi
+            ;;
+        esac
+    done
+    set +f
+    printf '%s' "$_helper_em"
 }
 
 helper_version_is_xyz() {

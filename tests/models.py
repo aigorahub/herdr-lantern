@@ -116,6 +116,17 @@ class Models(unittest.TestCase):
         with patch.object(route, "run_catalog", return_value=codex_catalog()):
             self.assertEqual(route.codex_route("default", coordinator=True)["effort"], "medium")
 
+    def test_codex_explicit_overrides_can_ignore_superseded_phrase_settings(self):
+        with patch.object(route, "run_catalog", return_value=codex_catalog()):
+            result = route.codex_route("astra persistent", ignore_effort=True)
+            self.assertEqual(result["model"], "gpt-6-astra")
+            self.assertEqual(result["effort"], "medium")
+            self.assertFalse(result["fast"])
+            result = route.codex_route("astra fast", ignore_fast=True)
+            self.assertEqual(result["model"], "gpt-6-astra")
+            self.assertEqual(result["service_tier"], "default")
+            self.assertFalse(result["fast"])
+
     def test_non_astra_persistent_default_is_not_a_coordinator_override(self):
         catalog = json.loads(codex_catalog())
         catalog["models"][1]["default_reasoning_level"] = "persistent"

@@ -217,9 +217,17 @@ if [ -n "${HERDR_PLUGIN_CONFIG_DIR:-}" ]; then
                         [ "$_helper_ce_effort_override" != 1 ]; then
                         _helper_label_coordinator=1
                     fi
+                    _helper_label_ignore_effort=0
+                    [ -n "$label_effort" ] ||
+                        [ "$_helper_ce_effort_override" = 1 ] &&
+                        _helper_label_ignore_effort=1
+                    _helper_label_ignore_fast=0
+                    [ "$_helper_ce_tier_override" = 1 ] &&
+                        _helper_label_ignore_fast=1
                     label_route=$(helper_codex_route \
                         "$plugin_root" "$label_model" "$HELPER_EXTRA_ARGS" \
-                        "$_helper_label_coordinator" 2>/dev/null) || label_route=
+                        "$_helper_label_coordinator" "$_helper_label_ignore_effort" \
+                        "$_helper_label_ignore_fast" 2>/dev/null) || label_route=
                     case $label_route in
                     *'|'*'|'*)
                         label_model=${label_route%%|*}

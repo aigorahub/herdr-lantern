@@ -699,6 +699,16 @@ sol_route=$(PATH="$model_path" helper_codex_route \
     "$root" "sol" "" 0) || fail "shell null-effort route did not resolve the model"
 [ "$sol_route" = 'gpt-5.6-sol||default||false' ] ||
     fail "shell null-effort route returned '$sol_route'"
+override_effort_route=$(PATH="$model_path" helper_codex_route \
+    "$root" "astra persistent" "" 0 1 0) ||
+    fail "shell route did not ignore a superseded phrase effort"
+[ "$override_effort_route" = 'gpt-6.3-astra|medium|default||false' ] ||
+    fail "shell effort override route returned '$override_effort_route'"
+override_fast_route=$(PATH="$model_path" helper_codex_route \
+    "$root" "astra fast" "" 0 0 1) ||
+    fail "shell route did not ignore a superseded Fast phrase"
+[ "$override_fast_route" = 'gpt-6.3-astra|medium|default||false' ] ||
+    fail "shell Fast override route returned '$override_fast_route'"
 for extra_args in '--model gpt-5.6-sol' '-mwork' '-pwork' \
     '--config model=sol' '-cmodel=sol' \
     '--config model_reasoning_effort="high"' '-cmodel_reasoning_effort=high' \
@@ -1121,11 +1131,17 @@ if not "%1 %2"=="debug models" exit /b 2
 echo {"models":[{"slug":"gpt-6.3-astra","display_name":"GPT-6.3-Astra","visibility":"list","default_reasoning_level":"medium","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"persistent"}],"service_tiers":[],"additional_speed_tiers":[]}]}
 EOF
 chmod +x "$open_dir/bin/codex.cmd"
+open_home=$open_dir/home
+mkdir -p "$open_home/.local/bin"
+cp "$open_dir/bin/codex" "$open_home/.local/bin/codex"
+cp "$open_dir/bin/codex.cmd" "$open_home/.local/bin/codex.cmd"
 STUB_LOG=$open_dir/calls.txt
 export STUB_LOG STUB_WS_EXTRA STUB_WS STUB_WS_LABEL STUB_PANE STUB_PANE_LABEL
 export STUB_OPEN_WS STUB_OPEN_FAIL STUB_PANE_EXTRA STUB_FOCUS_FAIL
 OPEN_PATH_PREFIX=
 export OPEN_PATH_PREFIX
+OPEN_HOME=
+export OPEN_HOME
 STUB_FOCUS_FAIL=
 STUB_WS_EXTRA=
 STUB_WS=
@@ -1145,6 +1161,7 @@ reset_open() {
 run_open() {
     # OPEN_CONF_DIR is empty for most cases: open.sh treats a missing config
     # directory as "no conf" and the tab label stays plain home.
+    HOME="${OPEN_HOME:-$HOME}" \
     PATH="${OPEN_PATH_PREFIX:+$OPEN_PATH_PREFIX:}$PATH" \
     HERDR_REAL="$open_dir/herdr" \
         HERDR_PLUGIN_STATE_DIR="$open_state" \
@@ -1338,6 +1355,7 @@ reset_open
 printf '%s\n' 'HELPER_AGENT="codex"' 'HELPER_MODEL="astra"' >"$open_dir/conf/helper.conf"
 OPEN_CONF_DIR=$open_dir/conf
 OPEN_PATH_PREFIX=$open_dir/bin
+OPEN_HOME=$open_home
 run_open || fail "open with a Codex Astra helper.conf should succeed"
 logged 'tab rename w9:t2 home · codex · gpt-6.3-astra · persistent' ||
     fail "the Codex tab should name the confirmed persistent route"
@@ -1347,7 +1365,15 @@ printf '%s\n' 'HELPER_AGENT="codex"' 'HELPER_MODEL="astra high"' >"$open_dir/con
 run_open || fail "open with an explicit Codex effort should succeed"
 logged 'tab rename w9:t2 home · codex · gpt-6.3-astra · high' ||
     fail "the Codex tab should preserve an explicit phrase effort"
+
+reset_open
+printf '%s\n' 'HELPER_AGENT="codex"' 'HELPER_MODEL="astra"' \
+    'HELPER_EXTRA_ARGS="-mgpt-5.6-sol"' >"$open_dir/conf/helper.conf"
+run_open || fail "open with an attached Codex model override should succeed"
+logged 'tab rename w9:t2 home · codex · gpt-5.6-sol' ||
+    fail "the Codex tab should name an attached short model override"
 OPEN_PATH_PREFIX=
+OPEN_HOME=
 
 # A conf the parser refuses must not break the open, and must not label the
 # tab with a guess.
@@ -2450,6 +2476,11 @@ HELPER_CWD="~"' ' [--model] [gpt-6.3-astra] [--config] [model_reasoning_effort="
 
 argv_is "codex Astra explicit high" 'HELPER_AGENT="codex"
 HELPER_MODEL="astra high"
+HELPER_CWD="~"' ' [--model] [gpt-6.3-astra] [--config] [model_reasoning_effort="high"] [--dangerously-bypass-approvals-and-sandbox]'
+
+argv_is "codex explicit effort overrides phrase" 'HELPER_AGENT="codex"
+HELPER_MODEL="astra persistent"
+HELPER_EFFORT="high"
 HELPER_CWD="~"' ' [--model] [gpt-6.3-astra] [--config] [model_reasoning_effort="high"] [--dangerously-bypass-approvals-and-sandbox]'
 
 argv_is "grok" 'HELPER_AGENT="grok"

@@ -631,13 +631,23 @@ def helper_command(config: dict[str, str]) -> tuple[str, str]:
     return kind, binary
 
 
-def codex_route_info(model: str, *, coordinator: bool) -> tuple[str, str, str, str, bool]:
+def codex_route_info(
+    model: str,
+    *,
+    coordinator: bool,
+    ignore_effort: bool = False,
+    ignore_fast: bool = False,
+) -> tuple[str, str, str, str, bool]:
     """Return the catalog model and only explicitly eligible Codex settings."""
     if not model:
         return "", "", "", "", False
     command = [sys.executable, str(ROOT / "bin/model-route.py")]
     if coordinator:
         command.append("--coordinator")
+    if ignore_effort:
+        command.append("--ignore-effort")
+    if ignore_fast:
+        command.append("--ignore-fast")
     command.extend(["codex", model])
     try:
         result = subprocess.run(
@@ -719,9 +729,7 @@ def validate_helper_config(config: dict[str, str]) -> None:
         raise RuntimeError("Invalid HELPER_EXTRA_ARGS") from error
 
 
-def helper_argv(
-    config: dict[str, str], prompt: str, route_cache: dict[tuple[str, bool], tuple[str, str, str, str, bool] | None] | None = None
-) -> list[str]:
+def helper_argv(config: dict[str, str], prompt: str) -> list[str]:
     validate_helper_config(config)
     kind, binary = helper_command(config)
     args = [binary]
@@ -735,15 +743,13 @@ def helper_argv(
         )
         if not model_override:
             coordinator = not effort and not effort_override
-            route_key = (model, coordinator)
-            if route_cache is not None and route_key in route_cache:
-                route = route_cache[route_key]
-            else:
-                route = codex_route_info(model, coordinator=coordinator)
-                if route_cache is not None:
-                    route_cache[route_key] = route
-            resolved_model, _routed_effort, routed_tier, coordinator_effort, routed_fast = route or (
-                "", "", "", "", False
+            route_kwargs = {"coordinator": coordinator}
+            if effort or effort_override:
+                route_kwargs["ignore_effort"] = True
+            if tier_override:
+                route_kwargs["ignore_fast"] = True
+            resolved_model, _routed_effort, routed_tier, coordinator_effort, routed_fast = codex_route_info(
+                model, **route_kwargs
             )
             if resolved_model:
                 model = resolved_model
@@ -845,10 +851,13 @@ def chat() -> int | None:
     # cmd.exe cannot carry multiline prompts. For native Windows helpers,
     # reserve headroom below CreateProcess's 32,767 UTF-16 unit limit.
     fallback = "Read the full Lantern instructions in this folder."
-    route_cache: dict[tuple[str, bool], tuple[str, str, str, str, bool] | None] = {}
-    args = helper_argv(config, fallback if batch_command(binary) else prompt, route_cache)
+    args = helper_argv(config, fallback if batch_command(binary) else prompt)
     if os.name == "nt" and len(subprocess.list2cmdline(args).encode("utf-16-le")) > 32_000 * 2:
-        args = helper_argv(config, fallback, route_cache)
+        if kind == "codex":
+            separator = " " if batch_command(binary) else "\n"
+            args[-1] = fallback + separator + "Read these instructions and report the field. Do not change any project."
+        else:
+            args = helper_argv(config, fallback)
     if kind == "claude" and not (os.name == "nt" and mode == "lantern"):
         install_claude_hooks(work, monitor=mode == "lantern")
     for name in list(os.environ):
