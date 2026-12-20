@@ -847,7 +847,7 @@ class DesktopTests(unittest.TestCase):
             config.mkdir(parents=True)
             with desktop_platform("posix"), patch.dict(os.environ, {"LANTERN_DESKTOP_STATE_DIR": str(state)}), \
                     patch.object(Path, "home", return_value=home), \
-                    patch.object(desktop, "helper_argv", side_effect=lambda conf, prompt: ["helper", prompt]), \
+                    patch.object(desktop, "helper_argv", side_effect=lambda conf, prompt, *_: ["helper", prompt]), \
                     patch.object(desktop, "helper_command", return_value=("codex", "helper")), \
                     patch.object(desktop.os, "chdir"), patch.object(desktop.os, "execv") as execute:
                 tasks = (desktop.ROOT / "kata-tasks.md").read_text(encoding="utf-8")
@@ -990,7 +990,7 @@ class DesktopTests(unittest.TestCase):
     def test_codex_coordinator_uses_catalog_persistent_when_no_effort_is_set(self):
         with patch.object(desktop, "helper_command", return_value=("codex", "codex")), \
                 patch.object(desktop, "codex_route_info",
-                             return_value=("gpt-6.3-astra", "persistent", "default")) as resolve:
+                             return_value=("gpt-6.3-astra", "persistent", "default", "persistent", False)) as resolve:
             args = desktop.helper_argv({"HELPER_AGENT": "codex", "HELPER_MODEL": "astra"}, "native instructions")
         self.assertIn("--config", args)
         self.assertIn('model_reasoning_effort="persistent"', args)
@@ -998,10 +998,21 @@ class DesktopTests(unittest.TestCase):
         self.assertIn("gpt-6.3-astra", args)
         resolve.assert_called_once_with("astra", coordinator=True)
 
+    def test_codex_phrase_preserves_explicit_effort_and_fast_tier(self):
+        with patch.object(desktop, "helper_command", return_value=("codex", "codex")), \
+                patch.object(desktop, "codex_route_info",
+                             return_value=("gpt-6.3-astra", "high", "priority", "high", True)) as resolve:
+            args = desktop.helper_argv({
+                "HELPER_AGENT": "codex", "HELPER_MODEL": "astra high fast",
+            }, "native instructions")
+        self.assertIn('model_reasoning_effort="high"', args)
+        self.assertIn('service_tier="priority"', args)
+        resolve.assert_called_once_with("astra high fast", coordinator=True)
+
     def test_codex_coordinator_keeps_explicit_effort(self):
         with patch.object(desktop, "helper_command", return_value=("codex", "codex")), \
                 patch.object(desktop, "codex_route_info",
-                             return_value=("gpt-6.3-astra", "medium", "default")) as resolve:
+                             return_value=("gpt-6.3-astra", "medium", "default", "", False)) as resolve:
             args = desktop.helper_argv({
                 "HELPER_AGENT": "codex", "HELPER_MODEL": "astra", "HELPER_EFFORT": "high",
             }, "native instructions")
@@ -1014,7 +1025,7 @@ class DesktopTests(unittest.TestCase):
     def test_codex_ordinary_route_keeps_legacy_effort_and_tier_defaults(self):
         with patch.object(desktop, "helper_command", return_value=("codex", "codex")), \
                 patch.object(desktop, "codex_route_info",
-                             return_value=("gpt-5.6-sol", "medium", "default")) as resolve:
+                             return_value=("gpt-5.6-sol", "medium", "default", "", False)) as resolve:
             args = desktop.helper_argv({"HELPER_AGENT": "codex", "HELPER_MODEL": "sol"}, "native instructions")
         self.assertIn("gpt-5.6-sol", args)
         self.assertNotIn("model_reasoning_effort", " ".join(args))
@@ -1024,7 +1035,7 @@ class DesktopTests(unittest.TestCase):
     def test_codex_coordinator_falls_back_without_implicit_settings(self):
         with patch.object(desktop, "helper_command", return_value=("codex", "codex")), \
                 patch.object(desktop, "codex_route_info",
-                             return_value=("gpt-6.3-astra", "medium", "default")) as resolve:
+                             return_value=("gpt-6.3-astra", "medium", "default", "", False)) as resolve:
             args = desktop.helper_argv({"HELPER_AGENT": "codex", "HELPER_MODEL": "astra"}, "native instructions")
         self.assertIn("gpt-6.3-astra", args)
         self.assertNotIn("model_reasoning_effort", " ".join(args))
@@ -1042,7 +1053,7 @@ class DesktopTests(unittest.TestCase):
             with self.subTest(config=config), \
                     patch.object(desktop, "helper_command", return_value=("codex", "codex")), \
                     patch.object(desktop, "codex_route_info",
-                                 return_value=("gpt-6.3-astra", "medium", "default")) as resolve:
+                                 return_value=("gpt-6.3-astra", "medium", "default", "", False)) as resolve:
                 args = desktop.helper_argv(config, "native instructions")
             self.assertNotIn('model_reasoning_effort="persistent"', args)
             if config.get("HELPER_EXTRA_ARGS", "").startswith("--config model_reasoning_effort"):
@@ -1054,7 +1065,7 @@ class DesktopTests(unittest.TestCase):
     def test_codex_coordinator_allows_unrelated_config_extra_args(self):
         with patch.object(desktop, "helper_command", return_value=("codex", "codex")), \
                 patch.object(desktop, "codex_route_info",
-                             return_value=("gpt-6.3-astra", "persistent", "default")) as resolve:
+                             return_value=("gpt-6.3-astra", "persistent", "default", "persistent", False)) as resolve:
             args = desktop.helper_argv({
                 "HELPER_AGENT": "codex",
                 "HELPER_MODEL": "astra",
@@ -1076,12 +1087,32 @@ class DesktopTests(unittest.TestCase):
                 }, "native instructions")
             resolve.assert_not_called()
 
+    def test_codex_unrelated_argument_does_not_disable_coordinator_route(self):
+        with patch.object(desktop, "helper_command", return_value=("codex", "codex")), \
+                patch.object(desktop, "codex_route_info",
+                             return_value=("gpt-6.3-astra", "persistent", "default", "persistent", False)) as resolve:
+            args = desktop.helper_argv({
+                "HELPER_AGENT": "codex", "HELPER_MODEL": "astra",
+                "HELPER_EXTRA_ARGS": "--add-dir /work/model_reasoning_effort",
+            }, "native instructions")
+        self.assertIn('model_reasoning_effort="persistent"', args)
+        resolve.assert_called_once_with("astra", coordinator=True)
+
+    def test_helper_argv_reuses_catalog_route_for_prompt_fallback(self):
+        cache = {}
+        with patch.object(desktop, "helper_command", return_value=("codex", "codex")), \
+                patch.object(desktop, "codex_route_info",
+                             return_value=("gpt-6.3-astra", "persistent", "default", "persistent", False)) as resolve:
+            desktop.helper_argv({"HELPER_AGENT": "codex", "HELPER_MODEL": "astra"}, "full", cache)
+            desktop.helper_argv({"HELPER_AGENT": "codex", "HELPER_MODEL": "astra"}, "fallback", cache)
+        resolve.assert_called_once_with("astra", coordinator=True)
+
     def test_codex_extra_args_keep_effort_and_service_tier_overrides_out_of_route(self):
         for extra in ("-cmodel_reasoning_effort=high", "-cservice_tier=default"):
             with self.subTest(extra=extra), \
                     patch.object(desktop, "helper_command", return_value=("codex", "codex")), \
                     patch.object(desktop, "codex_route_info",
-                                 return_value=("gpt-6.3-astra", "persistent", "default")) as resolve:
+                                 return_value=("gpt-6.3-astra", "persistent", "default", "", True)) as resolve:
                 args = desktop.helper_argv({
                     "HELPER_AGENT": "codex", "HELPER_MODEL": "astra",
                     "HELPER_EXTRA_ARGS": extra,

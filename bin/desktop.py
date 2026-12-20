@@ -631,10 +631,10 @@ def helper_command(config: dict[str, str]) -> tuple[str, str]:
     return kind, binary
 
 
-def codex_route_info(model: str, *, coordinator: bool) -> tuple[str, str, str]:
-    """Return the catalog model, effort, and service tier for a Codex phrase."""
+def codex_route_info(model: str, *, coordinator: bool) -> tuple[str, str, str, str, bool]:
+    """Return the catalog model and only explicitly eligible Codex settings."""
     if not model:
-        return "", "", ""
+        return "", "", "", "", False
     command = [sys.executable, str(ROOT / "bin/model-route.py")]
     if coordinator:
         command.append("--coordinator")
@@ -649,13 +649,19 @@ def codex_route_info(model: str, *, coordinator: bool) -> tuple[str, str, str]:
             check=False,
         )
         if result.returncode:
-            return "", "", ""
+            return "", "", "", "", False
         route = json.loads(result.stdout)
     except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError, AttributeError):
-        return "", "", ""
+        return "", "", "", "", False
     if route.get("kind") != "codex" or not route.get("model"):
-        return "", "", ""
-    return str(route["model"]), str(route.get("effort") or ""), str(route.get("service_tier") or "")
+        return "", "", "", "", False
+    return (
+        str(route["model"]),
+        str(route.get("effort") or ""),
+        str(route.get("service_tier") or ""),
+        str(route.get("coordinator_effort") or ""),
+        bool(route.get("fast")),
+    )
 
 
 def codex_extra_args_overrides(value: str) -> tuple[bool, bool, bool]:
@@ -673,8 +679,6 @@ def codex_extra_args_overrides(value: str) -> tuple[bool, bool, bool]:
             ("--model=", "-m=", "--profile=")
         ) or (token.startswith("-m") and token != "-m") or (token.startswith("-p") and token != "-p"):
             model_override = True
-        if "model_reasoning_effort" in token:
-            effort_override = True
         if token in {"--config", "-c"}:
             if index + 1 >= len(tokens):
                 model_override = effort_override = tier_override = True
@@ -715,7 +719,9 @@ def validate_helper_config(config: dict[str, str]) -> None:
         raise RuntimeError("Invalid HELPER_EXTRA_ARGS") from error
 
 
-def helper_argv(config: dict[str, str], prompt: str) -> list[str]:
+def helper_argv(
+    config: dict[str, str], prompt: str, route_cache: dict[tuple[str, bool], tuple[str, str, str, str, bool] | None] | None = None
+) -> list[str]:
     validate_helper_config(config)
     kind, binary = helper_command(config)
     args = [binary]
@@ -729,19 +735,22 @@ def helper_argv(config: dict[str, str], prompt: str) -> list[str]:
         )
         if not model_override:
             coordinator = not effort and not effort_override
-            resolved_model, routed_effort, routed_tier = codex_route_info(
-                model, coordinator=coordinator
+            route_key = (model, coordinator)
+            if route_cache is not None and route_key in route_cache:
+                route = route_cache[route_key]
+            else:
+                route = codex_route_info(model, coordinator=coordinator)
+                if route_cache is not None:
+                    route_cache[route_key] = route
+            resolved_model, _routed_effort, routed_tier, coordinator_effort, routed_fast = route or (
+                "", "", "", "", False
             )
             if resolved_model:
                 model = resolved_model
-                # Only a confirmed Astra coordinator gets the new persistent
-                # default and its explicit normal service tier. Other catalog
-                # routes remain on the legacy argv unless the user supplied
-                # their own effort or service tier.
-                if coordinator and routed_effort == "persistent":
-                    effort = routed_effort
-                    if not tier_override:
-                        service_tier = routed_tier
+                if coordinator_effort:
+                    effort = coordinator_effort
+                if not tier_override and (coordinator_effort == "persistent" or routed_fast):
+                    service_tier = routed_tier
     if kind == "pi" and config.get("HELPER_PROVIDER"):
         args += ["--provider", config["HELPER_PROVIDER"]]
     if model and kind != "devin":
@@ -836,9 +845,10 @@ def chat() -> int | None:
     # cmd.exe cannot carry multiline prompts. For native Windows helpers,
     # reserve headroom below CreateProcess's 32,767 UTF-16 unit limit.
     fallback = "Read the full Lantern instructions in this folder."
-    args = helper_argv(config, fallback if batch_command(binary) else prompt)
+    route_cache: dict[tuple[str, bool], tuple[str, str, str, str, bool] | None] = {}
+    args = helper_argv(config, fallback if batch_command(binary) else prompt, route_cache)
     if os.name == "nt" and len(subprocess.list2cmdline(args).encode("utf-16-le")) > 32_000 * 2:
-        args = helper_argv(config, fallback)
+        args = helper_argv(config, fallback, route_cache)
     if kind == "claude" and not (os.name == "nt" and mode == "lantern"):
         install_claude_hooks(work, monitor=mode == "lantern")
     for name in list(os.environ):

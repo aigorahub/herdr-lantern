@@ -106,14 +106,17 @@ if [ "$HELPER_AGENT" = codex ] && [ -n "$HELPER_MODEL" ]; then
         *'|'*'|'*)
             HELPER_MODEL=${_helper_codex_route%%|*}
             _helper_codex_route=${_helper_codex_route#*|}
-            _helper_codex_effort=${_helper_codex_route%%|*}
-            _helper_codex_tier=${_helper_codex_route#*|}
-            if [ "$_helper_coordinator" = 1 ] &&
-                [ "$_helper_codex_effort" = persistent ]; then
-                HELPER_EFFORT=$_helper_codex_effort
-                if [ "$_helper_ce_tier_override" != 1 ]; then
-                    HELPER_SERVICE_TIER=$_helper_codex_tier
-                fi
+            _helper_codex_route=${_helper_codex_route#*|}
+            _helper_codex_tier=${_helper_codex_route%%|*}
+            _helper_codex_route=${_helper_codex_route#*|}
+            _helper_codex_coordinator_effort=${_helper_codex_route%%|*}
+            _helper_codex_fast=${_helper_codex_route#*|}
+            if [ -n "$_helper_codex_coordinator_effort" ]; then
+                HELPER_EFFORT=$_helper_codex_coordinator_effort
+            fi
+            if [ "$_helper_ce_tier_override" != 1 ] &&
+                { [ "$_helper_codex_coordinator_effort" = persistent ] || [ "$_helper_codex_fast" = true ]; }; then
+                HELPER_SERVICE_TIER=$_helper_codex_tier
             fi
             ;;
         esac

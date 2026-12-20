@@ -175,13 +175,20 @@ def codex_route(phrase: str, *, coordinator: bool = False) -> dict[str, object]:
         fail(f"{model_id} does not publish one Fast service tier ID")
     service_tier = next(iter(fast_tier_ids)) if parsed.fast else "default"
     effort = parsed.effort or model.get("default_reasoning_level")
+    coordinator_effort = ""
     if (
+        coordinator
+        and parsed.effort is not None
+    ):
+        coordinator_effort = parsed.effort
+    elif (
         coordinator
         and parsed.effort is None
         and "astra" in candidate_tokens(model_id, str(model.get("display_name", "")))
         and "persistent" in efforts
     ):
         effort = "persistent"
+        coordinator_effort = effort
     if effort and effort not in efforts:
         fail(f"{model_id} has an invalid default effort")
     argv = ["-m", model_id]
@@ -193,6 +200,7 @@ def codex_route(phrase: str, *, coordinator: bool = False) -> dict[str, object]:
         "kind": "codex",
         "model": model_id,
         "effort": effort,
+        "coordinator_effort": coordinator_effort,
         "fast": parsed.fast,
         "service_tier": service_tier,
         "argv": argv,

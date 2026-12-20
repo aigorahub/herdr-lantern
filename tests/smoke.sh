@@ -684,17 +684,21 @@ coordinator_effort=$(PATH="$model_path" helper_codex_coordinator_effort \
     fail "shell coordinator route returned '$coordinator_effort'"
 coordinator_route=$(PATH="$model_path" helper_codex_coordinator_route \
     "$root" "astra" "") || fail "shell coordinator route did not resolve the model"
-[ "$coordinator_route" = 'gpt-6.3-astra|persistent|default' ] ||
+[ "$coordinator_route" = 'gpt-6.3-astra|persistent|default|persistent|false' ] ||
     fail "shell coordinator route returned '$coordinator_route'"
 coordinator_route=$(PATH="$model_path" helper_codex_coordinator_route \
     "$root" "astra" '--config service_tier=default') ||
     fail "shell coordinator route rejected an unrelated config"
-[ "$coordinator_route" = 'gpt-6.3-astra|persistent|default' ] ||
+[ "$coordinator_route" = 'gpt-6.3-astra|persistent|default|persistent|false' ] ||
     fail "shell coordinator route changed for an unrelated config"
 ordinary_route=$(PATH="$model_path" helper_codex_route \
     "$root" "astra" "" 0) || fail "shell ordinary route did not resolve the model"
-[ "$ordinary_route" = 'gpt-6.3-astra|medium|default' ] ||
+[ "$ordinary_route" = 'gpt-6.3-astra|medium|default||false' ] ||
     fail "shell ordinary route returned '$ordinary_route'"
+sol_route=$(PATH="$model_path" helper_codex_route \
+    "$root" "sol" "" 0) || fail "shell null-effort route did not resolve the model"
+[ "$sol_route" = 'gpt-5.6-sol||default||false' ] ||
+    fail "shell null-effort route returned '$sol_route'"
 for extra_args in '--model gpt-5.6-sol' '-mwork' '-pwork' \
     '--config model=sol' '-cmodel=sol' \
     '--config model_reasoning_effort="high"' '-cmodel_reasoning_effort=high' \
@@ -1104,9 +1108,18 @@ esac
 exit 0
 EOF
 chmod +x "$open_dir/herdr"
+mkdir -p "$open_dir/bin"
+cat >"$open_dir/bin/codex" <<'EOF'
+#!/bin/sh
+[ "$1 $2" = "debug models" ] || exit 2
+printf '%s\n' '{"models":[{"slug":"gpt-6.3-astra","display_name":"GPT-6.3-Astra","visibility":"list","default_reasoning_level":"medium","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"persistent"}],"service_tiers":[],"additional_speed_tiers":[]}]}'
+EOF
+chmod +x "$open_dir/bin/codex"
 STUB_LOG=$open_dir/calls.txt
 export STUB_LOG STUB_WS_EXTRA STUB_WS STUB_WS_LABEL STUB_PANE STUB_PANE_LABEL
 export STUB_OPEN_WS STUB_OPEN_FAIL STUB_PANE_EXTRA STUB_FOCUS_FAIL
+OPEN_PATH_PREFIX=
+export OPEN_PATH_PREFIX
 STUB_FOCUS_FAIL=
 STUB_WS_EXTRA=
 STUB_WS=
@@ -1126,6 +1139,7 @@ reset_open() {
 run_open() {
     # OPEN_CONF_DIR is empty for most cases: open.sh treats a missing config
     # directory as "no conf" and the tab label stays plain home.
+    PATH="${OPEN_PATH_PREFIX:+$OPEN_PATH_PREFIX:}$PATH" \
     HERDR_REAL="$open_dir/herdr" \
         HERDR_PLUGIN_STATE_DIR="$open_state" \
         HERDR_PLUGIN_CONFIG_DIR="${OPEN_CONF_DIR:-}" \
@@ -1313,6 +1327,21 @@ export OPEN_CONF_DIR
 run_open || fail "open with a pi helper.conf should succeed"
 logged 'tab rename w9:t2 home · pi · google/gemini-2.5-pro' ||
     fail "the chat tab should name the pi provider and model"
+
+reset_open
+printf '%s\n' 'HELPER_AGENT="codex"' 'HELPER_MODEL="astra"' >"$open_dir/conf/helper.conf"
+OPEN_CONF_DIR=$open_dir/conf
+OPEN_PATH_PREFIX=$open_dir/bin
+run_open || fail "open with a Codex Astra helper.conf should succeed"
+logged 'tab rename w9:t2 home · codex · gpt-6.3-astra · persistent' ||
+    fail "the Codex tab should name the confirmed persistent route"
+
+reset_open
+printf '%s\n' 'HELPER_AGENT="codex"' 'HELPER_MODEL="astra high"' >"$open_dir/conf/helper.conf"
+run_open || fail "open with an explicit Codex effort should succeed"
+logged 'tab rename w9:t2 home · codex · gpt-6.3-astra · high' ||
+    fail "the Codex tab should preserve an explicit phrase effort"
+OPEN_PATH_PREFIX=
 
 # A conf the parser refuses must not break the open, and must not label the
 # tab with a guess.
@@ -2412,6 +2441,10 @@ HELPER_CWD="~"' ' [--model] [gpt-x] [--config] [model_reasoning_effort="high"] [
 argv_is "codex Astra persistent" 'HELPER_AGENT="codex"
 HELPER_MODEL="astra"
 HELPER_CWD="~"' ' [--model] [gpt-6.3-astra] [--config] [model_reasoning_effort="persistent"] [--config] [service_tier="default"] [--dangerously-bypass-approvals-and-sandbox]'
+
+argv_is "codex Astra explicit high" 'HELPER_AGENT="codex"
+HELPER_MODEL="astra high"
+HELPER_CWD="~"' ' [--model] [gpt-6.3-astra] [--config] [model_reasoning_effort="high"] [--dangerously-bypass-approvals-and-sandbox]'
 
 argv_is "grok" 'HELPER_AGENT="grok"
 HELPER_MODEL="grok-x"

@@ -512,7 +512,6 @@ helper_codex_extra_args_overrides() {
         --profile | -p | --profile=* | -p=* | -p?*)
             _helper_ce_model_override=1
             ;;
-        *model_reasoning_effort*) _helper_ce_effort_override=1 ;;
         --config | -c)
             _helper_ce_prev=config
             ;;
@@ -548,14 +547,6 @@ helper_codex_extra_args_overrides() {
         [ "$_helper_ce_tier_override" = 1 ]
 }
 
-helper_codex_extra_args_choose_model_or_effort() {
-    # Compatibility wrapper for callers that only need to know whether their
-    # own model or effort would beat the coordinator default.
-    helper_codex_extra_args_overrides "${1:-}" || true
-    [ "$_helper_ce_model_override" = 1 ] ||
-        [ "$_helper_ce_effort_override" = 1 ]
-}
-
 helper_codex_route() {
     # $1 is the Lantern checkout, $2 is the configured Codex model or phrase,
     # $3 is extra CLI args, and $4 selects the coordinator-only default.
@@ -579,18 +570,33 @@ helper_codex_route() {
     # model-route emits compact JSON in a stable field order. Parse the
     # values, then let the caller decide which explicit fields to retain.
     case $_helper_cc_route in
-    *'"kind":"codex"'*'"model":"'*'"effort":"'*'"service_tier":"'*) ;;
+    *'"kind":"codex"'*'"model":"'*'"service_tier":"'*) ;;
     *) return 1 ;;
     esac
     _helper_cc_resolved_model=${_helper_cc_route#*'"model":"'}
     _helper_cc_resolved_model=${_helper_cc_resolved_model%%'"'*}
-    _helper_cc_effort=${_helper_cc_route#*'"effort":"'}
-    _helper_cc_effort=${_helper_cc_effort%%'"'*}
+    _helper_cc_effort=
+    case $_helper_cc_route in
+    *'"effort":"'*)
+        _helper_cc_effort=${_helper_cc_route#*'"effort":"'}
+        _helper_cc_effort=${_helper_cc_effort%%'"'*}
+        ;;
+    esac
     _helper_cc_service_tier=${_helper_cc_route#*'"service_tier":"'}
     _helper_cc_service_tier=${_helper_cc_service_tier%%'"'*}
+    _helper_cc_coordinator_effort=
+    case $_helper_cc_route in
+    *'"coordinator_effort":"'*)
+        _helper_cc_coordinator_effort=${_helper_cc_route#*'"coordinator_effort":"'}
+        _helper_cc_coordinator_effort=${_helper_cc_coordinator_effort%%'"'*}
+        ;;
+    esac
+    _helper_cc_fast=false
+    case $_helper_cc_route in *'"fast":true'*) _helper_cc_fast=true ;; esac
     [ -n "$_helper_cc_resolved_model" ] || return 1
-    printf '%s|%s|%s' "$_helper_cc_resolved_model" \
-        "$_helper_cc_effort" "$_helper_cc_service_tier"
+    printf '%s|%s|%s|%s|%s' "$_helper_cc_resolved_model" \
+        "$_helper_cc_effort" "$_helper_cc_service_tier" \
+        "$_helper_cc_coordinator_effort" "$_helper_cc_fast"
 }
 
 helper_codex_coordinator_route() {
@@ -607,6 +613,8 @@ helper_codex_coordinator_route() {
 
 helper_codex_coordinator_effort() {
     _helper_cc_result=$(helper_codex_coordinator_route "$@") || return 1
+    _helper_cc_result=${_helper_cc_result#*|}
+    _helper_cc_result=${_helper_cc_result#*|}
     _helper_cc_result=${_helper_cc_result#*|}
     printf '%s' "${_helper_cc_result%%|*}"
 }

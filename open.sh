@@ -224,9 +224,11 @@ if [ -n "${HERDR_PLUGIN_CONFIG_DIR:-}" ]; then
                     *'|'*'|'*)
                         label_model=${label_route%%|*}
                         label_route=${label_route#*|}
-                        if [ "$_helper_label_coordinator" = 1 ] &&
-                            [ "${label_route%%|*}" = persistent ]; then
-                            label_effort=${label_route%%|*}
+                        label_route=${label_route#*|}
+                        label_route=${label_route#*|}
+                        label_coordinator_effort=${label_route%%|*}
+                        if [ -n "$label_coordinator_effort" ]; then
+                            label_effort=$label_coordinator_effort
                         fi
                         ;;
                     esac
