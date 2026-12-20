@@ -1076,6 +1076,7 @@ class MonitorTests(unittest.TestCase):
         import desktop
         self.desktop = desktop
         self.daemon = "local"
+        self.project_uid = "p"
         stack = ExitStack()
         self.addCleanup(stack.close)
         stack.enter_context(patch("kata_runtime.windows_tool", lambda name: name))
@@ -1226,11 +1227,85 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(len(self.sent), 1)
         self.assertEqual(next(iter(self.runs.values()))["status"], "running")
 
+    def test_forge_rejects_ambiguous_lines_and_missing_revision_identity(self):
+        project = {"provider": "github", "platform_host": "example.org", "platform_repo_id": 1}
+        cloud = {"provider": "bitbucket", "platform_host": "bitbucket.org",
+                 "bitbucket_repository_uuid": "00000000-0000-0000-0000-000000000000"}
+
+        def failure(repo, head):
+            return self.snapshot(failures=[{"repo": repo, "head_sha": head, "number": 1,
+                                           "ci_observed_at": "2026-12-14T14:00:02Z"}])
+
+        duplicate = '{"workspace_id":"other",' + json.dumps(self.snapshot("approval"))[1:]
+        lines = [duplicate, json.dumps(self.snapshot("input", extra=float("nan"))),
+                 json.dumps(failure(project, "0" * 40)), json.dumps(failure(project, "0" * 64)),
+                 json.dumps(failure(cloud, "a" * 40))]
+        for line in lines:
+            with self.subTest(line=line):
+                self.runs.clear()
+                self.sent.clear()
+                feed = self.forge_feed()
+                child = feed.children[0]
+                child.stdin.write((line + "\nexit 1\n").encode())
+                child.stdin.flush()
+                child.wait(5)
+                self.wait_for(lambda child=child: child.stdout.closed)
+                self.poll_feed(feed)
+                feed.close()
+                self.assertFalse(self.sent)
+                self.assertFalse(self.runs)
+
     def test_forge_requires_the_local_project_binding(self):
         self.daemon = "remote"
         feed = self.forge_feed()
         self.assertFalse(feed.children)
         self.assertFalse(self.runs)
+
+    def test_forge_waits_for_the_original_chat_to_bind_once(self):
+        start = self.state / "chat-start.json"
+        receipt = {key: self.start[key] for key in ("terminal", "pid", "start")}
+        status.write_json(start, receipt)
+        feed = self.forge_feed()
+        self.assertFalse(feed.children)
+
+        def minute():
+            with patch.dict(self.home, status={"state": "working"}):
+                for _ in range(6):
+                    self.now += 10
+                    self.poll_feed(feed)
+
+        status.write_json(start, self.start)
+        minute()
+        self.assertEqual(len(feed.children), 1)
+        self.emit(feed, self.snapshot("approval"))
+        self.wait_for(lambda: self.poll_feed(feed) and self.sent)
+        self.report()
+
+        status.write_json(start, dict(self.start, created_ms=2))
+        minute()
+        self.assertIsNotNone(feed.children[0].poll())
+        status.write_json(start, self.start)
+        minute()
+        self.assertEqual(len(feed.children), 1)
+        self.assertEqual(len(self.sent), 1)
+
+    def test_forge_stops_if_the_local_kata_binding_is_lost(self):
+        for changed in ("remote", "recreated"):
+            with self.subTest(changed=changed):
+                self.daemon, self.project_uid = "local", "p"
+                feed = self.forge_feed()
+                if changed == "remote":
+                    self.daemon = "remote"
+                else:
+                    self.project_uid = "other"
+                self.emit(feed, self.snapshot("approval"))
+                self.wait_for(lambda: self.poll_feed(feed) and "unknown: Kata did not answer" in feed.rows)
+                self.assertIsNotNone(feed.children[0].poll())
+                self.assertTrue(feed.children[0].stdout.closed)
+                self.daemon, self.project_uid = "local", "p"
+                self.poll_feed(feed)
+                self.assertFalse(self.sent)
+                feed.close()
 
     def test_forge_follows_home_identity_through_layout_changes(self):
         feed = self.forge_feed()
@@ -1955,7 +2030,7 @@ class MonitorTests(unittest.TestCase):
         if argv == ["kata", "health", "--json"]:
             data = dict(kata_api_version=1, ok=True, selected=dict(state="ready", kind=self.daemon))
         elif argv == ["kata", "projects", "show", "--json", "--", "sample"]:
-            data = dict(kata_api_version=1, project=dict(name="sample", uid="p", active=True))
+            data = dict(kata_api_version=1, project=dict(name="sample", uid=self.project_uid, active=True))
         elif argv[0] == "hc":
             if argv[1] == "get":
                 data = self.home

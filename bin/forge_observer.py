@@ -8,12 +8,28 @@ import stat
 import subprocess
 import threading
 from pathlib import Path
+from uuid import UUID
 
 import field_status as field
 import kata_runtime
 
 UNAVAILABLE = "Forge unavailable · check the watch settings, CLI and local daemon"
 LINE_LIMIT = 1024 * 1024
+
+
+def unique(items):
+    data = dict(items)
+    if len(data) != len(items):
+        raise ValueError
+    return data
+
+
+def invalid_number(value):
+    raise ValueError
+
+
+def decode(text):
+    return json.loads(text, object_pairs_hook=unique, parse_constant=invalid_number)
 
 
 def identifier(value):
@@ -40,14 +56,15 @@ def failed_head(failure):
     provider, host = identifier(repo["provider"]), identifier(repo["platform_host"])
     if (provider, host) == ("bitbucket", "bitbucket.org"):
         key = repo["bitbucket_repository_uuid"]
-        if repo.get("platform_repo_id", 0) != 0 or not re.fullmatch(r"[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}", key):
+        if (repo.get("platform_repo_id", 0) != 0 or not isinstance(key, str)
+                or not UUID(key).int or str(UUID(key)) != key):
             raise ValueError
     else:
         key = positive(repo["platform_repo_id"])
         if repo.get("bitbucket_repository_uuid"):
             raise ValueError
     head = failure["head_sha"]
-    if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", head):
+    if not re.fullmatch(r"[0-9a-f]{40}(?:[0-9a-f]{24})?", head) or not head.strip("0"):
         raise ValueError
     timestamp(failure["ci_observed_at"])
     return provider, host, key, positive(failure["number"]), head
@@ -106,7 +123,7 @@ class ForgeObserver:
             mode = path.lstat().st_mode
             if not stat.S_ISREG(mode) or (os.name != "nt" and mode & 0o077):
                 raise ValueError
-            config = field.read_json(path, {})
+            config = decode(path.read_text(encoding="utf-8"))
             self.uid = identifier(config["project_uid"])
             self.workspaces = config["workspaces"]
             if not isinstance(self.workspaces, list) or not self.workspaces:
@@ -133,12 +150,22 @@ class ForgeObserver:
             return False
         try:
             home = field.read_json(self.state / "home.json", {})
-            if (not runtime or not project or uid != self.uid or uid != self.chat.get("project_uid")
-                    or project != self.chat.get("project") or self.chat.get("terminal") != self.home.get("terminal")
-                    or self.chat != field.read_json(self.state / "chat-start.json", {})
+            chat = field.read_json(self.state / "chat-start.json", {})
+            if (not runtime or not project or (uid and uid != self.uid)
                     or any(home.get(k) != v for k, v in self.home.items())
-                    or not self.chat.get("target")
-                    or self.chat["target"] != field.read_json(self.state / "kata-target.json", {}).get("target")):
+                    or (chat and chat.get("terminal") != self.home["terminal"])
+                    or any(chat.get(k) != v for k, v in self.chat.items())):
+                self.close()
+                return False
+            # desktop.record_start writes the launcher receipt before Kata adds the binding.
+            # During that window only accept additions to the original chat receipt.
+            if not self.chat.get("target"):
+                self.chat = chat
+                if not chat.get("target") or not uid:
+                    return False
+            if (chat != self.chat or uid != self.uid or uid != chat.get("project_uid")
+                    or project != chat.get("project")
+                    or chat["target"] != field.read_json(self.state / "kata-target.json", {}).get("target")):
                 self.close()
                 return False
             return True
@@ -176,7 +203,7 @@ class ForgeObserver:
                             while raw and not raw.endswith(b"\n"):
                                 raw = stream.readline(LINE_LIMIT)
                             raise ValueError
-                        workspace, reconcile, attention, outage = snapshot(json.loads(raw.decode()), self.workspaces)
+                        workspace, reconcile, attention, outage = snapshot(decode(raw.decode()), self.workspaces)
                     except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
                         self.notice = UNAVAILABLE
                         continue

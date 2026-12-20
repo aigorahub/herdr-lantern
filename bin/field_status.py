@@ -773,6 +773,7 @@ def kata_schedules(state_dir: Path, binary: str, timeout: float, feed=None) -> l
         if feed:
             feed.alerts = []
         return None
+    kata = None
     try:
         kata = kata_runtime.Kata.local(project, 3 * timeout, uid) if runtime else kata_runtime.Kata(project, 3 * timeout)
         target = block = ""
@@ -832,6 +833,9 @@ def kata_schedules(state_dir: Path, binary: str, timeout: float, feed=None) -> l
             feed.alerts = kata_runtime.alerts(kata, target) if target else []
         return rows
     except (OSError, RuntimeError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
+        if kata is None and feed and feed.watching:
+            # A changed local profile or project can leave both saved receipts unchanged.
+            feed.close()
         return ["unknown: Kata did not answer"]
 
 
