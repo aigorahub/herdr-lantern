@@ -207,9 +207,17 @@ if [ -n "${HERDR_PLUGIN_CONFIG_DIR:-}" ]; then
     if [ -n "$conf_ok" ]; then
         case $HELPER_AGENT in
         codex | claude | grok | devin | agent | cursor | pi)
+            label_model=$(helper_effective_model "$HELPER_MODEL" "$HELPER_EXTRA_ARGS")
+            label_effort=$HELPER_EFFORT
+            if [ "$HELPER_AGENT" = codex ] && [ -n "$label_model" ] &&
+                [ -z "$label_effort" ]; then
+                label_effort=$(helper_codex_coordinator_effort \
+                    "$plugin_root" "$label_model" "$HELPER_EXTRA_ARGS" 2>/dev/null) ||
+                    label_effort=
+            fi
             tab_label="home · $(helper_chat_identity "$HELPER_AGENT" \
-                "$(helper_effective_model "$HELPER_MODEL" "$HELPER_EXTRA_ARGS")" \
-                "$HELPER_EFFORT" "$(helper_effective_flag provider "$HELPER_PROVIDER" "$HELPER_EXTRA_ARGS")")"
+                "$label_model" "$label_effort" \
+                "$(helper_effective_flag provider "$HELPER_PROVIDER" "$HELPER_EXTRA_ARGS")")"
             ;;
         esac
     fi

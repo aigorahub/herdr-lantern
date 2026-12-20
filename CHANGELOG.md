@@ -4,6 +4,12 @@ All notable changes to Lantern, by Elves are documented here.
 
 ## [Unreleased]
 
+### Changed
+
+- Codex Astra coordinators use persistent mode when the installed catalog
+  advertises it and no explicit effort is configured. Worker and reviewer
+  defaults remain unchanged, and `astra persistent` is now a valid route.
+
 ## [0.23.0] - 2026-12-16
 
 ### Added

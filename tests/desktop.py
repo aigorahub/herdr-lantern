@@ -964,6 +964,7 @@ class DesktopTests(unittest.TestCase):
                                                 "LANTERN_CONFIG_DIR": str(config)}), \
                         patch.object(desktop, "run", side_effect=run) as invoke, \
                         patch.object(desktop, "core", return_value={"terminals": [home]}), \
+                        patch.object(desktop, "helper_command", return_value=("codex", "codex")), \
                         patch.object(desktop, "helper_argv", return_value=["codex"]), \
                         patch.object(desktop, "app", return_value={"terminal": "t2"}), \
                         patch.object(desktop, "ensure_views"):
@@ -985,6 +986,36 @@ class DesktopTests(unittest.TestCase):
             self.assertTrue(os.path.samefile(args[0], command))
             self.assertIn("--no-daemon", args)
             self.assertIn("--dangerously-bypass-approvals-and-sandbox", args)
+
+    def test_codex_coordinator_uses_catalog_persistent_when_no_effort_is_set(self):
+        with patch.object(desktop, "helper_command", return_value=("codex", "codex")), \
+                patch.object(desktop, "codex_coordinator_effort", return_value="persistent") as resolve:
+            args = desktop.helper_argv({"HELPER_AGENT": "codex", "HELPER_MODEL": "astra"}, "native instructions")
+        self.assertIn("--config", args)
+        self.assertIn('model_reasoning_effort="persistent"', args)
+        resolve.assert_called_once_with("astra")
+
+    def test_codex_coordinator_keeps_explicit_effort(self):
+        with patch.object(desktop, "helper_command", return_value=("codex", "codex")), \
+                patch.object(desktop, "codex_coordinator_effort") as resolve:
+            args = desktop.helper_argv({"HELPER_AGENT": "codex", "HELPER_EFFORT": "high"}, "native instructions")
+        self.assertIn('model_reasoning_effort="high"', args)
+        resolve.assert_not_called()
+
+    def test_codex_coordinator_does_not_assume_model_from_profile_or_extra_config(self):
+        for config in (
+            {"HELPER_AGENT": "codex", "HELPER_EXTRA_ARGS": "--profile sol"},
+            {"HELPER_AGENT": "codex", "HELPER_MODEL": "astra", "HELPER_EXTRA_ARGS": "--config model=sol"},
+            {"HELPER_AGENT": "codex", "HELPER_MODEL": "astra",
+             "HELPER_EXTRA_ARGS": '--config model_reasoning_effort="high"'},
+            {"HELPER_AGENT": "codex", "HELPER_MODEL": ""},
+        ):
+            with self.subTest(config=config), \
+                    patch.object(desktop, "helper_command", return_value=("codex", "codex")), \
+                    patch.object(desktop, "codex_coordinator_effort") as resolve:
+                args = desktop.helper_argv(config, "native instructions")
+            self.assertNotIn('model_reasoning_effort="persistent"', args)
+            resolve.assert_not_called()
 
     def test_claude_helper_retains_its_provider_permission_settings(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1556,6 +1587,7 @@ bad process information
                         patch.object(desktop, "run", return_value='{"spaces": []}'), \
                         patch.object(desktop, "core_calls", return_value=[{"terminals": terminals}]), \
                         patch.object(desktop, "app", return_value={"terminal": "t1"}) as app, \
+                        patch.object(desktop, "helper_command", return_value=("codex", "codex")), \
                         patch.object(desktop, "helper_argv", return_value=["codex"]), \
                         patch.object(desktop, "ensure_views", return_value=notice) as views:
                     result = desktop.open_home()

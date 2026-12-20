@@ -189,6 +189,7 @@ Check these choices against the live CLI before each seat:
 | --- | --- | --- |
 | Codex | `astra`, `gpt-6 astra` | `-m gpt-6-astra -c 'model_reasoning_effort="medium"' -c 'service_tier="default"'` |
 | Codex | `astra high` | `-m gpt-6-astra -c 'model_reasoning_effort="high"' -c 'service_tier="default"'` |
+| Codex | `astra persistent` | `-m gpt-6-astra -c 'model_reasoning_effort="persistent"' -c 'service_tier="default"'` when the live catalog lists it |
 | Codex | `gpt-6 sol`, `6 sol`, `gpt-6 sol high` | `-m gpt-6-sol`, one verified effort, Fast off unless requested |
 | Codex | `gpt-6 luna`, `gpt-6 luna high` | `-m gpt-6-luna`, one verified effort. Do not pass ultra unless that catalog row lists it. |
 | Codex | bare `sol` or bare `luna` | Ambiguous. Ask for generation 6 or 5.6. |
@@ -219,8 +220,12 @@ Check these choices against the live CLI before each seat:
 | Fugu | effort max | The first Ultra slug in the order above that lists effort `max`. On current catalogs that is `fugu-ultra-v1.1`. Only when the user asks for that effort. |
 | Fugu | `fugu cyber` | `-m fugu-cyber` at `xhigh` only when the user asks for a security review and the slug is listed. |
 
-Codex Astra supports low, medium, high, xhigh, max, and ultra. Its live
-default is medium. Sol, Terra, and Luna remain available only while listed.
+Codex Astra supports low, medium, high, xhigh, max, ultra, and persistent when
+the live catalog lists it. Its ordinary live default is medium. The Lantern
+coordinator selects persistent only when `HELPER_MODEL` resolves to Astra, no
+`HELPER_EFFORT` is set, and the catalog confirms that capability. Worker and
+reviewer routes keep the ordinary default. Sol, Terra, and Luna remain
+available only while listed.
 The parser keeps integer generations and distinguishes 5 from 5.1. Cursor
 has Fable 5.1 IDs but no Astra ID in the 2026-09-05 check. Never construct one.
 

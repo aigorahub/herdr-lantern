@@ -27,6 +27,10 @@ EFFORT_ALIASES = {
     "max": "max",
     "ultra": "ultra",
 }
+CODEX_EFFORT_ALIASES = {
+    **EFFORT_ALIASES,
+    "persistent": "persistent",
+}
 STOP_WORDS = {"model", "use", "with", "please", "the"}
 PROVIDER_WORDS = {"gpt", "codex", "cursor", "claude"}
 
@@ -95,16 +99,18 @@ def words(value: str) -> list[str]:
     return model_words(value)
 
 
-def parse_phrase(value: str, *, keep_effort: bool) -> ParsedPhrase:
+def parse_phrase(
+    value: str, *, keep_effort: bool, effort_aliases: dict[str, str] = EFFORT_ALIASES
+) -> ParsedPhrase:
     tokens = words(value)
-    efforts = [EFFORT_ALIASES[token] for token in tokens if token in EFFORT_ALIASES]
+    efforts = [effort_aliases[token] for token in tokens if token in effort_aliases]
     if len(set(efforts)) > 1:
         fail("model phrase has more than one effort")
     effort = efforts[0] if efforts else None
     fast = "fast" in tokens
     omitted = set(STOP_WORDS)
     if not keep_effort:
-        omitted.update(EFFORT_ALIASES)
+        omitted.update(effort_aliases)
         omitted.add("fast")
     terms = tuple(token for token in tokens if token not in omitted)
     if not terms:
@@ -132,10 +138,10 @@ def choose(candidates: list[tuple[str, set[str]]], terms: tuple[str, ...]) -> st
     return names[0]
 
 
-def codex_route(phrase: str) -> dict[str, object]:
+def codex_route(phrase: str, *, coordinator: bool = False) -> dict[str, object]:
     if phrase.strip().lower() == "default":
         phrase = "astra"
-    parsed = parse_phrase(phrase, keep_effort=False)
+    parsed = parse_phrase(phrase, keep_effort=False, effort_aliases=CODEX_EFFORT_ALIASES)
     if set(parsed.terms) <= {"gpt", "codex", "6"} and "6" in parsed.terms:
         fail("model phrase is ambiguous: name astra, sol, or luna")
     try:
@@ -169,6 +175,13 @@ def codex_route(phrase: str) -> dict[str, object]:
         fail(f"{model_id} does not publish one Fast service tier ID")
     service_tier = next(iter(fast_tier_ids)) if parsed.fast else "default"
     effort = parsed.effort or model.get("default_reasoning_level")
+    if (
+        coordinator
+        and parsed.effort is None
+        and "astra" in candidate_tokens(model_id, str(model.get("display_name", "")))
+        and "persistent" in efforts
+    ):
+        effort = "persistent"
     if effort and effort not in efforts:
         fail(f"{model_id} has an invalid default effort")
     argv = ["-m", model_id]
@@ -434,10 +447,14 @@ def gemini_route(phrase: str) -> dict[str, object]:
 
 
 def main() -> int:
-    if len(sys.argv) < 3 or sys.argv[1] not in {"codex", "claude", "cursor", "grok", "fugu", "gemini"}:
+    arguments = [argument for argument in sys.argv[1:] if argument != "--coordinator"]
+    coordinator = "--coordinator" in sys.argv[1:]
+    if len(arguments) < 2 or arguments[0] not in {
+        "codex", "claude", "cursor", "grok", "fugu", "gemini"
+    }:
         print("usage: model-route <codex|claude|cursor|grok|fugu|gemini> <spoken model phrase|default>", file=sys.stderr)
         return 2
-    phrase = " ".join(sys.argv[2:]).strip()
+    phrase = " ".join(arguments[1:]).strip()
     try:
         routes = {
             "claude": claude_route,
@@ -447,7 +464,12 @@ def main() -> int:
             "fugu": fugu_route,
             "gemini": gemini_route,
         }
-        route = routes[sys.argv[1]](phrase)
+        if coordinator and arguments[0] != "codex":
+            raise RouteError("--coordinator is only supported for Codex")
+        if arguments[0] == "codex":
+            route = routes[arguments[0]](phrase, coordinator=coordinator)
+        else:
+            route = routes[arguments[0]](phrase)
     except RouteError as error:
         print(f"model-route: {error}", file=sys.stderr)
         return 2

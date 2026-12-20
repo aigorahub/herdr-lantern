@@ -530,7 +530,7 @@ cat >"$model_dir/codex" <<'EOF'
 #!/bin/sh
 [ "$1 $2" = "debug models" ] || exit 2
 cat <<'JSON'
-{"models":[{"slug":"gpt-5.6-sol","display_name":"GPT-5.6-Sol","visibility":"list","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},{"effort":"max"}],"service_tiers":[{"id":"priority","name":"Fast"}],"additional_speed_tiers":["fast"]},{"slug":"gpt-5.6-terra","display_name":"GPT-5.6-Terra","visibility":"list","supported_reasoning_levels":[{"effort":"high"}],"service_tiers":[],"additional_speed_tiers":[]},{"slug":"gpt-5.6-luna","display_name":"GPT-5.6-Luna","visibility":"list","supported_reasoning_levels":[{"effort":"high"}],"service_tiers":[],"additional_speed_tiers":["fast"]}]}
+{"models":[{"slug":"gpt-6.3-astra","display_name":"GPT-6.3-Astra","visibility":"list","default_reasoning_level":"medium","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},{"effort":"max"},{"effort":"ultra"},{"effort":"persistent"}],"service_tiers":[],"additional_speed_tiers":[]},{"slug":"gpt-5.6-sol","display_name":"GPT-5.6-Sol","visibility":"list","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},{"effort":"max"}],"service_tiers":[{"id":"priority","name":"Fast"}],"additional_speed_tiers":["fast"]},{"slug":"gpt-5.6-terra","display_name":"GPT-5.6-Terra","visibility":"list","supported_reasoning_levels":[{"effort":"high"}],"service_tiers":[],"additional_speed_tiers":[]},{"slug":"gpt-5.6-luna","display_name":"GPT-5.6-Luna","visibility":"list","supported_reasoning_levels":[{"effort":"high"}],"service_tiers":[],"additional_speed_tiers":["fast"]}]}
 JSON
 EOF
 cat >"$model_dir/agent" <<'EOF'
@@ -598,7 +598,7 @@ EOF
 cat >"$model_dir/codex.cmd" <<'EOF'
 @echo off
 if not "%1 %2"=="debug models" exit /b 2
-echo {"models":[{"slug":"gpt-5.6-sol","display_name":"GPT-5.6-Sol","visibility":"list","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},{"effort":"max"}],"service_tiers":[{"id":"priority","name":"Fast"}],"additional_speed_tiers":["fast"]},{"slug":"gpt-5.6-terra","display_name":"GPT-5.6-Terra","visibility":"list","supported_reasoning_levels":[{"effort":"high"}],"service_tiers":[],"additional_speed_tiers":[]},{"slug":"gpt-5.6-luna","display_name":"GPT-5.6-Luna","visibility":"list","supported_reasoning_levels":[{"effort":"high"}],"service_tiers":[],"additional_speed_tiers":["fast"]}]}
+echo {"models":[{"slug":"gpt-6.3-astra","display_name":"GPT-6.3-Astra","visibility":"list","default_reasoning_level":"medium","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},{"effort":"max"},{"effort":"ultra"},{"effort":"persistent"}],"service_tiers":[],"additional_speed_tiers":[]},{"slug":"gpt-5.6-sol","display_name":"GPT-5.6-Sol","visibility":"list","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},{"effort":"max"}],"service_tiers":[{"id":"priority","name":"Fast"}],"additional_speed_tiers":["fast"]},{"slug":"gpt-5.6-terra","display_name":"GPT-5.6-Terra","visibility":"list","supported_reasoning_levels":[{"effort":"high"}],"service_tiers":[],"additional_speed_tiers":[]},{"slug":"gpt-5.6-luna","display_name":"GPT-5.6-Luna","visibility":"list","supported_reasoning_levels":[{"effort":"high"}],"service_tiers":[],"additional_speed_tiers":["fast"]}]}
 EOF
 cat >"$model_dir/agent.cmd" <<'EOF'
 @echo off
@@ -667,6 +667,31 @@ codex_route=$(run_model_route codex \
     "5.6 sol high fast") || fail "Codex spoken model route"
 printf '%s\n' "$codex_route" | grep -qF '"argv":["-m","gpt-5.6-sol","-c","model_reasoning_effort=\"high\"","-c","service_tier=\"priority\""]' ||
     fail "5.6 sol high fast did not become separate Codex argv"
+astra_persistent=$(run_model_route --coordinator codex \
+    "astra persistent") || fail "Codex persistent Astra route"
+printf '%s\n' "$astra_persistent" | grep -qF '"effort":"persistent"' ||
+    fail "Astra persistent route did not preserve the advertised effort"
+astra_default=$(run_model_route --coordinator codex default) ||
+    fail "Codex coordinator default route"
+printf '%s\n' "$astra_default" | grep -qF '"effort":"persistent"' ||
+    fail "Codex coordinator default did not select persistent Astra"
+worker_default=$(run_model_route codex default) || fail "Codex worker default route"
+printf '%s\n' "$worker_default" | grep -qF '"effort":"medium"' ||
+    fail "Codex worker default changed from the catalog default"
+coordinator_effort=$(PATH="$model_path" helper_codex_coordinator_effort \
+    "$root" "gpt-6.3-astra" "") || fail "shell coordinator route did not detect persistent"
+[ "$coordinator_effort" = persistent ] ||
+    fail "shell coordinator route returned '$coordinator_effort'"
+for extra_args in '--model gpt-5.6-sol' '--config model=sol' \
+    '--config model_reasoning_effort="high"' '--profile sol'; do
+    if PATH="$model_path" helper_codex_coordinator_effort \
+        "$root" "gpt-6.3-astra" "$extra_args" >/dev/null; then
+        fail "shell coordinator route ignored extra args: $extra_args"
+    fi
+done
+if PATH="$model_path" helper_codex_coordinator_effort "$root" "" "" >/dev/null; then
+    fail "shell coordinator route assumed Astra for an empty model"
+fi
 cursor_route=$(run_model_route cursor \
     "5.6 sol high fast") || fail "Cursor spoken model route"
 printf '%s\n' "$cursor_route" | grep -qF '"argv":["--model","gpt-5.6-sol-high-fast"]' ||
@@ -2653,6 +2678,8 @@ grep -q 'helper_effective_model' "$root/launch.sh" ||
     fail "launch.sh identity should use the effective model"
 grep -q 'helper_effective_model' "$root/open.sh" ||
     fail "open.sh tab label should use the effective model"
+grep -q 'helper_codex_coordinator_effort' "$root/open.sh" ||
+    fail "open.sh tab label should use the effective Codex coordinator effort"
 grep -q 'helper_agent_takes_effort' "$root/launch.sh" ||
     fail "launch.sh effort flags should share the lib.sh membership"
 grep -qF 'This chat runs $chat_identity' "$root/launch.sh" ||

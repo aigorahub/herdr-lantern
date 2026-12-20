@@ -14,7 +14,9 @@ HELPER_MODEL=""
 HELPER_PROVIDER=""
 
 # Optional reasoning effort. Mapped per agent:
-#   codex  -> --config model_reasoning_effort="<value>"
+#   codex  -> --config model_reasoning_effort="<value>" (persistent is
+#             selected when HELPER_MODEL resolves to Astra and the live
+#             catalog lists it)
 #   claude -> --effort <value>
 #   grok   -> --reasoning-effort <value>
 #   pi     -> --thinking <value>

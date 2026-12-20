@@ -631,12 +631,66 @@ def helper_command(config: dict[str, str]) -> tuple[str, str]:
     return kind, binary
 
 
+def codex_coordinator_effort(model: str) -> str:
+    """Use persistent only when the live Astra catalog advertises it."""
+    if not model:
+        return ""
+    try:
+        result = subprocess.run(
+            native_command([
+                sys.executable,
+                str(ROOT / "bin/model-route.py"),
+                "--coordinator",
+                "codex",
+                model,
+            ]),
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=40,
+            check=False,
+        )
+        if result.returncode:
+            return ""
+        route = json.loads(result.stdout)
+    except (OSError, subprocess.TimeoutExpired, json.JSONDecodeError, AttributeError):
+        return ""
+    model_id = str(route.get("model", "")).lower()
+    return "persistent" if (
+        route.get("kind") == "codex"
+        and "astra" in model_id
+        and route.get("effort") == "persistent"
+    ) else ""
+
+
+def codex_extra_args_choose_model_or_effort(value: str) -> bool:
+    try:
+        tokens = shlex.split(value)
+    except ValueError:
+        return True
+    for token in tokens:
+        if token in {"--model", "-m", "--config", "-c", "--profile", "-p"} or token.startswith(
+            ("--model=", "-m=", "--config=", "-c=", "--profile=")
+        ):
+            return True
+        if "model_reasoning_effort" in token:
+            return True
+    return False
+
+
 def helper_argv(config: dict[str, str], prompt: str) -> list[str]:
     kind, binary = helper_command(config)
     args = [binary]
     model, effort = config.get("HELPER_MODEL", ""), config.get("HELPER_EFFORT", "")
     if kind == "agent" and not model:
         model = run(["sh", "-c", '. "$1"; helper_cursor_default_model', "lantern-default", str(ROOT / "lib.sh")]).strip()
+    if (
+        kind == "codex"
+        and model
+        and not effort
+        and not codex_extra_args_choose_model_or_effort(config.get("HELPER_EXTRA_ARGS", ""))
+    ):
+        effort = codex_coordinator_effort(model)
     if kind == "pi" and config.get("HELPER_PROVIDER"):
         args += ["--provider", config["HELPER_PROVIDER"]]
     if model and kind != "devin":
@@ -1203,7 +1257,7 @@ def open_home() -> dict:
             notices = ensure_views(record, state)
             notices.extend(tab_copy.auto_enable_tab_copy(state, run, app, APP))
             return {"terminal": home["address"], "reused": True, "notices": notices}
-        helper_binary = helper_argv(config, "")[0]
+        helper_binary = helper_command(config)[1]
         if home:
             labels = [HC, "label", home["address"], "lantern.desktop=", "lantern.instance=", "lantern.helper="]
             if "herdr-kata.agent" in home.get("labels", {}):

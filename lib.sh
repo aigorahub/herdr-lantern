@@ -496,6 +496,50 @@ helper_agent_takes_effort() {
     esac
 }
 
+helper_codex_extra_args_choose_model_or_effort() {
+    # Return true when extra args can replace the configured model, profile,
+    # or effort. A profile/config file may select any of those indirectly.
+    set -f
+    for _helper_ce_token in $1; do
+        case $_helper_ce_token in
+        --model | -m | --model=* | -m=* | \
+        --config | -c | --config=* | -c=* | \
+        --profile | -p | --profile=* | -p=* | *model_reasoning_effort*)
+            set +f
+            return 0
+            ;;
+        esac
+    done
+    set +f
+    return 1
+}
+
+helper_codex_coordinator_effort() {
+    # $1 is the Lantern checkout, $2 is the configured Codex model or phrase,
+    # and $3 is extra CLI args. A catalog failure leaves today's default.
+    _helper_cc_root=$1
+    _helper_cc_model=${2:-}
+    [ -n "$_helper_cc_model" ] || return 1
+    helper_codex_extra_args_choose_model_or_effort "${3:-}" && return 1
+    _helper_cc_python=$(helper_detect_python) || return 1
+    # $_helper_cc_python is split on purpose: Windows uses `py -3`.
+    # shellcheck disable=SC2086
+    _helper_cc_route=$(
+        $_helper_cc_python "$_helper_cc_root/bin/model-route.py" \
+            --coordinator codex "$_helper_cc_model" 2>/dev/null
+    ) || return 1
+    case $_helper_cc_route in
+    *'"effort":"persistent"'*)
+        # model-route emits compact JSON: require the resolved model too,
+        # rather than trusting an effort string from an indirect profile.
+        case $_helper_cc_route in
+        *\"model\":\"*astra*\"*) printf '%s' persistent; return 0 ;;
+        esac
+        ;;
+    esac
+    return 1
+}
+
 helper_effective_flag() {
     # $1 flag name without dashes, $2 conf value, $3 HELPER_EXTRA_ARGS.
     # Prints the value that will actually run: launch.sh appends the extra

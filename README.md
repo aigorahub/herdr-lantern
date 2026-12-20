@@ -1086,7 +1086,11 @@ access; native CLI remapping remains explicit. See [Gemini routing](docs/gemini-
 - Codex: `astra`, `gpt-6 astra`, and `astra high` select `gpt-6-astra`.
   The default is live Astra at its catalog effort, currently medium, with
   Fast off. The route sets `service_tier="default"` to override inherited
-  priority settings. Efforts are low, medium, high, xhigh, max, and ultra. Bare
+  priority settings. Efforts are low, medium, high, xhigh, max, ultra, and
+  persistent when the catalog advertises it. Lantern’s Astra coordinator uses
+  persistent when `HELPER_MODEL` resolves to Astra, `HELPER_EFFORT` is empty,
+  and the live catalog supports it. Set `HELPER_EFFORT` to keep another effort.
+  Worker and reviewer defaults stay on the ordinary catalog default. Bare
   `gpt-6` requires a choice. It never silently selects GPT-5.5.
 - Claude: `fable high`, `fable 5.1 high`, and `claude-fable-5-1 high`
   resolve to `claude-fable-5-1`. The live initialization response supplies

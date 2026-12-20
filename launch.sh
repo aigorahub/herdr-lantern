@@ -88,6 +88,16 @@ codex | claude | grok | devin | agent | cursor | pi) ;;
 *) die "unsupported HELPER_AGENT '$HELPER_AGENT' in $conf (use agent, devin, claude, codex, grok, or pi)" ;;
 esac
 
+# Persistent mode is a coordinator default only. An explicit effort remains
+# authoritative, and a missing or stale catalog keeps today's behavior.
+if [ "$HELPER_AGENT" = codex ] && [ -n "$HELPER_MODEL" ] && [ -z "$HELPER_EFFORT" ]; then
+    _helper_coordinator_effort=$(helper_codex_coordinator_effort \
+        "$plugin_root" "$HELPER_MODEL" "$HELPER_EXTRA_ARGS" 2>/dev/null) ||
+        _helper_coordinator_effort=
+    [ "$_helper_coordinator_effort" = persistent ] &&
+        HELPER_EFFORT=$_helper_coordinator_effort
+fi
+
 helper_bin=$HELPER_AGENT
 if [ "$HELPER_AGENT" = "cursor" ]; then
     helper_bin=agent
@@ -436,8 +446,11 @@ $onboard_note
   \`--permission-mode auto\`. It prefers \`grok-4.7-build-fast\` at medium
   effort, then \`grok-4.7\` at high effort, then \`grok-4.6\`, then
   \`grok-4.5\`. Codex interactive and review
-  use \`model-route codex default\`: live Astra, catalog default effort
-  (currently medium), Fast off with the explicit normal service tier. Pass
+  use the live Codex route for the configured Astra coordinator. Lantern adds
+  persistent only when \`HELPER_MODEL\` resolves to Astra, no explicit
+  \`HELPER_EFFORT\` is set, and the catalog advertises it. Worker and reviewer
+  \`model-route codex default\` calls keep the catalog default. Fast stays off
+  with the explicit normal service tier. Pass
   \`--dangerously-bypass-approvals-and-sandbox\` on every start, resume,
   fork, and review. Do not seat Codex with only \`-a never -s danger-full-access\`;
   the TUI can still ask. The herdr wrapper puts the Codex flag immediately
