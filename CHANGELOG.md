@@ -4,6 +4,13 @@ All notable changes to Lantern, by Elves are documented here.
 
 ## [Unreleased]
 
+### Fixed
+
+- `codex-headless` sends the prompt to Codex as UTF-8 and reads it from
+  standard input as UTF-8. Under a Windows code page, a character such as `→`
+  crashed the run and blocked its job name, and `é` arrived as a wrong byte
+  (#164).
+
 ## [0.23.0] - 2026-12-16
 
 ### Added

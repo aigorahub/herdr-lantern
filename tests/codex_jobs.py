@@ -3,6 +3,7 @@
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -319,6 +320,39 @@ class CodexJobs(unittest.TestCase):
         self.assertEqual(run.call_args.kwargs["model_phrase"], "astra high")
         self.assertEqual(run.call_args.kwargs["mode"], "research")
         self.assertFalse(json_from(stdout.getvalue())["session_persisted"])
+
+    def test_non_ascii_prompt_reaches_codex_as_utf8_in_a_legacy_locale(self):
+        prompt = "Check caf\u00e9 \u2192 deploy"
+        driver = """
+import functools, sys
+sys.path.insert(0, sys.argv[1])
+import codex_jobs as t
+child = "import sys; open(sys.argv[1], 'wb').write(sys.stdin.buffer.read())"
+t.jobs.run_job = functools.partial(
+    t.jobs.run_job, route_module=t.route_module(), checker_module=t.checker_module(),
+    resolver=lambda command: [sys.executable, "-c", child, command[command.index("-o") + 1]])
+argv = ["research", "--cwd", sys.argv[2], "--state-dir", sys.argv[3], "--job", "one"]
+sys.exit(t.jobs.main(argv + [ascii_prompt.encode().decode("unicode_escape")
+                             for ascii_prompt in sys.argv[4:]]))
+"""
+        # Windows ignores LC_ALL and uses its ANSI code page.
+        env = {**os.environ, "LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"}
+        env.pop("PYTHONIOENCODING", None)
+        escaped = prompt.encode("unicode_escape").decode("ascii")
+        for source, extra, stdin, status in (("argument", [escaped], b"", 0),
+                                             ("stdin", [], prompt.encode("utf-8"), 0),
+                                             ("stdin that is not UTF-8", [], b"caf\xe9", 2)):
+            with self.subTest(source=source), tempfile.TemporaryDirectory() as root:
+                cwd, state = Path(root) / "repo", Path(root) / "state"
+                cwd.mkdir()
+                done = subprocess.run(
+                    [sys.executable, "-c", driver, str(Path(__file__).parent), str(cwd),
+                     str(state), *extra], input=stdin, capture_output=True, env=env)
+                self.assertEqual(done.returncode, status, done.stderr)
+                self.assertNotIn(b"Traceback", done.stderr)
+                if status == 0:
+                    received = (state / "headless" / "one.md").read_bytes()
+                    self.assertIn(prompt.encode("utf-8"), received)
 
     def test_cli_requires_cwd_and_names_the_removed_profile(self):
         cases = (
