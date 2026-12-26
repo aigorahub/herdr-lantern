@@ -1167,53 +1167,46 @@ def deliver(kata, state, data, target, feed):
     monitor = feed.monitor
     due = feed.due
     key, job, instant = None, None, None
-    retryable = bool(due and not block)
-    try:
-        if retryable:
-            key, job, instant = candidate(kata, data, target, feed)
-            retryable = job is not None
-        # Only one choice can be the monitor. Any additional choice is a due user job.
-        queued = feed.pending or (job is not None and job is not monitor)
-        if sweep(kata, target, project_uid, data, state):
-            feed.pending = queued
-            return "waiting for report"
-        if block or not job:
-            return block
-        start = field.read_json(state / "chat-start.json", {})
-        if (start.get("target") != target or start.get("project") != kata.project
-                or start.get("project_uid") != project_uid):
-            return "restart the Lantern chat"
-        block = idle(state, start, kata)
-        if int(time.time() // 60) != due:
-            feed.pending = False
-            return block
-        if block:
-            # The previous turn can report before the chat becomes idle.
-            feed.pending = queued and block == "home not idle"
-            return block
-        with delivery_guard(state, kata):
-            # Admission consumes this occurrence. Keep the verified time and try again if
-            # the poll cannot afford another catalog read at the observed speed.
-            if kata.remaining() <= kata.catalog_seconds:
-                feed.pending = True
-                return "waiting to recheck the schedule"
-            retryable = False
-            run = admit(kata, project_uid, job, target, key)
-    except (DeadlineExpired, subprocess.TimeoutExpired):
-        # A timeout before admission leaves the occurrence available. Once admission
-        # starts, even a missing response can mean Kata has already recorded it.
-        if retryable:
+    if due and not block:
+        key, job, instant = candidate(kata, data, target, feed)
+    feed.retry_on_timeout = job is not None
+    # Only one choice can be the monitor. Any additional choice is a due user job.
+    queued = feed.pending or (job is not None and job is not monitor)
+    if sweep(kata, target, project_uid, data, state):
+        feed.pending = queued
+        return "waiting for report"
+    if block or not job:
+        return block
+    start = field.read_json(state / "chat-start.json", {})
+    if (start.get("target") != target or start.get("project") != kata.project
+            or start.get("project_uid") != project_uid):
+        return "restart the Lantern chat"
+    block = idle(state, start, kata)
+    if int(time.time() // 60) != due:
+        feed.pending = False
+        return block
+    if block:
+        # The previous turn can report before the chat becomes idle.
+        feed.pending = queued and block == "home not idle"
+        return block
+    with delivery_guard(state, kata):
+        # Admission consumes this occurrence. Keep the verified time and try again if
+        # the poll cannot afford another catalog read at the observed speed.
+        if kata.remaining() <= kata.catalog_seconds:
             feed.pending = True
-        raise
+            return "waiting to recheck the schedule"
+        # An admission timeout can mean the run was recorded. Only reads are safe to retry.
+        feed.retry_on_timeout = False
+        run = admit(kata, project_uid, job, target, key)
     if not run:
         data["last_runs"].pop(job["uid"], None)
         return ""
 
-    # A recorded occurrence cannot be admitted again. Only a live poll may use
-    # one more request timeout to verify and send within the scheduled minute.
-    remaining = kata.deadline - time.monotonic()
-    if 0 < remaining < kata.catalog_seconds + kata.timeout / 3:
-        kata.deadline += kata.timeout / 3
+    # A recorded occurrence cannot be admitted again. A still-live poll needs another
+    # catalog read at the observed speed plus one request timeout for the final checks.
+    now = time.monotonic()
+    if now < kata.deadline:
+        kata.deadline = max(kata.deadline, now + kata.catalog_seconds) + kata.timeout / 3
 
     def not_delivered():
         # The recheck may have spent the entire poll budget.

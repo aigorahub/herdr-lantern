@@ -2148,7 +2148,7 @@ class MonitorTests(unittest.TestCase):
         def slow(argv, **kwargs):
             nonlocal clock
             if argv[3:5] == ["run", "observe"]:
-                clock += 0.4
+                clock += admission
             if argv[3:5] == ["job", "list"]:
                 clock += min(catalog_cost, kwargs["timeout"])
                 if kwargs["timeout"] < catalog_cost:
@@ -2163,16 +2163,17 @@ class MonitorTests(unittest.TestCase):
 
         # The monitor must not take the chat while a reminder waits for its first preview.
         # If both reminders time out, an uncached monitor still gets its own full allowance.
-        for timeout, reads, stalled, preview_cost, monitor, tries in (
-                (2, (0.9,), 0, 1.8, False, 1), (1, (0.3, 0.3), 0, 0.2, False, 1),
-                (5, (0, 0), 2, 0.2, False, 1), (5, (0, 0), 2, 1.5, True, 1),
-                (2, (0, 2.6, 0.9), 1, 1.8, False, 1),
-                (2, (2.5, 2.5), 0, 0.05, False, 1), (2, (2.5, 2.5), 0, 0.05, True, 1),
-                (2, (2.5, 2.5, 0.9), 0, 1.8, False, 2),
-                (2, (2.5, 2.5, 2.5, 0.9), 0, 1.8, False, 2),
-                (2, (2.5, 2.5, 2.5), 0, 1.2, False, 1),
-                (2, (2.5, 2.5), 0, 0.8, False, 1)):
-            with self.subTest(timeout=timeout, reads=reads, monitor=monitor):
+        for timeout, reads, stalled, preview_cost, monitor, tries, admission in (
+                (2, (0.9,), 0, 1.8, False, 1, 0.4), (1, (0.3, 0.3), 0, 0.2, False, 1, 0.4),
+                (5, (0, 0), 2, 0.2, False, 1, 0.4), (5, (0, 0), 2, 1.5, True, 1, 0.4),
+                (2, (0, 2.6, 0.9), 1, 1.8, False, 1, 0.4),
+                (2, (2.5, 2.5), 0, 0.05, False, 1, 0.4), (2, (2.5, 2.5), 0, 0.05, True, 1, 0.4),
+                (2, (2.5, 2.5, 0.9), 0, 1.8, False, 2, 0.4),
+                (2, (2.5, 2.5, 2.5, 0.9), 0, 1.8, False, 2, 0.4),
+                (2, (2.5, 2.5, 2.5), 0, 1.2, False, 1, 0.4),
+                (2, (2.5, 2.5), 0, 0.8, False, 1, 0.4),
+                (2, (2.5, 2.5), 0, 0.8, False, 1, 2.3)):
+            with self.subTest(timeout=timeout, reads=reads, monitor=monitor, admission=admission):
                 self.jobs[:] = [self.monitor]
                 self.sent.clear()
                 self.runs.clear()
@@ -2266,6 +2267,82 @@ class MonitorTests(unittest.TestCase):
                 self.assertEqual(len(self.sent), 1)
                 self.assertIn("monitor wake", self.sent[0])
                 self.assertEqual(attempts, [job["uid"]] * tries)
+
+    def test_verification_keeps_the_unused_poll_time_after_admission(self):
+        self.now = 1797256802
+        self.jobs.clear()
+        feed = status.ScheduleFeed(None)
+        feed.started -= 65
+        self.schedule(dict(kind="once", at="2026-12-14T14:00:00Z"))
+        status.kata_schedules(self.state, str(self.desktop.READER), 1, feed)
+        clock = 0
+
+        def slow(argv, **kwargs):
+            nonlocal clock
+            if argv[0] in ("kata", "hc"):
+                clock += min(0.23, kwargs["timeout"])
+                if kwargs["timeout"] < 0.23:
+                    raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+            return self.command(argv, **kwargs)
+
+        with patch("time.monotonic", side_effect=lambda: clock), patch.object(subprocess, "run", slow):
+            self.read(feed, 1)
+        self.assertEqual(len(self.sent), 1)
+
+    def test_alert_timeout_preserves_the_next_queued_reminder(self):
+        self.now = 1797256802
+        self.jobs.clear()
+        feed = status.ScheduleFeed(None)
+        feed.started -= 65
+        for _ in range(2):
+            self.schedule(dict(kind="once", at="2026-12-14T14:00:00Z"))
+        status.kata_schedules(self.state, str(self.desktop.READER), 2, feed)
+        with patch("kata_runtime.alerts", side_effect=subprocess.TimeoutExpired("kata", 1)):
+            self.read(feed, 2)
+        self.assertEqual(len(self.sent), 1)
+        self.assertTrue(feed.pending)
+        self.report("Schedule completed")
+        self.now += 5
+        self.read(feed, 2)
+        self.assertEqual(len(self.sent), 2)
+        self.assertEqual(len(self.previews), 2)
+
+    def test_initial_read_timeouts_keep_the_verified_reminder_but_writes_are_not_retried(self):
+        self.config.write_text(self.config.read_text() + "HELPER_KATA_PROJECT_UID=p\n")
+
+        def fail_once(argv, **kwargs):
+            nonlocal failed
+            if not failed and (argv[1:2] == [operation] or argv[3:5] == operation):
+                failed = True
+                raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+            return self.command(argv, **kwargs)
+
+        for operation in ("health", "projects", ["job", "list"], ["capabilities", "--json"],
+                          ["run", "observe"], "send"):
+            with self.subTest(operation=operation):
+                self.jobs.clear()
+                self.sent.clear()
+                self.runs.clear()
+                self.previews.clear()
+                self.now = 1797256802
+                feed = status.ScheduleFeed(lambda: self.read(feed), lambda: self.now)
+                feed.started -= 65
+                self.schedule(dict(kind="once", at="2026-12-14T14:00:00Z"))
+                status.kata_schedules(self.state, str(self.desktop.READER), 5, feed)
+                failed = False
+                with patch.object(subprocess, "run", fail_once):
+                    feed.update()
+                    self.assertTrue(failed)
+                    self.assertFalse(self.sent)
+                    if operation in (["run", "observe"], "send"):
+                        self.assertFalse(feed.pending or feed.deferred)
+                        continue
+                    self.assertTrue(feed.pending)
+                    self.now += 5
+                    feed.poll()
+                    feed.worker.join(3)
+                self.assertEqual(len(self.sent), 1)
+                self.assertEqual(len(self.previews), 1)
 
     def test_timeout_reading_the_last_run_retries_only_while_the_job_is_enabled(self):
         def lookup(argv, **kwargs):

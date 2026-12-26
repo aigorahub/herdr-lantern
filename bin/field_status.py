@@ -767,19 +767,21 @@ def kata_schedules(state_dir: Path, binary: str, timeout: float, feed=None) -> l
         return ["unknown: Kata did not answer"] if runtime else None
     if feed:
         feed.runtime = runtime
-        feed.pending = feed.deferred = False
+        feed.pending = feed.deferred = feed.retry_on_timeout = False
     if not project:
         if feed:
             feed.alerts = []
         return None
     try:
-        kata = kata_runtime.Kata.local(project, 3 * timeout, uid) if runtime else kata_runtime.Kata(project, 3 * timeout)
         target = block = ""
         if feed and runtime:
             target = read_json(state_dir / "kata-target.json", {}).get("target")
+            feed.retry_on_timeout = bool(target and feed.due)
+        kata = kata_runtime.Kata.local(project, 3 * timeout, uid) if runtime else kata_runtime.Kata(project, 3 * timeout)
         data = kata.catalog()
         if target:
             block = kata_runtime.tick(kata, state_dir, data, target, feed)
+            feed.retry_on_timeout = False
         elif feed and feed.runtime:
             feed.specs.clear()
             block = "restart the Lantern chat"
@@ -831,8 +833,11 @@ def kata_schedules(state_dir: Path, binary: str, timeout: float, feed=None) -> l
     except (OSError, RuntimeError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError, OverflowError) as exc:
         # A read can time out before admission. The retry checks the project, event
         # and discard cutoff again before reusing a verified preview.
-        if feed and not (feed.pending and isinstance(exc, (kata_runtime.DeadlineExpired, subprocess.TimeoutExpired))):
-            feed.specs.clear()
+        if feed:
+            if isinstance(exc, (kata_runtime.DeadlineExpired, subprocess.TimeoutExpired)):
+                feed.pending = feed.pending or feed.retry_on_timeout
+            else:
+                feed.specs.clear()
         return ["unknown: Kata did not answer"]
 
 
