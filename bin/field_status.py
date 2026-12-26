@@ -627,8 +627,8 @@ def state_lock(state_dir: Path):
         lock.close()
 
 
-def kata_text(value: object) -> str:
-    return clean("".join(c if c.isprintable() else " " for c in str(value or "")))
+def kata_text(value: object, limit: int | None = 90) -> str:
+    return clean("".join(c if c.isprintable() else " " for c in str(value or "")), limit)
 
 
 def parse_schedule_time(value: str) -> datetime:
