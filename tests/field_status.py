@@ -3430,8 +3430,15 @@ class MonitorTests(unittest.TestCase):
             self.read()
             self.assertEqual(len(self.sent), 1)
             self.now += 901
-            self.read()
+            self.fake_inbox()
+            self.config.write_bytes(self.config.read_bytes() + b'HELPER_KATA_INBOX="team/me"\n')
+            schedules = status.ScheduleFeed(None)
+            inbox = schedules.inbox = status.InboxFeed(self.state, str(self.desktop.READER), 5)
+            inbox.update()
+            self.assertIn("Approve", str(inbox.rows))
+            self.read(schedules)
             self.assertEqual(next(iter(self.runs.values()))["status"], "running")
+            self.assertNotIn("Approve", str(inbox.rows))
 
     def test_settled_observation_is_never_sent_or_rewritten(self):
         def settle(reply):

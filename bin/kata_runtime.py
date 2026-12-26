@@ -1027,16 +1027,15 @@ def update_last_run(data, run, result=None):
 
 
 @contextmanager
-def delivery_guard(state, kata, feed=None):
+def delivery_guard(state, kata, feed):
     from onboard_apply import config_lock
 
     Kata.local(kata.project, kata.remaining(), kata.project_uid)
     path = Path(field.read_json(state / "home.json", {})["config"]) / "helper.conf"
     with config_lock(path):
         settings = read_settings(path)
-        if feed is not None:
-            feed.observe(settings.get("HELPER_KATA_PROJECT"), settings.get("HELPER_KATA_RUNTIME") == "lantern",
-                         settings.get("HELPER_KATA_INBOX", ""), settings.get("HELPER_KATA_PROJECT_UID") or kata.project_uid)
+        feed.observe(settings.get("HELPER_KATA_PROJECT"), settings.get("HELPER_KATA_RUNTIME") == "lantern",
+                     settings.get("HELPER_KATA_INBOX", ""), settings.get("HELPER_KATA_PROJECT_UID") or kata.project_uid)
         if (settings.get("HELPER_KATA_RUNTIME") != "lantern"
                 or settings.get("HELPER_KATA_PROJECT") != kata.project
                 or (settings.get("HELPER_KATA_PROJECT_UID") or kata.project_uid) != kata.project_uid):
@@ -1044,7 +1043,7 @@ def delivery_guard(state, kata, feed=None):
         yield
 
 
-def sweep(kata, target, project_uid, data, state):
+def sweep(kata, target, project_uid, data, state, feed):
     waiting = False
     for run in list(runs(kata, "running", target)):
         if ours(run, target, project_uid):
@@ -1053,7 +1052,7 @@ def sweep(kata, target, project_uid, data, state):
                 waiting = True
             else:
                 try:
-                    with delivery_guard(state, kata):
+                    with delivery_guard(state, kata, feed):
                         result = kata.finish(run, "failed", "reason: no_result")
                     kata.expired = run["created_at"]
                 except Conflict:
@@ -1184,7 +1183,7 @@ def deliver(kata, state, data, target, feed):
     feed.retry_on_timeout = job is not None
     # Only one choice can be the monitor. Any additional choice is a due user job.
     queued = feed.pending or (job is not None and job is not monitor)
-    if sweep(kata, target, project_uid, data, state):
+    if sweep(kata, target, project_uid, data, state, feed):
         feed.pending = queued
         return "waiting for report"
     if block or not job:
