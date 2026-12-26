@@ -822,24 +822,31 @@ def timings(kata, state, data, target, legacy, feed, *, paused=False, recheck=Fa
             if minute == feed.due:
                 del pending[key]
 
+    # A one-time reminder has no later occurrence. Reserve a full preview when its window arrives.
+    def reminder_due(job):
+        trigger = job["definition"]["trigger"]
+        return (feed.due is not None and trigger["kind"] == "once"
+                and after < field.parse_schedule_time(trigger["at"]).timestamp() <= feed.due * 60)
+
     def priority(key):
         job, _ = pending[key]
         order = tried[key][0] if key in tried else -1
-        return order, job is not monitor, job["definition"]["trigger"]["kind"] != "once"
+        return not reminder_due(job), order, job is not monitor, job["definition"]["trigger"]["kind"] != "once"
 
     # Reserve most of the poll for sweep and dispatch. Keep each share usable even for a long queue.
     deadline = time.monotonic() + min(5, kata.remaining() / 3)
     for index, key in enumerate(sorted(pending, key=priority)):
         now = time.monotonic()
         remaining = deadline - now
-        if remaining <= 0 or (index and remaining < 0.5):
+        job, through = pending[key]
+        due_once = reminder_due(job)
+        if remaining <= 0 or (index and remaining < (PREVIEW_TIMEOUT if due_once else 0.5)):
             feed.deferred = feed.due is not None
             break
-        job, through = pending[key]
         uid = job["uid"]
         # Split the first pass. A retry may need longer than its original share to finish.
         timeout = remaining
-        if job is not monitor and key not in tried:
+        if job is not monitor and not due_once and key not in tried:
             timeout = max(0.5, remaining / (len(pending) - index))
         spec = preview(kata, job, after, through, timeout=min(timeout, remaining))
         if spec is None:
@@ -1100,7 +1107,11 @@ def tick(kata, state, data, target, feed):
             # The other reader may have started after this occurrence.
             feed.pending = True
             return CHECKING
-        return deliver(kata, state, data, target, feed)
+        result = deliver(kata, state, data, target, feed)
+        # Only an intentional delivery retry can reconsider a monitor that already had its chance.
+        if feed.deferred and not feed.pending and feed.monitor and feed.monitor["uid"] in feed.specs:
+            feed.checked_monitor = feed.monitor["uid"], feed.due
+        return result
     finally:
         lock.close()
 
@@ -1117,9 +1128,6 @@ def deliver(kata, state, data, target, feed):
         key, job, instant = candidate(kata, data, target, feed)
     # Only one choice can be the monitor. Any additional choice is a due user job.
     queued = feed.pending or (job is not None and job is not monitor)
-    # Another job's deferred preview is not a second chance for a monitor already checked alone.
-    if feed.deferred and job is not None and not queued:
-        feed.checked_monitor = job["uid"], due
     if sweep(kata, target, project_uid, data, state):
         feed.pending = queued
         return "waiting for report"

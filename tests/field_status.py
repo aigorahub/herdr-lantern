@@ -2126,6 +2126,10 @@ class MonitorTests(unittest.TestCase):
 
         def command(argv, **kwargs):
             nonlocal clock
+            if argv[3:5] == ["job", "next"] and argv[5] == once["uid"]:
+                clock += min(0.6, kwargs["timeout"])
+                if kwargs["timeout"] < 0.6:
+                    raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
             if argv[3:5] == ["job", "next"] and argv[5] in slow:
                 clock += kwargs["timeout"] + .01
                 raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
@@ -2208,8 +2212,9 @@ class MonitorTests(unittest.TestCase):
                 raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
             return self.command(argv, **kwargs)
 
-        for state, reason in (("working", "home not idle"), ("done", "reports done"), ("idle", "waiting for report")):
-            with self.subTest(reason=reason):
+        for state, reason, queued in (("working", "home not idle", False), ("done", "reports done", False),
+                                      ("idle", "waiting for report", False), ("done", "reports done", True)):
+            with self.subTest(reason=reason, queued=queued):
                 self.jobs[:] = [self.monitor]
                 self.runs.clear()
                 self.now = 1797256742
@@ -2221,6 +2226,11 @@ class MonitorTests(unittest.TestCase):
                 feed.started -= 65
                 for _ in range(12):
                     self.schedule(dict(kind="cron", cron="0 8 * * *", timezone="UTC"))
+                if queued:
+                    # The never-served monitor wins the first slot over the previously served interval.
+                    user = self.schedule(dict(kind="interval", interval_seconds=60))
+                    self.runs["prior"] = dict(uid="prior", job_uid=user["uid"], status="succeeded",
+                                              created_at="2026-12-14T13:59:00Z")
                 clock = 0
                 attempts = []
                 with patch("time.monotonic", side_effect=lambda: clock), patch.object(subprocess, "run", slow):
@@ -2232,7 +2242,11 @@ class MonitorTests(unittest.TestCase):
                     self.now += 5
                     feed.poll()
                     feed.worker.join(3)
-                self.assertFalse(self.sent)
+                if queued:
+                    self.assertEqual(len(self.sent), 1)
+                    self.assertIn(user["uid"], self.sent[0])
+                else:
+                    self.assertFalse(self.sent)
                 self.assertEqual(len(attempts), 12)
                 self.assertEqual(len(set(attempts)), 12)
 
