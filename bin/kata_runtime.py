@@ -22,6 +22,7 @@ ULID = r"[0-7][0-9A-HJKMNP-TV-Z]{25}"
 WAIT = 15 * 60
 PREVIEW_COUNT = 60
 PREVIEW_TIMEOUT = 2
+CHECKING = "another Field Status is checking"
 PREVIEW_BLOCK = "blocked: Kata cron preview unavailable"
 NOTES = {"succeeded": ("Checked outstanding work", "Waiting for the user", "All work verified", "Schedule completed"),
          "failed": ("Pass could not finish", "Unable to verify progress", "Schedule failed")}
@@ -736,8 +737,19 @@ def schedules(state, data, target, project_uid, legacy):
         uid = job["uid"]
         trigger = definition["trigger"]
         cutoff = (data.get("passovers") or {}).get(uid)
-        if cutoff is not None and (cutoff.get("invalid") or not cutoff.get("through")):
+        try:
+            if cutoff is not None:
+                if not isinstance(cutoff, dict) or cutoff.get("invalid"):
+                    raise ValueError()
+                field.parse_schedule_time(cutoff.get("through")).timestamp()
+        except (ValueError, TypeError, OSError, OverflowError):
             reasons[uid] = "blocked: invalid discard cutoff"
+            continue
+        try:
+            if "updated_at" in job:
+                field.parse_schedule_time(job["updated_at"]).timestamp()
+        except (ValueError, TypeError, OSError, OverflowError):
+            reasons[uid] = "blocked: invalid job update time"
             continue
         try:
             if (uid not in approvals and trigger["kind"] == "cron" and trigger["cron"] == "* * * * *"
@@ -806,6 +818,8 @@ def timings(kata, state, data, target, legacy, feed, *, paused=False, recheck=Fa
         now = time.monotonic()
         remaining = deadline - now
         if remaining <= 0 or (index and remaining < 0.5):
+            # Give untried jobs a turn this minute without continually polling failed previews.
+            feed.deferred = feed.due is not None and uid not in tried
             break
         job, through = pending[uid]
         # Split the first pass. A retry may need longer than its original share to finish.
@@ -1068,7 +1082,7 @@ def tick(kata, state, data, target, feed):
         if feed.due and (state / "kata-schedules.json").exists() and not lock.acquire():
             # The other reader may have started after this occurrence.
             feed.pending = True
-            return "another Field Status is checking"
+            return CHECKING
         return deliver(kata, state, data, target, feed)
     finally:
         lock.close()

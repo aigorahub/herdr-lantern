@@ -2140,6 +2140,46 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(len(self.sent), 2)
         self.assertIn(cron["uid"], self.sent[1])
 
+    def test_deferred_previews_retry_before_the_minute_ends(self):
+        self.now = 1797256802
+        self.jobs.clear()
+        feed = status.ScheduleFeed(lambda: self.read(feed), lambda: self.now)
+        feed.started -= 65
+        for _ in range(12):
+            self.schedule(dict(kind="cron", cron="0 8 * * *", timezone="UTC"))
+        due = self.schedule(dict(kind="cron", cron="0 14 * * *", timezone="UTC"),
+                            fires=["2026-12-14T14:00:00Z", "2026-12-15T14:00:00Z"])
+        clock = 0
+
+        def command(argv, **kwargs):
+            nonlocal clock
+            if argv[3:5] == ["job", "next"] and argv[5] != due["uid"]:
+                clock += kwargs["timeout"] + .01
+                raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+            return self.command(argv, **kwargs)
+
+        with patch("time.monotonic", side_effect=lambda: clock), patch.object(subprocess, "run", command):
+            feed.poll()
+            feed.worker.join(3)
+            self.assertFalse(self.sent)
+            self.now += 5
+            feed.poll()
+            feed.worker.join(3)
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn(due["uid"], self.sent[0])
+
+    def test_malformed_job_time_does_not_block_healthy_wakes_or_expiry(self):
+        self.read()
+        old = next(iter(self.runs))
+        self.now += 901
+        job = self.schedule(dict(kind="once", at="2026-12-15T12:00:00Z"))
+        job["updated_at"] = "2026-12-14T13:59:59"
+        rows = self.read()
+        self.assertEqual(self.runs[old]["status"], "failed")
+        self.assertEqual(len(self.sent), 2)
+        self.assertIn("monitor wake", self.sent[-1])
+        self.assertIn("invalid", rows[-1])
+
     def test_preview_retries_have_time_to_finish_in_a_busy_project(self):
         def slow(argv, **kwargs):
             nonlocal clock
@@ -2181,6 +2221,12 @@ class MonitorTests(unittest.TestCase):
         job = self.schedule(dict(kind="cron", cron="5,10,15 14 * * MON", timezone="UTC"),
                             fires=["2026-12-14T14:05:00Z", "2026-12-14T14:10:00Z", "2026-12-14T14:15:00Z"])
         self.assertIn("next Mon 14:05 UTC", self.read(feed)[0])
+        with patch("usage_runtime.FileLock.acquire", return_value=False), patch.dict(
+                job["definition"]["trigger"], timezone="Europe/Paris"):
+            row = self.read(feed)[0]
+            self.assertIn("another Field Status", row)
+            self.assertNotIn("next Mon", row)
+            self.assertTrue(feed.pending)
         self.now += 240
         self.assertIn("next Mon 14:05 UTC", self.read(feed)[0])
         self.assertEqual(len(self.previews), 1)

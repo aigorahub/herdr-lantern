@@ -767,7 +767,7 @@ def kata_schedules(state_dir: Path, binary: str, timeout: float, feed=None) -> l
         return ["unknown: Kata did not answer"] if runtime else None
     if feed:
         feed.runtime = runtime
-        feed.pending = False
+        feed.pending = feed.deferred = False
     if not project:
         if feed:
             feed.alerts = []
@@ -813,6 +813,8 @@ def kata_schedules(state_dir: Path, binary: str, timeout: float, feed=None) -> l
                     detail = "unassigned"
                 elif options["executor"] != target:
                     detail = "runs on another Lantern"
+                elif block == kata_runtime.CHECKING:
+                    detail = "blocked: " + block
                 elif job["uid"] in feed.reasons:
                     detail = kata_text(feed.reasons[job["uid"]])
                 elif job["uid"] in feed.specs:
@@ -960,7 +962,7 @@ class ScheduleFeed(MinuteFeed):
         self.read = read
         self.projects = None
         self.inbox = None
-        self.runtime = self.pending = False
+        self.runtime = self.pending = self.deferred = False
         self.specs = {}
         self.monitor = None
         self.preview_attempts = {}
@@ -986,7 +988,7 @@ class ScheduleFeed(MinuteFeed):
             delay = (1 - wall) % 60 if self.runtime else 60
             if self.runtime and wall // 60 > self.read_minute:
                 delay = 0
-            self.next_read = self.now() + (min(delay, 5) if self.pending else delay)
+            self.next_read = self.now() + (min(delay, 5) if self.pending or self.deferred else delay)
 
     def poll(self) -> list[str] | None:
         wall = time.time()
