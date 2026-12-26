@@ -833,15 +833,25 @@ def timings(kata, state, data, target, legacy, feed, *, paused=False, recheck=Fa
         order = tried[key][0] if key in tried else -1
         return not reminder_due(job), order, job is not monitor, job["definition"]["trigger"]["kind"] != "once"
 
-    # Reserve most of the poll for sweep and dispatch. Keep each share usable even for a long queue.
-    deadline = time.monotonic() + min(5, kata.remaining() / 3)
-    for index, key in enumerate(sorted(pending, key=priority)):
+    # Leave at least half the poll for sweep and dispatch, even on a short timeout.
+    queue = sorted(pending, key=priority)
+    available = kata.remaining()
+    budget = min(5, max(available / 3, min(PREVIEW_TIMEOUT, available / 2)))
+    deadline = time.monotonic() + budget
+    for index, key in enumerate(queue):
         now = time.monotonic()
-        remaining = deadline - now
+        remaining = deadline - now if index else budget
         job, through = pending[key]
         due_once = reminder_due(job)
-        if remaining <= 0 or (index and remaining < (PREVIEW_TIMEOUT if due_once else 0.5)):
+        # Give an imminent wake a fresh poll before trying a shortened preview. If the
+        # configured timeout is always short, use its full share on the retry.
+        minimum = 0.5 if index else 0
+        if feed.due and (due_once or job is monitor) and (index or feed.deferred_preview != (key, feed.due)):
+            minimum = PREVIEW_TIMEOUT
+        if remaining < minimum:
             feed.deferred = feed.due is not None
+            feed.deferred_preview = key, feed.due
+            feed.pending = due_once
             break
         uid = job["uid"]
         # Split the first pass. A retry may need longer than its original share to finish.
@@ -886,6 +896,9 @@ def candidate(kata, data, target, feed):
         instant = due_instant(data, feed, job)
         if instant is None:
             continue
+        # While a due reminder waits for its preview, only another reminder may take the chat.
+        if feed.pending and job["definition"]["trigger"]["kind"] != "once":
+            continue
         key = f"minute:{feed.due}" if job is feed.monitor else f"at:{int(instant)}"
         # Give the least recently served job the next idle slot, even across restarts.
         last = kata.latest(data, uid)
@@ -893,7 +906,7 @@ def candidate(kata, data, target, feed):
             continue
         when = field.parse_schedule_time(last["created_at"]).timestamp() if last else 0
         choices.append((when, job is feed.monitor, uid, key, job, instant))
-    feed.pending = len(choices) > 1
+    feed.pending = feed.pending or len(choices) > 1
     return min(choices)[-3:] if choices else (None, None, None)
 
 

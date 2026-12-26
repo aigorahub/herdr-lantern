@@ -2144,6 +2144,52 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(len(self.sent), 2)
         self.assertIn(cron["uid"], self.sent[1])
 
+    def test_due_previews_get_a_fresh_budget_after_a_slow_read_or_reminders(self):
+        def slow(argv, **kwargs):
+            nonlocal clock
+            if argv[3:5] == ["job", "list"]:
+                clock += catalog_cost
+            if argv[3:5] == ["job", "next"]:
+                attempts.append(argv[5])
+                cost = preview_cost if argv[5] == target["uid"] else 60
+                clock += min(cost, kwargs["timeout"])
+                if kwargs["timeout"] < cost:
+                    raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+            return self.command(argv, **kwargs)
+
+        # The monitor must not take the chat while a reminder waits for its first preview.
+        # If both reminders time out, an uncached monitor still gets its own full allowance.
+        for timeout, catalog_cost, preview_cost, monitor in ((2, 0.9, 1.8, False), (1, 0.3, 0.2, False),
+                                                            (5, 0, 0.2, False), (5, 0, 1.5, True)):
+            with self.subTest(timeout=timeout, monitor=monitor):
+                self.jobs[:] = [self.monitor]
+                self.sent.clear()
+                self.runs.clear()
+                self.now = 1797256802
+                feed = status.ScheduleFeed(lambda: self.read(feed, timeout), lambda: self.now)
+                feed.started -= 65
+                trigger = dict(kind="once", at="2026-12-14T14:00:00Z")
+                if not monitor:
+                    status.kata_schedules(self.state, str(self.desktop.READER), timeout, feed)
+                    self.assertIn(self.monitor["uid"], feed.specs)
+                if timeout == 5:
+                    self.schedule(trigger)
+                    self.schedule(trigger)
+                target = self.monitor if monitor else self.schedule(trigger)
+                clock, attempts = 0, []
+                with patch("time.monotonic", side_effect=lambda: clock), patch.object(subprocess, "run", slow):
+                    feed.update()
+                    if timeout != 2:
+                        self.assertFalse(self.sent)
+                        self.assertNotIn(target["uid"], attempts)
+                        self.assertTrue(feed.deferred)
+                        self.now += 5
+                        feed.poll()
+                        feed.worker.join(3)
+                self.assertEqual(len(self.sent), 1)
+                self.assertIn(target["uid"] if not monitor else "monitor wake", self.sent[0])
+                self.assertCountEqual(attempts, [job["uid"] for job in self.jobs if monitor or job is not self.monitor])
+
     def test_deferred_previews_retry_before_the_minute_ends(self):
         self.now = 1797256802
         self.jobs.clear()
