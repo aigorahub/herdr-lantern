@@ -2159,9 +2159,13 @@ class MonitorTests(unittest.TestCase):
 
         # The monitor must not take the chat while a reminder waits for its first preview.
         # If both reminders time out, an uncached monitor still gets its own full allowance.
-        for timeout, catalog_cost, preview_cost, monitor in ((2, 0.9, 1.8, False), (1, 0.3, 0.2, False),
-                                                            (5, 0, 0.2, False), (5, 0, 1.5, True)):
-            with self.subTest(timeout=timeout, monitor=monitor):
+        for timeout, reads, stalled, preview_cost, monitor, tries in (
+                (2, (0.9,), 0, 1.8, False, 1), (1, (0.3, 0.3), 0, 0.2, False, 1),
+                (5, (0, 0), 2, 0.2, False, 1), (5, (0, 0), 2, 1.5, True, 1),
+                (2, (0, 2.6, 0.9), 1, 1.8, False, 1),
+                (2, (2.5, 2.5), 0, 0.05, False, 1), (2, (2.5, 2.5), 0, 0.05, True, 1),
+                (2, (2.5, 2.5, 0.9), 0, 1.8, False, 2)):
+            with self.subTest(timeout=timeout, reads=reads, monitor=monitor):
                 self.jobs[:] = [self.monitor]
                 self.sent.clear()
                 self.runs.clear()
@@ -2172,23 +2176,90 @@ class MonitorTests(unittest.TestCase):
                 if not monitor:
                     status.kata_schedules(self.state, str(self.desktop.READER), timeout, feed)
                     self.assertIn(self.monitor["uid"], feed.specs)
-                if timeout == 5:
-                    self.schedule(trigger)
+                for _ in range(stalled):
                     self.schedule(trigger)
                 target = self.monitor if monitor else self.schedule(trigger)
                 clock, attempts = 0, []
+                expected = [job["uid"] for job in self.jobs if monitor or job is not self.monitor]
                 with patch("time.monotonic", side_effect=lambda: clock), patch.object(subprocess, "run", slow):
+                    catalog_cost = reads[0]
                     feed.update()
-                    if timeout != 2:
+                    for catalog_cost in reads[1:]:
                         self.assertFalse(self.sent)
-                        self.assertNotIn(target["uid"], attempts)
                         self.assertTrue(feed.deferred)
                         self.now += 5
                         feed.poll()
                         feed.worker.join(3)
                 self.assertEqual(len(self.sent), 1)
                 self.assertIn(target["uid"] if not monitor else "monitor wake", self.sent[0])
-                self.assertCountEqual(attempts, [job["uid"] for job in self.jobs if monitor or job is not self.monitor])
+                self.assertCountEqual(attempts, expected + [target["uid"]] * (tries - 1))
+
+    def test_short_polls_do_not_make_each_queued_reminder_wait_twice(self):
+        self.jobs.clear()
+        self.now = 1797256802
+        feed = status.ScheduleFeed(None)
+        feed.started -= 65
+        first, second = [self.schedule(dict(kind="once", at="2026-12-14T14:00:00Z")) for _ in range(2)]
+        self.read(feed, timeout=1)
+        self.assertFalse(self.sent)
+        self.now += 5
+        self.read(feed, timeout=1)
+        self.assertIn(first["uid"], self.sent[0])
+        self.report("Schedule completed")
+        self.now += 5
+        self.read(feed, timeout=1)
+        self.assertEqual(len(self.sent), 2)
+        self.assertIn(second["uid"], self.sent[1])
+
+    def test_excluded_reminders_do_not_reserve_the_chat(self):
+        for reason in ("discarded", "edited", "before startup"):
+            with self.subTest(reason=reason):
+                self.jobs[:] = [self.monitor]
+                self.sent.clear()
+                self.runs.clear()
+                self.now = 1797256802
+                feed = status.ScheduleFeed(None)
+                if reason != "before startup":
+                    feed.started -= 65
+                self.cap["passovers"] = {}
+                status.kata_schedules(self.state, str(self.desktop.READER), 1, feed)
+                at = "2026-12-14T13:59:45Z"
+                job = self.schedule(dict(kind="once", at=at))
+                if reason == "discarded":
+                    self.cap["passovers"][job["uid"]] = dict(through=at)
+                if reason == "edited":
+                    job["updated_at"] = at
+                self.read(feed, 1)
+                self.assertEqual(len(self.sent), 1)
+                self.assertIn("monitor wake", self.sent[0])
+
+    def test_slow_future_preview_leaves_time_to_recheck_a_due_reminder(self):
+        self.jobs.clear()
+        self.now = 1797256802
+        feed = status.ScheduleFeed(None)
+        feed.started -= 65
+        due = self.schedule(dict(kind="once", at="2026-12-14T14:00:00Z"))
+        status.kata_schedules(self.state, str(self.desktop.READER), 1, feed)
+        future = self.schedule(dict(kind="cron", cron="0 15 * * *", timezone="UTC"))
+        clock = 0
+
+        def slow(argv, **kwargs):
+            nonlocal clock
+            if argv[3:5] == ["job", "list"]:
+                cost = 1.05
+            elif argv[3:6] == ["job", "next", future["uid"]]:
+                cost = 60
+            else:
+                return self.command(argv, **kwargs)
+            clock += min(cost, kwargs["timeout"])
+            if kwargs["timeout"] < cost:
+                raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+            return self.command(argv, **kwargs)
+
+        with patch("time.monotonic", side_effect=lambda: clock), patch.object(subprocess, "run", slow):
+            self.read(feed, 1)
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn(due["uid"], self.sent[0])
 
     def test_deferred_previews_retry_before_the_minute_ends(self):
         self.now = 1797256802

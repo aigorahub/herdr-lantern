@@ -966,7 +966,7 @@ class ScheduleFeed(MinuteFeed):
         self.specs = {}
         self.monitor = None
         self.preview_attempts = {}
-        self.deferred_preview = None
+        self.short_poll = None
         self.checked_monitor = None
         self.reasons = {}
         self.alerts = []

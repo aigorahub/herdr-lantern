@@ -814,43 +814,47 @@ def timings(kata, state, data, target, legacy, feed, *, paused=False, recheck=Fa
     if recheck:
         return ""
 
-    # Keep retry order across minutes. In this minute, only revisit jobs we had no time to try.
+    # Keep retry order across minutes. Only retry a shortened wake preview in the same
+    # minute if the new poll can give it the full allowance.
+    available = kata.remaining()
     tried = feed.preview_attempts
     feed.preview_attempts = {key: tried[key] for key in pending if key in tried}
     if feed.due:
-        for key, (_, minute) in feed.preview_attempts.items():
-            if minute == feed.due:
+        for key, (_, minute, shortened) in feed.preview_attempts.items():
+            if minute == feed.due and not (shortened and available / 2 >= PREVIEW_TIMEOUT):
                 del pending[key]
 
     # A one-time reminder has no later occurrence. Reserve a full preview when its window arrives.
     def reminder_due(job):
         trigger = job["definition"]["trigger"]
         return (feed.due is not None and trigger["kind"] == "once"
-                and after < field.parse_schedule_time(trigger["at"]).timestamp() <= feed.due * 60)
+                and due_after(data, feed, job) < field.parse_schedule_time(trigger["at"]).timestamp() <= feed.due * 60)
 
     def priority(key):
         job, _ = pending[key]
         order = tried[key][0] if key in tried else -1
         return not reminder_due(job), order, job is not monitor, job["definition"]["trigger"]["kind"] != "once"
 
-    # Leave at least half the poll for sweep and dispatch, even on a short timeout.
-    queue = sorted(pending, key=priority)
-    available = kata.remaining()
-    budget = min(5, max(available / 3, min(PREVIEW_TIMEOUT, available / 2)))
-    deadline = time.monotonic() + budget
-    for index, key in enumerate(queue):
+    # Two short polls in a row can mean a slow catalog or a small configured timeout.
+    # Let the first wake use up to half of such a poll. Other previews share a third.
+    scope = kata.project_uid, target, feed.due
+    short_retry = feed.short_poll == scope
+    feed.short_poll = scope if available / 2 < PREVIEW_TIMEOUT else None
+    deadline = time.monotonic() + min(5, available / 3)
+    for index, key in enumerate(sorted(pending, key=priority)):
         now = time.monotonic()
-        remaining = deadline - now if index else budget
+        remaining = deadline - now
         job, through = pending[key]
         due_once = reminder_due(job)
-        # Give an imminent wake a fresh poll before trying a shortened preview. If the
-        # configured timeout is always short, use its full share on the retry.
         minimum = 0.5 if index else 0
-        if feed.due and (due_once or job is monitor) and (index or feed.deferred_preview != (key, feed.due)):
+        if feed.due and (due_once or job is monitor):
             minimum = PREVIEW_TIMEOUT
-        if remaining < minimum:
+            if not index:
+                remaining = min(PREVIEW_TIMEOUT, available / 2)
+                if short_retry:
+                    minimum = 0
+        if remaining <= 0 or remaining < minimum:
             feed.deferred = feed.due is not None
-            feed.deferred_preview = key, feed.due
             feed.pending = due_once
             break
         uid = job["uid"]
@@ -862,7 +866,12 @@ def timings(kata, state, data, target, legacy, feed, *, paused=False, recheck=Fa
         if spec is None:
             # A retry cut short by earlier jobs keeps its place for the next poll.
             order = tried[key][0] if key in tried and index and remaining < PREVIEW_TIMEOUT else now
-            feed.preview_attempts[key] = order, feed.due
+            shortened = bool(feed.due and (due_once or job is monitor) and remaining < PREVIEW_TIMEOUT)
+            feed.preview_attempts[key] = order, feed.due, shortened
+            if shortened:
+                feed.deferred = True
+                feed.pending = due_once
+                break
         else:
             feed.preview_attempts.pop(key, None)
             feed.specs[uid] = spec
@@ -870,20 +879,23 @@ def timings(kata, state, data, target, legacy, feed, *, paused=False, recheck=Fa
     return ""
 
 
+def due_after(data, feed, job):
+    after = max(feed.due * 60 - 60, feed.window_start)
+    # A preview can include times before the current definition was enabled.
+    if job.get("updated_at"):
+        after = max(after, field.parse_schedule_time(job["updated_at"]).timestamp())
+    cutoff = (data.get("passovers") or {}).get(job["uid"])
+    if cutoff:
+        after = max(after, field.parse_schedule_time(cutoff["through"]).timestamp())
+    return after
+
+
 def due_instant(data, feed, job):
     uid = job["uid"]
     if uid not in feed.specs:
         return None
-    boundary = feed.due * 60
-    after = max(boundary - 60, feed.window_start)
-    # A preview can include times before the current definition was enabled.
-    if job.get("updated_at"):
-        after = max(after, field.parse_schedule_time(job["updated_at"]).timestamp())
-    cutoff = (data.get("passovers") or {}).get(uid)
-    if cutoff:
-        after = max(after, field.parse_schedule_time(cutoff["through"]).timestamp())
-    when = feed.specs[uid].next_after(after)
-    if when and when.timestamp() <= boundary:
+    when = feed.specs[uid].next_after(due_after(data, feed, job))
+    if when and when.timestamp() <= feed.due * 60:
         return when.timestamp()
 
 
