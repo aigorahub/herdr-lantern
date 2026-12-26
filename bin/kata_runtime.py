@@ -215,6 +215,10 @@ class Conflict(ValueError):
     pass
 
 
+class SettingsChanged(ValueError):
+    pass
+
+
 class DeadlineExpired(ValueError):
     pass
 
@@ -1023,17 +1027,20 @@ def update_last_run(data, run, result=None):
 
 
 @contextmanager
-def delivery_guard(state, kata):
+def delivery_guard(state, kata, feed=None):
     from onboard_apply import config_lock
 
     Kata.local(kata.project, kata.remaining(), kata.project_uid)
     path = Path(field.read_json(state / "home.json", {})["config"]) / "helper.conf"
     with config_lock(path):
         settings = read_settings(path)
+        if feed is not None:
+            feed.observe(settings.get("HELPER_KATA_PROJECT"), settings.get("HELPER_KATA_RUNTIME") == "lantern",
+                         settings.get("HELPER_KATA_INBOX", ""), settings.get("HELPER_KATA_PROJECT_UID") or kata.project_uid)
         if (settings.get("HELPER_KATA_RUNTIME") != "lantern"
                 or settings.get("HELPER_KATA_PROJECT") != kata.project
                 or (settings.get("HELPER_KATA_PROJECT_UID") or kata.project_uid) != kata.project_uid):
-            raise ValueError("Kata settings changed")
+            raise SettingsChanged("Kata settings changed")
         yield
 
 
@@ -1235,18 +1242,14 @@ def deliver(kata, state, data, target, feed):
         update_last_run(data, run)
         block = timings(kata, state, data, target, legacy, feed, recheck=True)
         fresh = next((j for j in data["jobs"] if j["uid"] == job["uid"]), None)
-        config = home_settings(state)
-        feed.observe(config.get("HELPER_KATA_PROJECT"), config.get("HELPER_KATA_RUNTIME") == "lantern",
-                     config.get("HELPER_KATA_INBOX", ""), config.get("HELPER_KATA_PROJECT_UID") or project_uid)
         if (kata.authority() != (project_uid, False) or fresh != job or (fresh is feed.monitor) != (job is monitor)
-                or due_instant(data, feed, fresh) != instant
-                or config.get("HELPER_KATA_PROJECT") != kata.project or config.get("HELPER_KATA_RUNTIME") != "lantern"):
+                or due_instant(data, feed, fresh) != instant):
             block = block or "schedule changed"
         signal = f"monitor wake {run['uid']}" if job is monitor else f"schedule wake {run['uid']} for job {job['uid']}"
         line = f"Lantern {signal}. Read $LANTERN_MONITOR_PROMPT (kata-runtime.md) for this pass."
         argv = desktop.native_command([executable("hc"), "send", "--json", "--if", "idle", start["terminal"], line])
-        if not block:
-            with delivery_guard(state, kata):
+        with delivery_guard(state, kata, feed):
+            if not block:
                 observed = kata("run", "show", run["uid"])["run"]
                 if (observed["uid"] != run["uid"] or observed.get("status") != "running"
                         or type(observed.get("revision")) is not int or observed["revision"] != 1
@@ -1257,8 +1260,12 @@ def deliver(kata, state, data, target, feed):
                     timeout = kata.remaining()
                     sending = True
                     result = subprocess.run(argv, capture_output=True, timeout=timeout)
+    except SettingsChanged:
+        block = block or "schedule changed"
     except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         if not sending:
+            # A failed recheck can miss a project or inbox switch since admission.
+            feed.observe(None, True, "", "")
             not_delivered()
         raise
     if not sending:

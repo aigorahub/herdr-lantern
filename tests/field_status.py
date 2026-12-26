@@ -2271,23 +2271,27 @@ class MonitorTests(unittest.TestCase):
     def test_verification_keeps_the_unused_poll_time_after_admission(self):
         self.now = 1797256802
         self.jobs.clear()
-        feed = status.ScheduleFeed(None)
-        feed.started -= 65
         self.schedule(dict(kind="once", at="2026-12-14T14:00:00Z"))
-        status.kata_schedules(self.state, str(self.desktop.READER), 1, feed)
-        clock = 0
 
         def slow(argv, **kwargs):
             nonlocal clock
-            if argv[0] in ("kata", "hc"):
-                clock += min(0.28, kwargs["timeout"])
-                if kwargs["timeout"] < 0.28:
-                    raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+            cost = shell if argv[0] == "sh" else request
+            clock += min(cost, kwargs["timeout"])
+            if kwargs["timeout"] < cost:
+                raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
             return self.command(argv, **kwargs)
 
-        with patch("time.monotonic", side_effect=lambda: clock), patch.object(subprocess, "run", slow):
-            self.read(feed, 1)
-        self.assertEqual(len(self.sent), 1)
+        for request, shell in ((0.28, 0), (0.05, 1.6)):
+            with self.subTest(request=request, shell=shell):
+                self.runs.clear()
+                self.sent.clear()
+                feed = status.ScheduleFeed(None)
+                feed.started -= 65
+                status.kata_schedules(self.state, str(self.desktop.READER), 1, feed)
+                clock = 0
+                with patch("time.monotonic", side_effect=lambda: clock), patch.object(subprocess, "run", slow):
+                    self.read(feed, 1)
+                self.assertEqual(len(self.sent), 1)
 
     def test_deadline_before_starting_the_write_leaves_the_reminder_eligible(self):
         import kata_runtime
@@ -3311,6 +3315,26 @@ class MonitorTests(unittest.TestCase):
                 feed(self.state, str(self.desktop.READER), 5).update()
         self.assertFalse(any("--project=sample" in c.args[0] for c in calls.call_args_list))
         self.assertFalse(self.inbox_calls or self.sent)
+
+    def test_disabling_kata_during_a_wake_hides_inbox_even_if_authority_times_out(self):
+        self.fake_inbox()
+        self.config.write_bytes(self.config.read_bytes() + b'HELPER_KATA_INBOX="team/me"\n')
+        schedules = status.ScheduleFeed(None)
+        inbox = schedules.inbox = status.InboxFeed(self.state, str(self.desktop.READER), 5)
+        inbox.update()
+        self.assertIn("Approve", str(inbox.rows))
+        self.after_insert = lambda _: self.config.write_bytes(b'HELPER_KATA_RUNTIME=""\n')
+
+        def fail_recheck(argv, **kwargs):
+            if self.runs and "capabilities" in argv:
+                raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+            return self.command(argv, **kwargs)
+
+        with patch.object(subprocess, "run", fail_recheck):
+            self.read(schedules)
+        self.assertTrue(self.runs)
+        self.assertFalse(self.sent)
+        self.assertNotIn("Approve", str(inbox.rows))
 
     def test_manual_project_pin_and_replacement_during_read(self):
         self.fake_inbox()
