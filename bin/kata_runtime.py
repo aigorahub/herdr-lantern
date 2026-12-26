@@ -917,6 +917,8 @@ def due_instant(data, feed, job):
 
 def candidate(kata, data, target, feed):
     choices = []
+    feed.uncertain_admissions = {uid: minute for uid, minute in feed.uncertain_admissions.items()
+                                 if minute == feed.due}
     for job in data["jobs"]:
         uid = job["uid"]
         if job is feed.monitor and (feed.hold_monitor or feed.checked_monitor == (uid, feed.due)):
@@ -928,9 +930,12 @@ def candidate(kata, data, target, feed):
         if feed.pending and job["definition"]["trigger"]["kind"] != "once":
             continue
         key = f"minute:{feed.due}" if job is feed.monitor else f"at:{int(instant)}"
+        occurrence = run_uid(kata.project_uid, target, key, uid)
+        if occurrence in feed.uncertain_admissions:
+            continue
         # Give the least recently served job the next idle slot, even across restarts.
         last = kata.latest(data, uid)
-        if last and last["uid"] == run_uid(kata.project_uid, target, key, uid):
+        if last and last["uid"] == occurrence:
             continue
         when = field.parse_schedule_time(last["created_at"]).timestamp() if last else 0
         choices.append((when, job is feed.monitor, uid, key, job, instant))
@@ -1195,18 +1200,25 @@ def deliver(kata, state, data, target, feed):
         if kata.remaining() <= kata.catalog_seconds:
             feed.pending = True
             return "waiting to recheck the schedule"
-        # An admission timeout can mean the run was recorded. Only reads are safe to retry.
+        # A deadline before spawning Kata leaves the occurrence available. A timeout
+        # in the subprocess means the write may already have committed.
+        try:
+            run = admit(kata, project_uid, job, target, key)
+        except subprocess.TimeoutExpired:
+            feed.retry_on_timeout = False
+            feed.uncertain_admissions[run_uid(project_uid, target, key, job["uid"])] = due
+            raise
         feed.retry_on_timeout = False
-        run = admit(kata, project_uid, job, target, key)
     if not run:
         data["last_runs"].pop(job["uid"], None)
         return ""
 
-    # A recorded occurrence cannot be admitted again. A still-live poll needs another
-    # catalog read at the observed speed plus one request timeout for the final checks.
+    # Verification repeats the catalog, authority, project and idle reads. Keep unused
+    # time or the elapsed cost of the first pass, whichever is greater, plus one send.
     now = time.monotonic()
     if now < kata.deadline:
-        kata.deadline = max(kata.deadline, now + kata.catalog_seconds) + kata.timeout / 3
+        elapsed = kata.timeout - (kata.deadline - now)
+        kata.deadline = max(kata.deadline, now + elapsed) + kata.timeout / 3
 
     def not_delivered():
         # The recheck may have spent the entire poll budget.

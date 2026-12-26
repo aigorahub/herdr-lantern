@@ -2280,14 +2280,55 @@ class MonitorTests(unittest.TestCase):
         def slow(argv, **kwargs):
             nonlocal clock
             if argv[0] in ("kata", "hc"):
-                clock += min(0.23, kwargs["timeout"])
-                if kwargs["timeout"] < 0.23:
+                clock += min(0.28, kwargs["timeout"])
+                if kwargs["timeout"] < 0.28:
                     raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
             return self.command(argv, **kwargs)
 
         with patch("time.monotonic", side_effect=lambda: clock), patch.object(subprocess, "run", slow):
             self.read(feed, 1)
         self.assertEqual(len(self.sent), 1)
+
+    def test_deadline_before_starting_the_write_leaves_the_reminder_eligible(self):
+        import kata_runtime
+        self.now = 1797256802
+        self.jobs.clear()
+        feed = status.ScheduleFeed(None)
+        feed.started -= 65
+        self.schedule(dict(kind="once", at="2026-12-14T14:00:00Z"))
+        with patch("kata_runtime.admit", side_effect=kata_runtime.DeadlineExpired("before spawn")):
+            self.read(feed)
+        self.assertFalse(self.runs)
+        self.assertTrue(feed.pending)
+        self.now += 5
+        self.read(feed)
+        self.assertEqual(len(self.sent), 1)
+
+    def test_an_uncertain_admission_does_not_displace_the_next_queued_reminder(self):
+        self.now = 1797256802
+        self.jobs.clear()
+        feed = status.ScheduleFeed(None)
+        feed.started -= 65
+        first, second = [self.schedule(dict(kind="once", at="2026-12-14T14:00:00Z")) for _ in range(2)]
+        attempts = []
+
+        def uncertain(argv, **kwargs):
+            if argv[3:5] == ["run", "observe"]:
+                uid = json.loads(kwargs["input"])["job_uid"]
+                attempts.append(uid)
+                if uid == first["uid"]:
+                    raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+            return self.command(argv, **kwargs)
+
+        with patch.object(subprocess, "run", uncertain):
+            self.read(feed)
+            self.assertFalse(self.sent)
+            self.assertTrue(feed.pending)
+            self.now += 5
+            self.read(feed)
+        self.assertEqual(attempts, [first["uid"], second["uid"]])
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn(second["uid"], self.sent[0])
 
     def test_alert_timeout_preserves_the_next_queued_reminder(self):
         self.now = 1797256802
@@ -2312,12 +2353,12 @@ class MonitorTests(unittest.TestCase):
 
         def fail_once(argv, **kwargs):
             nonlocal failed
-            if not failed and (argv[1:2] == [operation] or argv[3:5] == operation):
+            if not failed and (argv[0] == operation or argv[1:2] == [operation] or argv[3:5] == operation):
                 failed = True
                 raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
             return self.command(argv, **kwargs)
 
-        for operation in ("health", "projects", ["job", "list"], ["capabilities", "--json"],
+        for operation in ("sh", "health", "projects", ["job", "list"], ["capabilities", "--json"],
                           ["run", "observe"], "send"):
             with self.subTest(operation=operation):
                 self.jobs.clear()

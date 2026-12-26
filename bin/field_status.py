@@ -696,7 +696,7 @@ def next_time(spec, trigger, *, monitor=False):
     return "next " + schedule_time(local.isoformat()) + " ET"
 
 
-def kata_display(state_dir: Path, binary: str) -> tuple[str | None, bool | None, str, str]:
+def kata_display(state_dir: Path, binary: str, *, raise_timeout=False) -> tuple[str | None, bool | None, str, str]:
     import desktop
     import kata_runtime
 
@@ -714,7 +714,9 @@ def kata_display(state_dir: Path, binary: str) -> tuple[str | None, bool | None,
                     if start.get("project") == project:
                         uid = start.get("project_uid", "")
                 return project, mode == "lantern", settings.get("HELPER_KATA_INBOX", ""), uid
-        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
+        except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+            if raise_timeout and isinstance(exc, subprocess.TimeoutExpired):
+                raise
             return None, tracked_chat(state_dir, binary), "", ""
     elif binary == str(desktop.READER):
         return None, False, "", ""
@@ -756,7 +758,13 @@ def native_delivery(delivery: dict) -> str:
 def kata_schedules(state_dir: Path, binary: str, timeout: float, feed=None) -> list[str] | None:
     import kata_runtime
 
-    project, runtime, address, uid = kata_display(state_dir, binary)
+    try:
+        project, runtime, address, uid = kata_display(
+            state_dir, binary, raise_timeout=bool(feed and feed.runtime and feed.due))
+    except subprocess.TimeoutExpired:
+        feed.observe(None, True, "", "")
+        feed.pending = True
+        return ["unknown: Kata did not answer"]
     if feed:
         feed.observe(project, runtime, address, uid)
         if not project or not runtime:
@@ -975,6 +983,7 @@ class ScheduleFeed(MinuteFeed):
         self.preview_attempts = {}
         self.short_poll = None
         self.checked_monitor = None
+        self.uncertain_admissions = {}
         self.reasons = {}
         self.alerts = []
         self.due = None
