@@ -840,6 +840,84 @@ class DesktopTests(unittest.TestCase):
             with patch.dict(issue, uid="replacement"):
                 self.assertNotIn("fresh done close", check("registration changed", ref=True))
 
+    def test_kata_recover_only_reads_and_never_adopts_a_live_claim(self):
+        real_run, calls = subprocess.run, []
+        live, past = "2099-01-01T00:00:00Z", "2026-01-01T00:00:00Z"
+        url = "https://example.org/" + "repository-" * 9 + "/pull/7"
+        issues = [
+            dict(uid="1", short_id="mine", title="Mine", owner="bot", assignment_expires_on=live),
+            dict(uid="2", short_id="kept", title="Kept", owner="bot"),
+            dict(uid="3", short_id="gone", title="Fix\x1b\u202e parser", owner="bot", assignment_expires_on=past,
+                 metadata={"work.attention_msg": "run tests", "work.pr_url": url}),
+            dict(uid="4", short_id="wait", title="Wait", blocked=True, blocked_by=[dict(short_id="mine", qualified_id="tools#mine", status="open")]),
+            dict(uid="5", short_id="head", title="Parent", owner="bot", assignment_expires_on=live,
+                 child_counts=dict(open=1, total=3)),
+            dict(uid="6", short_id="asks", title="Pay", metadata={"work.attention": "needs-human"}),
+            dict(uid="7", short_id="jams", title="Ship", metadata={"work.attention": "stuck"}),
+            dict(uid="8", short_id="late", title="Retry", metadata={
+                "work.attention": "needs-human", "work.attention_msg": "claim expired without hand-off"}),
+        ]
+        page = dict(issues=issues, complete=True)
+        replies = {
+            "health --json": dict(ok=True, selected=dict(kind="local", state="ready")),
+            "projects show --json -- acme": dict(project=dict(name="acme", uid="p", active=True)),
+            "--project=acme list --status open --label lantern-task --limit 20 --include-total --json": page,
+        }
+
+        def run(argv, **kwargs):
+            if argv[0] != "kata":
+                return real_run(argv, **kwargs)
+            calls.append(argv)
+            return subprocess.CompletedProcess(argv, 0, json.dumps(dict(replies[" ".join(argv[1:])], kata_api_version=1)))
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, dict(
+                LANTERN_CONFIG_DIR=tmp, LANTERN_DESKTOP_STATE_DIR=tmp)), patch.object(subprocess, "run", run):
+            conf = Path(tmp) / "helper.conf"
+            conf.write_text('HELPER_KATA_PROJECT="acme"\n')
+            self.assertIn("record mode", self.kata("recover", code=1))
+            self.assertFalse(calls)
+            conf.write_text('HELPER_KATA_PROJECT="acme"\nHELPER_KATA_RUNTIME="lantern"\n')
+            desktop.field.write_json(Path(tmp) / "field-status-outcomes.json",
+                                     dict(tasks={"w3:p1": dict(id="gone", issue_uid="3")}, outcomes={}))
+            before = sorted((p.name, p.read_bytes()) for p in Path(tmp).iterdir())
+            output = self.kata("recover")
+            self.assertEqual(before, sorted((p.name, p.read_bytes()) for p in Path(tmp).iterdir()))
+            # Another chat can share the actor name, so a live claim is never offered.
+            steps = [line.split("next: ")[1] for line in output.splitlines() if "next: " in line]
+            self.assertEqual(len(steps), len(issues))
+            self.assertEqual([issue["short_id"] for issue, step in zip(issues, steps)
+                              if step == "ask Lantern to take it"], ["gone"])
+            self.assertIn("leave it", steps[4])
+            self.assertIn("needs your decision", steps[5])
+            self.assertIn("check the previous agent", steps[7])
+            self.assertNotIn("kata ", output)
+            for part in ("gone  Fix parser · unclaimed · registered to w3:p1", "remains: run tests",
+                         "PR: " + url, "blocked by tools#mine", "2/3 children closed", "needs your decision"):
+                self.assertIn(part, output)
+            page["total"] = 40
+            self.assertIn("8 open assignments shown, more in Kata", self.kata("recover"))
+            desktop.field.write_json(Path(tmp) / "chat-start.json", dict(project="acme", project_uid="original"))
+            calls.clear()
+            with self.subTest("project name reused"):
+                self.assertIn("project changed", self.kata("recover", code=1))
+                self.assertFalse(any("list" in argv for argv in calls))
+            desktop.field.write_json(Path(tmp) / "chat-start.json", dict(project="other", project_uid="elsewhere"))
+            page["issues"] = [dict(uid="9", short_id="plan", title="Ship", labels=["lantern-task", "lantern-parent"],
+                                   child_counts=dict(open=0, total=0))]
+            output = self.kata("recover")
+            self.assertIn("planned assignments", output)
+            self.assertNotIn("ask Lantern to take it", output)
+            parent = page["issues"][0]
+            for attention in ("stuck", "needs-human"):
+                parent["metadata"] = {"work.attention": attention}
+                output = self.kata("recover")
+                self.assertIn("clear what blocks" if attention == "stuck" else "needs your decision", output)
+                self.assertNotIn("link the missing", output)
+            parent["metadata"]["work.attention_msg"] = "claim expired without hand-off"
+            self.assertNotIn("take it again", self.kata("recover"))
+            parent.update(blocked=True, metadata={})
+            self.assertIn("clear what blocks", self.kata("recover"))
+
     def test_desktop_prompt_includes_manager_rules_with_or_without_kata(self):
         with tempfile.TemporaryDirectory() as tmp:
             home, state = Path(tmp) / "home", Path(tmp) / "state"
@@ -944,6 +1022,28 @@ class DesktopTests(unittest.TestCase):
                     self.assertNotEqual(target, wake["target"])
                     desktop.chat()
                     self.assertIn(wake["target"], execute.call_args.args[1][1])
+                    # Recreating a project under the same name must not rebind the new chat.
+                    start = state / "chat-start.json"
+                    desktop.field.write_json(start, dict(desktop.read_state(start), project_uid="previous"))
+                    previous = start.read_bytes()
+                    original = conf.read_text()
+                    conf.write_text('HELPER_KATA_RUNTIME="lantern"\n')
+                    with patch.dict(os.environ, HC_TERMINAL_ID="t-failed"), self.assertRaises(RuntimeError):
+                        desktop.chat()
+                    self.assertEqual(start.read_bytes(), previous)
+                    terminal = dict(address="t-failed", created_ms=int(time.time() * 1000))
+                    with patch.object(desktop.runtime, "process_start", return_value=None):
+                        self.assertFalse(desktop.starting(terminal, state))
+                        self.assertTrue(desktop.starting(dict(terminal, address="t-new"), state))
+                    conf.write_text(original)
+                    for _ in range(2):
+                        with self.assertRaisesRegex(RuntimeError, "project changed"):
+                            desktop.chat()
+                        self.assertEqual(start.read_bytes(), previous)
+                        self.assertIn("project changed", self.kata("recover", code=1))
+                    conf.write_text(conf.read_text() + 'HELPER_KATA_PROJECT_UID="p"\n')
+                    desktop.chat()
+                    self.assertEqual(desktop.read_state(start)["project_uid"], "p")
                 conf.write_text("")
                 desktop.chat()
                 self.assertNotIn("target", json.loads((state / "chat-start.json").read_text()))

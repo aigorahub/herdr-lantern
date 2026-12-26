@@ -4,6 +4,21 @@ All notable changes to Lantern, by Elves are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- `lantern-app kata recover` lists open assignments after a restart with their
+  claims, what remains, pull requests and the next step for each. It only
+  reads. Automatic pickup waits for kenn-io/kata#2638.
+
+### Changed
+
+- In Kata record mode, every assignment needs a live timed claim before an
+  agent starts. Field Status refuses to register an unclaimed issue or a local
+  work key. The chat is told to renew its claims during monitor passes and
+  to stop work when one is lost. Nothing renews them in the background.
+- PROJECT shows what remains for ready, blocked and parent issues. Work marked
+  stuck counts as blocked instead of needing you.
+
 ## [0.23.0] - 2026-12-16
 
 ### Added

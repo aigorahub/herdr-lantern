@@ -1336,8 +1336,14 @@ class MonitorTests(unittest.TestCase):
         page = [dict(uid="a", short_id="ab12", title="Fix\x1b\n\u202echeckout", blocked=True,
                      metadata={"work.attention": "stuck", "work.attention_msg": "confirm\u2066 tax"}),
                 dict(uid="b", short_id="cd34", title="Ship", child_counts=dict(open=2, total=5), owner="Pat"),
+                dict(uid="c", short_id="ef56", title="Pay", metadata={"work.attention": "needs-human",
+                                                                     "work.attention_msg": "approve"}),
+                dict(uid="d", short_id="gh78", title="Later", blocked=True,
+                     blocked_by=[dict(short_id="ab12", status="open"), dict(short_id="zz99", status="closed")]),
                 *ready[:-1]]
-        ready[7] = dict(ready[7], owner="Lee")
+        ready[3]["metadata"] = {"work.attention": "ok", "work.attention_msg": "run tests"}
+        ready[7] = dict(ready[7], owner="Lee", metadata={"checklist": [
+            dict(id="1", text="Write", done=True), dict(id="2", text="Verify", done=False)]})
 
         def run(argv, **kwargs):
             if argv[0] != "kata" or argv[1] in ("health", "projects"):
@@ -1359,13 +1365,28 @@ class MonitorTests(unittest.TestCase):
         self.assertLess(output.index("SCHEDULES"), output.index("PROJECT"))
         self.assertLess(output.index("PROJECT"), output.index("IN MOTION"))
         header, *rows = output[output.index("PROJECT"):].split("\n\n")[0].splitlines()
-        self.assertEqual(header, "PROJECT sample · 11+ open · 9 ready · 1+ blocked · 1+ needs you")
-        self.assertEqual([row.split()[0] for row in rows],
-                         ["ab12", "cd34", "ref3", "ref7", "ref4", "ref2", "ref5", "ref1"])
-        self.assertIn("Fix checkout · needs you: confirm tax", rows[0])
-        self.assertIn("Ship · 3/5 · Pat", rows[1])
-        self.assertEqual(rows[2], "  ref3  " + "界" * 28)
-        self.assertIn("ready · Lee", rows[3])
+        self.assertEqual(header, "PROJECT sample · 13+ open · 9 ready · 2+ blocked · 1+ needs you")
+        self.assertEqual([row.split()[0] for row in rows if not row.startswith("   ")],
+                         ["ef56", "ab12", "cd34", "ref3", "ref7", "ref4", "ref2", "ref5"])
+        # What remains survives a title that fills the pane.
+        self.assertEqual(rows[:9], [
+            "  ef56  Pay", "        needs you: approve",
+            "  ab12  Fix checkout", "        blocked: confirm tax",
+            "  cd34  Ship · 3/5 · Pat",
+            "  ref3  " + "界" * 28, "        ready: run tests",
+            "  ref7  Task · Lee", "        ready: 1/2 steps, next Verify"])
+        with patch.object(subprocess, "run", run):
+            page.insert(4, dict(uid="f", short_id="plan", title="Plan", priority=4,
+                                labels=["lantern-task", "lantern-parent"], child_counts=dict(total=0, open=0)))
+            entries = feed.read(("sample", "p"))
+            self.assertIn("plan  Plan · check planned assignments", entries[6])
+            page[4:], ready[:] = [], []
+            self.assertIn("  gh78  Later · blocked by ab12", feed.read(("sample", "p")))
+            page[3]["child_counts"] = dict(open=1, total=3)
+            ready.append(dict(uid="e", short_id="zz42", title="Ready"))
+            entries = feed.read(("sample", "p"))
+            self.assertIn("zz42", entries[-2])
+            self.assertIn("2/3 · blocked by ab12", entries[-1])
         schedules = status.ScheduleFeed(None)
         schedules.projects = feed
         self.after_insert = lambda _: self.config.write_bytes(b'HELPER_KATA_PROJECT="new"\n')
@@ -1376,7 +1397,7 @@ class MonitorTests(unittest.TestCase):
     def test_new_ready_issue_after_empty_list_and_narrow_project_header(self):
         import kata_runtime
         project = "the-internal-project-with-a-long-name"
-        ready = [dict(uid="a", short_id="ab12", title="Review", metadata={"work.attention": "stuck"}),
+        ready = [dict(uid="a", short_id="ab12", title="Review", metadata={"work.attention": "needs-human"}),
                  dict(uid="b", short_id="cd34", title="Release", child_counts=dict(total=0, open=0))]
         health = dict(ok=True, selected=dict(kind="local", state="ready"))
         replies = [health, dict(issues=[], total=0, complete=True), dict(issues=ready)]
@@ -1536,14 +1557,85 @@ class MonitorTests(unittest.TestCase):
                 for ref in ("abcd", "k3x9"):
                     self.assertEqual(" · " + ref in output.getvalue(), enabled)
 
+    def claimed(self, ref, **changes):
+        expires = datetime.fromtimestamp(self.now + 7200, timezone.utc).isoformat()
+        return dict(dict(uid="issue", short_id=ref, revision=4, status="open", labels=["lantern-task"], owner="bot",
+                         assignment_expires_on=expires), **changes)
+
+    def claim_status(self, argv, **changes):
+        issue = self.claimed(argv[3])
+        data = dict(kata_api_version=1, actor="bot", hold="assigned", issue=argv[3], project="sample", issue_status="open",
+                    owner="bot", revision=4, assignment_expires_on=issue["assignment_expires_on"])
+        return subprocess.CompletedProcess(argv, 0, json.dumps(dict(data, **changes)))
+
+    def test_registration_requires_an_open_issue_under_a_live_timed_claim(self):
+        live = field("working")
+        world = self.desktop.World({}, dict(zip(("tabs", "agents", "workspaces"), live)), {})
+        names = {}
+
+        def run(argv, **kwargs):
+            if argv[0] == "sh" or argv[1] in ("health", "projects"):
+                return self.command(argv, **kwargs)
+            if argv[2] == "status":
+                return self.claim_status(argv, **names)
+            self.assertEqual(argv, ["kata", "--project=sample", "show", "k3x9", "--json"])
+            return subprocess.CompletedProcess(argv, 0, json.dumps(dict(kata_api_version=1, project_uid="p", issue=issue)))
+
+        def register(ref="k3x9"):
+            argv = ["field", "--state-dir", str(self.state), "--herdr", str(self.desktop.READER), "task", "w3:p1", ref]
+            with patch.object(sys, "argv", argv), patch.object(self.desktop, "read_world", return_value=world), \
+                    patch.object(subprocess, "run", run), redirect_stderr(io.StringIO()):
+                code = status.main()
+            return code, status.acceptance_state(self.state)["tasks"]
+
+        past = datetime.fromtimestamp(self.now - 1, timezone.utc).isoformat()
+        issue = self.claimed("k3x9")
+        self.assertEqual(register("lantern-demo-parser-2026-12-26"), (1, {}))
+        # Kata reports the last owner until its cleanup clears an expired claim.
+        for changes in (dict(status="closed"), dict(labels=[]), dict(owner=None), dict(owner="Mira"),
+                        dict(assignment_expires_on=past), dict(assignment_expires_on=None)):
+            with self.subTest(changes):
+                issue = self.claimed("k3x9", **changes)
+                self.assertEqual(register(), (1, {}))
+        issue = self.claimed("k3x9", owner="hub-bot")
+        self.assertEqual(register(), (1, {}))
+        issue = self.claimed("k3x9")
+        for change in (dict(hold="expired"), dict(hold="pending"), dict(hold="active", holder="Mira"),
+                       dict(hold="active"), dict(owner="Mira"), dict(owner=None),
+                       dict(revision=5), dict(issue_status="closed"),
+                       dict(issue="z9xy"), dict(project="other"), dict(assignment_expires_on=past),
+                       dict(assignment_expires_on="2099-01-01T00:00:00Z")):
+            with self.subTest(change=change), patch.dict(names, change):
+                self.assertEqual(register(), (1, {}))
+        names.update(timed_claim_actor="hub-bot", owner="hub-bot", hold="active", holder="hub-bot")
+        issue = self.claimed("k3x9")
+        self.assertEqual(register(), (1, {}))
+        issue = self.claimed("k3x9", owner="hub-bot")
+        code, tasks = register()
+        self.assertEqual((code, tasks["w3:p1"]["issue_uid"]), (0, "issue"))
+        saved = self.state / "field-status-outcomes.json"
+        status.write_json(saved, dict(tasks=tasks, outcomes={"w3:p1": {"status": "complete"}}))
+        before = saved.read_bytes()
+        state_lock = status.state_lock
+
+        def late_lock(state):
+            self.now += 7201
+            return state_lock(state)
+
+        with patch.object(status, "state_lock", late_lock):
+            self.assertEqual(register(), (1, tasks))
+        self.assertEqual(saved.read_bytes(), before)
+        issue = self.claimed("k3x9", owner="hub-bot", labels=["lantern-task", "lantern-parent"])
+        self.assertEqual(register(), (1, tasks))
+        self.assertEqual(saved.read_bytes(), before)
+
     def proof_review(self, reader=None):
         # Each proof scenario represents a distinct close of the same issue.
         self.now += 2
         pane = "w3:p1"
         live = field("done")
         world = self.desktop.World({}, dict(zip(("tabs", "agents", "workspaces"), live)), {})
-        issue = dict(uid="issue", short_id="k3x9", status="closed", closed_reason="done", labels=["lantern-task"],
-                     closed_at=datetime.fromtimestamp(self.now + 1, timezone.utc).isoformat())
+        issue = self.claimed("k3x9")
         reply = dict(kata_api_version=1, project_uid="p", issue=issue)
 
         def show(argv, **kwargs):
@@ -1551,6 +1643,8 @@ class MonitorTests(unittest.TestCase):
                 return subprocess.CompletedProcess(argv, 0, json.dumps(dict(result=world.view)))
             if argv[0] == "sh" or argv[1] in ("health", "projects"):
                 return self.command(argv, **kwargs)
+            if argv[2] == "status":
+                return self.claim_status(argv)
             self.assertEqual(argv, ["kata", "--project=sample", "show", "k3x9", "--json"])
             return subprocess.CompletedProcess(argv, 0, json.dumps(reply).encode())
 
@@ -1582,6 +1676,8 @@ class MonitorTests(unittest.TestCase):
                 self.assertEqual(after["outcomes"][pane]["evidence"], proof.strip())
 
         self.assertEqual(run("task", pane, "k3x9"), (0, ""))
+        issue.update(status="closed", closed_reason="done",
+                     closed_at=datetime.fromtimestamp(self.now + 1, timezone.utc).isoformat())
         return reply, outcome
 
     def test_windows_desktop_readers_both_require_close_evidence(self):
@@ -1692,8 +1788,7 @@ class MonitorTests(unittest.TestCase):
             if reply == "timeout":
                 raise subprocess.TimeoutExpired(argv, 10)
             if reply == "replace":
-                with patch.object(subprocess, "run", registration):
-                    run("task", pane, "k3x9")
+                register(pane, "k3x9")
             if reply == "review":
                 outcome("k3x9", "blocked", code=0)
             if reply == "disable":
@@ -1705,18 +1800,23 @@ class MonitorTests(unittest.TestCase):
 
         def registration(argv, **kwargs):
             if argv[0] == "kata" and argv[1] == "--project=sample":
-                return subprocess.CompletedProcess(argv, 0, json.dumps(dict(kata_api_version=1, issue=issue)))
+                if argv[2] == "status":
+                    return self.claim_status(argv)
+                data = dict(kata_api_version=1, issue=self.claimed(issue["short_id"]))
+                return subprocess.CompletedProcess(argv, 0, json.dumps(data))
             return self.command(argv, **kwargs)
+
+        def register(pane, ref):
+            with patch.object(subprocess, "run", registration):
+                run("task", pane, ref)
 
         with patch.object(subprocess, "run", side_effect=show):
             reply = issue
             for ref in ("lantern-repo-work", "other#k3x9"):
-                run("task", pane, ref)
-                outcome(ref)
-            run("task", pane, "k3x9")
-            run("task", "w2:p1", "k3x9")
-            self.assertEqual(len(calls), 2)
-            calls.clear()
+                run("task", pane, ref, code=1)
+            self.assertFalse(calls)
+            register(pane, "k3x9")
+            register("w2:p1", "k3x9")
             outcome("k3x9", "incomplete", code=0)
             for project in ("", "other"):
                 status.write_json(self.state / "chat-start.json", dict(self.start, project=project))
@@ -1736,7 +1836,7 @@ class MonitorTests(unittest.TestCase):
             reply = "review"
             outcome("k3x9")
             self.assertEqual(status.acceptance_state(self.state)["outcomes"][pane]["status"], "blocked")
-            run("task", pane, "k3x9")
+            register(pane, "k3x9")
             reply = "replace"
             outcome("k3x9")
             self.assertFalse(status.acceptance_state(self.state)["outcomes"])
@@ -1754,15 +1854,15 @@ class MonitorTests(unittest.TestCase):
             outcome("k3x9", evidence="commit:0123456789abcdef")
             self.assertEqual(status.acceptance_state(self.state)["outcomes"][pane]["status"], "incomplete")
             self.now += 2
-            run("task", pane, "k3x9")
+            register(pane, "k3x9")
             outcome("k3x9")
             self.assertFalse(status.acceptance_state(self.state)["outcomes"])
             issue["closed_at"] = datetime.fromtimestamp(self.now + 1, timezone.utc).isoformat()
             issue["short_id"] = "f4up"
-            run("task", pane, "f4up")
+            register(pane, "f4up")
             outcome("f4up", code=0)
             issue["short_id"] = "k3x9"
-            run("task", pane, "k3x9")
+            register(pane, "k3x9")
             reply = "disable"
             outcome("k3x9")
             calls.clear()

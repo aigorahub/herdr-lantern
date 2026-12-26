@@ -246,10 +246,29 @@ A partial ready list ranks only the returned issues.
 If Kata stops answering, PROJECT shows `unknown` and the age of the last
 good rows.
 
-Ask Lantern to “take ab12” to claim an existing open issue. If the claim
-fails, Lantern stops. When a request needs several new assignments, Lantern
-groups them under a parent. A row showing `3/5` means three of its five
-children are closed. Lantern closes the parent when all are done.
+The line under an issue says what remains. Work marked stuck counts as
+blocked and follows what needs you. Issues waiting on another issue come last.
+
+Lantern claims each issue for two hours before it seats an agent. The chat
+renews its claims during monitor passes and reviews. No background process
+does, so a closed or busy chat can let one expire. If a claim fails or is
+lost, the chat stops that work.
+Ask Lantern to “take ab12” to claim an existing open issue. When a request
+needs several new assignments, Lantern groups them under a parent labeled
+`lantern-parent`. Only the child assignments get agents. A row
+showing `3/5` means three of its five children are closed. Lantern closes
+the parent when all are done.
+
+After a restart, run `lantern-app kata recover` to list open assignments with
+their claims, what remains, pull requests and the next step for each. It only
+reads, and shows up to 20. To resume an unclaimed one, ask Lantern to take
+that ref after checking the previous agent has stopped. Nothing resumes by
+itself. Two chats can share an actor name. Leave live claims alone, even
+under your own name. The original chat can release its own claim with
+`kata --project=acme unassign <ref> --expect-owner <name>` after stopping
+its agent and checking ownership. When in doubt, wait for expiry.
+Automatic pickup waits for
+[kenn-io/kata#2638](https://github.com/kenn-io/kata/issues/2638).
 
 #### Wakes and recurring tasks in record mode
 
@@ -297,16 +316,18 @@ details even with only `HELPER_KATA_PROJECT` set.
 
 In Kata record mode, the chat finds or creates a Kata issue per
 assignment. Desktop Field Status shows its short ID beside stopped
-work, or a temporary work key if registration failed. Kata receives the
-title, work key, repo name, goal, PR link, remaining work and close evidence.
+work. Kata receives the title, work key, repo name, goal, steps, PR link,
+remaining work and close evidence.
 Notes, pins, local IDs and tokens stay local. The chat disables close
 transcripts. Before recording Complete the chat closes the issue with a
 commit, merged PR or test command and uses the same evidence locally.
 Lantern checks the labeled issue with `kata show` for a done close in the
 same project newer than registration and any previously accepted close,
 even on another pane. Registration binds the project and issue UIDs.
-After upgrading, restart the chat and register any unbound assignments
-again before closing them. A temporary work key cannot authorize Complete.
+Registration checks for an open issue with a live timed claim under the
+current Kata actor. A local work key cannot register an assignment. After
+upgrading, restart the chat, then claim and register any unbound assignments
+again before closing them.
 The commit SHA, PR URL or test command must exactly match one of the
 evidence items Kata recorded for that close. Register a new issue for
 follow-up work.

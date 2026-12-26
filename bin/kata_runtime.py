@@ -57,7 +57,7 @@ def installed():
         return False
 
 
-def bind(state: Path, project: str, expected_uid=None) -> str:
+def bind(state: Path, project: str, expected_uid=None) -> dict:
     project_uid = Kata.local(project, 5).resolve_project()
     if expected_uid and expected_uid != project_uid:
         raise RuntimeError("Kata project changed. Verify it and run lantern-app kata on again.")
@@ -66,16 +66,13 @@ def bind(state: Path, project: str, expected_uid=None) -> str:
     if not path.exists():
         field.write_json(path, {"target": "lantern-" + secrets.token_hex(16)})
     target = field.read_json(path, {})["target"]
-    start = field.read_json(state / "chat-start.json", {})
-    address = start.get("terminal")
+    address = os.environ.get("HC_TERMINAL_ID")
     if not address or "/" in address or address.startswith("-"):
         raise RuntimeError("The Lantern monitor needs a local HC_TERMINAL_ID")
     terminal = json.loads(desktop.run([executable("hc"), "get", "--json", address]))
     if terminal["address"] != address or terminal["state"] != "live" or not terminal["created_ms"]:
         raise RuntimeError("Cannot identify the Lantern chat")
-    start.update(project=project, project_uid=project_uid, target=target, created_ms=terminal["created_ms"])
-    field.write_json(state / "chat-start.json", start)
-    return target
+    return dict(project=project, project_uid=project_uid, target=target, created_ms=terminal["created_ms"])
 
 
 def configured(path, *, tracked=False):
@@ -110,6 +107,15 @@ def home_settings(state: Path, *, check_opt_in=False, tracked=False) -> dict:
     return read_settings(path)
 
 
+def project_binding(state, config):
+    uid = config.get("HELPER_KATA_PROJECT_UID")
+    if not uid and config.get("HELPER_KATA_RUNTIME") == "lantern":
+        start = desktop.read_state(state / "chat-start.json")
+        if start.get("project") == config.get("HELPER_KATA_PROJECT"):
+            uid = start.get("project_uid")
+    return uid or ""
+
+
 def task_project(state: Path, binary: str, task: dict) -> str:
     if not task.get("project") and not desktop.reads(binary):
         return ""
@@ -136,8 +142,7 @@ def task_project(state: Path, binary: str, task: dict) -> str:
     return project
 
 
-def tracked_issue(project, ref, expected_project):
-    kata = Kata.local(project, 10)
+def tracked_issue(kata, ref, expected_project):
     uid = kata.resolve_project()
     if not expected_project or uid != expected_project:
         raise ValueError("Kata project changed. Restart the Lantern chat.")
@@ -150,15 +155,43 @@ def tracked_issue(project, ref, expected_project):
     return reply
 
 
+def holds_claim(kata, issue):
+    # The status read can already reflect a handoff since show. A spoke's
+    # timed claim uses the hub's actor, which may differ from the local one.
+    status = kata.read("status", issue["short_id"])
+    actor = status.get("timed_claim_actor") or status["actor"]
+    return (status["project"] == kata.project and status["issue"] == issue["short_id"]
+            and status["issue_status"] == issue["status"] == "open" and (
+                status["hold"] == "assigned" or (status["hold"] == "active" and status.get("holder") == actor))
+            and isinstance(actor, str) and bool(actor.strip()) and status.get("owner") == issue.get("owner") == actor
+            and type(status["revision"]) is int and status["revision"] == issue["revision"]
+            and status.get("assignment_expires_on") == issue.get("assignment_expires_on") and claim_live(issue))
+
+
+def claim_live(issue):
+    # Kata keeps the owner on an expired claim until its cleanup runs.
+    expires = issue.get("assignment_expires_on")
+    return bool(expires) and field.parse_schedule_time(expires).timestamp() > time.time()
+
+
 def register(state, task):
-    if not re.fullmatch("[a-z0-9]{4,}", task["id"]):
-        return
+    ref = task["id"]
+    if not re.fullmatch("[a-z0-9]{4,}", ref):
+        raise ValueError("Claim a Kata issue and register its ref. A local work key cannot start work.")
     project_uid = field.read_json(state / "chat-start.json", {}).get("project_uid")
     try:
-        issue = tracked_issue(task["project"], task["id"], project_uid)["issue"]
+        kata = Kata.local(task["project"], 10)
+        issue = tracked_issue(kata, ref, project_uid)["issue"]
+        # Kata binds a claim to an actor, so this cannot tell two chats with the same actor apart.
+        held = holds_claim(kata, issue)
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
-        raise ValueError("Cannot verify Kata issue. Register the local work key and retry.") from None
-    task.update(project_uid=project_uid, issue_uid=issue["uid"], registered_at=stamp())
+        raise ValueError("Cannot verify Kata issue. Do not start work.") from None
+    if not held or not isinstance(issue.get("labels"), list) or "lantern-task" not in issue["labels"]:
+        raise ValueError(f"{ref} needs to be open, labeled lantern-task and under your live timed claim. Do not start work.")
+    if "lantern-parent" in issue["labels"]:
+        raise ValueError("Register a child assignment, not its parent.")
+    task.update(project_uid=project_uid, issue_uid=issue["uid"])
+    return field.parse_schedule_time(issue["assignment_expires_on"]).timestamp()
 
 
 def require_close_proof(entries: object, proof: str) -> None:
@@ -188,7 +221,7 @@ def closed_done(project: str, task: dict, proof: str, last_close: str | None = N
             or not re.fullmatch("[a-z0-9]{4,}", ref)):
         raise ValueError("Register the Kata ref as the task ID; Complete not recorded")
     try:
-        reply = tracked_issue(project, ref, task["project_uid"])
+        reply = tracked_issue(Kata.local(project, 10), ref, task["project_uid"])
         issue = reply["issue"]
         if issue["uid"] != task["issue_uid"]:
             raise ValueError()
@@ -377,6 +410,33 @@ class Kata:
         return reply["run"]
 
 
+def remaining_work(issue, limit=90):
+    meta = issue.get("metadata") or {}
+    parts = [field.kata_text(meta.get("work.attention_msg"), limit)]
+    steps = meta.get("checklist")
+    if isinstance(steps, list) and steps and all(isinstance(step, dict) for step in steps):
+        left = [step for step in steps if step.get("done") is not True]
+        parts.append(f"{len(steps) - len(left)}/{len(steps)} steps"
+                     + (", next " + field.kata_text(left[0].get("text"), limit) if left else ""))
+    return " · ".join(filter(None, parts))
+
+
+def blocked_text(issue):
+    refs = [field.kata_text(link.get("qualified_id") or link.get("short_id")) for link in issue.get("blocked_by") or ()
+            if isinstance(link, dict) and link.get("status") == "open"]
+    return "blocked" + (" by " + ", ".join(refs) if refs else "")
+
+
+def child_progress(issue):
+    children = issue.get("child_counts")
+    if not children:
+        return ""
+    size, remaining = children["total"], children["open"]
+    if type(size) is not int or type(remaining) is not int or not 0 <= remaining <= size:
+        raise ValueError("Invalid Kata child counts")
+    return f"{size - remaining}/{size}" if size else ""
+
+
 def issues_by_uid(data, kata):
     issues = data.get("issues")
     if not isinstance(issues, list):
@@ -414,40 +474,100 @@ def project_rows(project, timeout, uid=None):
     rows = []
     for uid in uids:
         issue = ready.get(uid, {}) | opened.get(uid, {})
-        blocked += issue.get("blocked") is True
-        meta = issue.get("metadata") or {}
-        needs = meta.get("work.attention") in ("needs-human", "stuck")
-        children = issue.get("child_counts")
-        parts = [f"  {field.kata_text(issue['short_id'])}  {field.kata_text(issue['title'])}"]
-        if needs:
-            attention += 1
-            message = field.kata_text(meta.get("work.attention_msg"))
-            parts.append("needs you" + (": " + message if message else ""))
-        if children:
-            size, remaining = children["total"], children["open"]
-            if type(size) is not int or type(remaining) is not int or not 0 <= remaining <= size:
-                raise ValueError("Invalid Kata child counts")
-            if size:
-                parts.append(f"{size - remaining}/{size}")
-            else:
-                children = None
-        if not needs and not children:
+        signal = (issue.get("metadata") or {}).get("work.attention")
+        needs, stuck, gated = signal == "needs-human", signal == "stuck", issue.get("blocked") is True
+        blocked += stuck or gated
+        attention += needs
+        progress = child_progress(issue)
+        state = "needs you" if needs else blocked_text(issue) if stuck or gated else ""
+        parent = "lantern-parent" in (issue.get("labels") or ())
+        if not state and not progress and parent:
+            state = "check planned assignments"
+        if not state and not progress:
             if uid not in ready:
                 continue
-            parts.append("ready")
+            state = "ready"
+        remains = remaining_work(issue)
+        parts = [f"  {field.kata_text(issue['short_id'])}  {field.kata_text(issue['title'])}", progress,
+                 "" if remains else state]
         owner = field.kata_text(issue.get("owner"))
         if owner:
             parts.append(owner)
         priority = issue.get("priority")
         if type(priority) is not int or priority not in range(5):
             priority = 5
-        group = 0 if needs else 1 if children else 2
-        rows.append((group, priority if group == 2 else 0, uid, " · ".join(parts)))
+        if needs or stuck:
+            group = 0 if needs else 1
+        elif gated:
+            group = 4
+        else:
+            group = 2 if parent or progress else 3
+        lines = [" · ".join(filter(None, parts))]
+        if remains:
+            # A long title would push this past the edge of a narrow pane.
+            lines.append(f"        {state or 'remains'}: {remains}")
+        rows.append((group, priority if group == 3 else 0, uid, lines))
     header = (f"PROJECT {field.kata_text(project)} · {count} open · {ready_count} ready · "
               f"{blocked}{plus} blocked · {attention}{plus} needs you")
     if ready_partial:
         header += " · partial ready list"
-    return [header, *(row[-1] for row in sorted(rows)[:8])]
+    return [header, *(line for row in sorted(rows)[:8] for line in row[-1])]
+
+
+def recover(conf, state):
+    """List open assignments and what each needs next. Reads only."""
+    config = read_settings(conf)
+    project = config.get("HELPER_KATA_PROJECT", "")
+    if config.get("HELPER_KATA_RUNTIME") != "lantern" or not project.strip():
+        raise RuntimeError("Recovery needs Kata record mode. Run lantern-app kata on --project NAME.")
+    kata = Kata.local(project, 15, project_binding(state, config))
+    page = kata.read("list", "--status", "open", "--label", "lantern-task", "--limit", "20", "--include-total")
+    issues = issues_by_uid(page, kata)
+    panes = {}
+    for pane, task in field.acceptance_state(state)["tasks"].items():
+        panes.setdefault(task.get("issue_uid"), []).append(pane)
+    total = page.get("total")
+    partial = (page.get("complete") is False or page.get("truncated") or page.get("next_cursor")
+               or (type(total) is int and total > len(issues)))
+    rows = [f"{field.kata_text(project)} · {len(issues)} open assignments"
+            + (" shown, more in Kata" if partial else "")]
+    for uid, issue in issues.items():
+        meta = issue.get("metadata") or {}
+        signal, progress = meta.get("work.attention"), child_progress(issue)
+        expires, live = issue.get("assignment_expires_on"), claim_live(issue)
+        claimed = issue.get("owner") and (live or not expires)
+        claim = "unclaimed"
+        if claimed:
+            claim = f"claimed by {field.kata_text(issue['owner'])} " + (
+                "until " + field.schedule_time(expires) + " ET" if live else "without expiry")
+        gated = issue.get("blocked") is True
+        parent = "lantern-parent" in (issue.get("labels") or ())
+        if claimed:
+            # Claims carry an actor, not a session (kenn-io/kata#2638), so a matching name proves nothing.
+            step = "leave it until the claim is released or expires, even if the name is yours"
+        elif (signal == "needs-human" and not gated and not progress and not parent
+              and meta.get("work.attention_msg") == "claim expired without hand-off"):
+            step = "check the previous agent has stopped before asking Lantern to take it again"
+        elif signal == "needs-human":
+            step = "needs your decision before anyone takes it"
+        elif signal == "stuck" or gated:
+            step = "clear what blocks it first"
+        elif progress:
+            step = ("check the open children" if issue["child_counts"]["open"]
+                    else "verify every child closed as done before closing the parent")
+        elif parent:
+            step = "check the planned assignments and link the missing children"
+        else:
+            step = "ask Lantern to take it"
+        parts = [f"{field.kata_text(issue['short_id'])}  {field.kata_text(issue['title'])}",
+                 progress and progress + " children closed", claim, gated and blocked_text(issue),
+                 uid in panes and "registered to " + ", ".join(map(field.kata_text, panes[uid]))]
+        rows.append(" · ".join(filter(None, parts)))
+        label = {"needs-human": "needs you", "stuck": "blocked"}.get(signal, "remains")
+        details = ((label, remaining_work(issue, None)), ("PR", field.kata_text(meta.get("work.pr_url"), None)),
+                   ("next", step))
+        rows.extend(f"  {name}: {text}" for name, text in details if text)
+    return rows
 
 
 def inbox_rows(project, address, timeout, uid=None):
