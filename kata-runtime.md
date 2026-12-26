@@ -105,15 +105,21 @@ Write JOB.json locally for `kata cron job create --uid UID --file JOB.json`.
 Use top-level keys `name` and `definition`. Give the job a descriptive
 name. In `definition`, use the monitor’s job shape and options with enabled
 false, a per-run title and the prompt "Check the local schedule".
-Use cron with a fixed minute and hour, an IANA timezone and numeric weekdays
-(e.g. `0 9 * * 1-5`), or * for every day. Use interval with interval_seconds
-of at least 60 for elapsed time, or once with at in RFC 3339 including offset.
+Use a Kata cron expression (e.g. `0 9 * * 1-5`) and put the IANA zone or UTC
+in `trigger.timezone`. Omit inline `TZ=` and `CRON_TZ=` directives.
+Use once with at in RFC 3339 including offset. For elapsed
+time use interval with interval_seconds of at least 60. Kata 0.28.0 cannot
+preview adapter intervals or `@every`. Lantern counts intervals from job creation.
 Do not set inputs, checkout or secrets.
 
 Run `"$LANTERN_DESKTOP_COMMAND" kata-schedule UID JOB.json REQUEST` with
 the original local files. On success, resume with `kata cron job resume UID
 --expected-event-uid EVENT` using the definition event from creation.
-Verify and tell the user the next time. Explain that a closed or busy chat
+Disabled jobs have no preview times. After resume, verify cron and once
+times with `kata --project=P cron job next UID --count 3 --json`.
+Check the enabled definition event and `adapter_trigger` basis. Report
+an unavailable preview as blocked. For intervals use the time shown by
+Lantern. Tell the user the next time and explain that a closed or busy chat
 can miss even a one-time reminder. Remove the temporary files. Pause
 or delete to stop. To change a schedule, pause, update from the user's new
 request, confirm again and resume. Never approve outside edits automatically.

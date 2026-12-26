@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 from contextlib import contextmanager, redirect_stderr, redirect_stdout
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from itertools import count
 from pathlib import Path
 from types import SimpleNamespace
@@ -641,12 +641,14 @@ class DesktopTests(unittest.TestCase):
         project = dict(project=dict(name="acme", uid="p", active=True))
         health = dict(ok=True, selected=dict(kind="local", state="ready", endpoint="SECRET"))
         running, settled, jobs = [], [], []
+        monitor_uid, monitor_event = "2" * 26, "3" * 26
+        preview_error = False
         active = f"--project=acme cron run list --status=running --limit=100 --executor-label={target} --json"
         history = f"--project=acme cron run list --status=failed,succeeded --limit=100 --executor-label={target} --json"
         issue = dict(uid="issue", short_id="ab12", status="open", labels=[], owner="SECRET", assignment_expires_on="2099-01-01T00:00:00Z")
         show = dict(issue=issue, children=[dict(status="open")], verification=dict(required=True, confirmed=[]))
         replies = {
-            "version --json": dict(version="v0.27.0"), "health --json": health,
+            "version --json": dict(version="v0.28.0"), "health --json": health,
             "projects show --json -- acme": project,
             "--project=acme list --status open --limit 1 --json": dict(issues=[]),
             "--project=acme ready --limit 1 --json": dict(issues=[]),
@@ -666,6 +668,16 @@ class DesktopTests(unittest.TestCase):
                 return subprocess.CompletedProcess(argv, 0, json.dumps(home.terminals[argv[3]]))
             self.assertEqual(argv[0], "kata")
             self.assertNotIn("input", kwargs)
+            if argv[3:5] == ["job", "next"]:
+                self.assertEqual(argv[1:7], ["--project=acme", "cron", "job", "next", monitor_uid, "--from"])
+                if preview_error:
+                    return subprocess.CompletedProcess(argv, 3, "", '{"error":{"code":"cron_preview_unavailable"}}')
+                start = datetime.strptime(argv[7], "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+                times = [(start + timedelta(minutes=i + 1)).strftime("%Y-%m-%dT%H:%M:%SZ") for i in range(int(argv[9]))]
+                data = dict(kata_api_version=1, job_uid=monitor_uid, definition_event_uid=monitor_event, as_of=argv[7],
+                            basis="adapter_trigger", timezone="UTC", status="ready",
+                            occurrences=[dict(at=t, local=t) for t in times])
+                return subprocess.CompletedProcess(argv, 0, json.dumps(data))
             key = " ".join(argv[1:])
             self.assertIn(key, replies)
             data = replies[key]
@@ -800,10 +812,15 @@ class DesktopTests(unittest.TestCase):
                               options=dict(adapter="lantern", executor=target),
                               action=dict(kind="execute", prompt="Check outstanding work"),
                               trigger=dict(kind="cron", cron="* * * * *", timezone="UTC"))
-            job = dict(uid="1" * 26, definition=dict(definition, trigger=dict(kind="once", at=now)))
-            jobs.extend([job, dict(uid="monitor", definition_event_uid="e", definition=definition)])
+            job = dict(uid="1" * 26, definition_event_uid="4" * 26,
+                       definition=dict(definition, trigger=dict(kind="once", at=now)))
+            jobs.extend([job, dict(uid=monitor_uid, definition_event_uid=monitor_event, definition=definition)])
             with self.subTest("unapproved schedule beside a working monitor"):
                 self.assertNotIn("jobs: blocked", check("monitor: configured", "rejected"))
+            with self.subTest("unavailable preview blocks the monitor"):
+                preview_error = True
+                self.assertNotIn("monitor: configured", check("monitor: blocked", "preview", "runs: none"))
+                preview_error = False
             jobs.pop()
             desktop.field.write_json(state / "kata-schedules.json",
                                      {job["uid"]: dict(fingerprint=kata_runtime.fingerprint(job, "p"))})

@@ -107,7 +107,7 @@ def diagnose(conf, state, ref):
     if catalog is None:
         print("runs: indeterminate. The job catalog is needed to distinguish Lantern wakes from native jobs.")
         return
-    probe("jobs", lambda: job_checks(catalog, state, target, uid))
+    probe("jobs", lambda: job_checks(kata, catalog, state, target))
     run_checks(kata, target)
 
 
@@ -162,9 +162,9 @@ def chat_check(kata, state, target, settings):
     print("chat:", block + ". Check the chat before expecting a wake." if block else "idle")
 
 
-def job_checks(catalog, state, target, uid):
+def job_checks(kata, catalog, state, target):
     legacy = "lantern-" + desktop.instance_id(state)[:16]
-    monitor, specs, reasons, block = runtime.schedules(state, catalog, target, uid, legacy)
+    monitor, specs, reasons, block = runtime.schedules(state, catalog, target, kata.project_uid, legacy)
     if block:
         print("jobs:", block + ". Check the project and monitor settings.")
         if block == "herdr-kata is delivering":
@@ -172,13 +172,15 @@ def job_checks(catalog, state, target, uid):
     duplicates = "more than one Lantern job"
     if duplicates in reasons.values():
         print("monitor: duplicate monitors. Keep only one Lantern monitor.")
+    elif monitor and block:
+        print("monitor: blocked:", block)
+    elif monitor and not runtime.preview(kata, monitor, int(time.time() // 60) * 60):
+        print("monitor:", runtime.PREVIEW_BLOCK + ". Check Kata version and access.")
     else:
         print("monitor:", "configured" if monitor else "missing. Ask Lantern to monitor unfinished work if needed.")
     print("schedules:", "approved" if specs else "none approved")
     if any(reason != duplicates for reason in reasons.values()):
         print("jobs: some rejected. Check schedule definitions and local approvals.")
-    if any("tzdata" in reason for reason in reasons.values()):
-        print("jobs: time zone unavailable. Install Python tzdata.")
 
 
 def run_checks(kata, target):
