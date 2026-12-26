@@ -1201,7 +1201,7 @@ def deliver(kata, state, data, target, feed):
         # The previous turn can report before the chat becomes idle.
         feed.pending = queued and block == "home not idle"
         return block
-    with delivery_guard(state, kata):
+    with delivery_guard(state, kata, feed):
         # Admission consumes this occurrence. Keep the verified time and try again if
         # the poll cannot afford another catalog read at the observed speed.
         if kata.remaining() <= kata.catalog_seconds:
@@ -1232,7 +1232,7 @@ def deliver(kata, state, data, target, feed):
         result = Kata.local(kata.project, 3, project_uid).finish(run, "failed", "reason: not_delivered")
         update_last_run(data, run, result)
 
-    sending = False
+    settings_verified = sending = False
     # Kata accepts observations even after a pause or a definition change.
     try:
         data.update(kata.catalog())
@@ -1249,6 +1249,7 @@ def deliver(kata, state, data, target, feed):
         line = f"Lantern {signal}. Read $LANTERN_MONITOR_PROMPT (kata-runtime.md) for this pass."
         argv = desktop.native_command([executable("hc"), "send", "--json", "--if", "idle", start["terminal"], line])
         with delivery_guard(state, kata, feed):
+            settings_verified = True
             if not block:
                 observed = kata("run", "show", run["uid"])["run"]
                 if (observed["uid"] != run["uid"] or observed.get("status") != "running"
@@ -1264,8 +1265,9 @@ def deliver(kata, state, data, target, feed):
         block = block or "schedule changed"
     except (OSError, RuntimeError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         if not sending:
-            # A failed recheck can miss a project or inbox switch since admission.
-            feed.observe(None, True, "", "")
+            if not settings_verified:
+                # A failed recheck can miss a project or inbox switch since admission.
+                feed.observe(None, True, "", "")
             not_delivered()
         raise
     if not sending:

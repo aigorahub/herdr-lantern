@@ -3316,25 +3316,37 @@ class MonitorTests(unittest.TestCase):
         self.assertFalse(any("--project=sample" in c.args[0] for c in calls.call_args_list))
         self.assertFalse(self.inbox_calls or self.sent)
 
-    def test_disabling_kata_during_a_wake_hides_inbox_even_if_authority_times_out(self):
+    def test_wake_timeouts_keep_inbox_rows_only_for_verified_settings(self):
         self.fake_inbox()
-        self.config.write_bytes(self.config.read_bytes() + b'HELPER_KATA_INBOX="team/me"\n')
-        schedules = status.ScheduleFeed(None)
-        inbox = schedules.inbox = status.InboxFeed(self.state, str(self.desktop.READER), 5)
-        inbox.update()
-        self.assertIn("Approve", str(inbox.rows))
-        self.after_insert = lambda _: self.config.write_bytes(b'HELPER_KATA_RUNTIME=""\n')
+        config = self.config.read_bytes() + b'HELPER_KATA_INBOX="team/me"\n'
 
-        def fail_recheck(argv, **kwargs):
-            if self.runs and "capabilities" in argv:
+        def after_insert(_):
+            if phase == "disable before verification":
+                self.config.write_bytes(b'HELPER_KATA_RUNTIME=""\n')
+
+        def during_wake(argv, **kwargs):
+            if phase == "disable before admission" and argv[3:5] == ["job", "list"]:
+                self.config.write_bytes(b'HELPER_KATA_RUNTIME=""\n')
+            if self.runs and phase == "disable before verification" and "capabilities" in argv:
+                raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+            if self.runs and phase == "verified" and argv[3:5] == ["run", "show"]:
                 raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
             return self.command(argv, **kwargs)
 
-        with patch.object(subprocess, "run", fail_recheck):
-            self.read(schedules)
-        self.assertTrue(self.runs)
-        self.assertFalse(self.sent)
-        self.assertNotIn("Approve", str(inbox.rows))
+        for phase in ("disable before admission", "disable before verification", "verified"):
+            with self.subTest(phase=phase):
+                self.runs.clear()
+                self.config.write_bytes(config)
+                self.after_insert = after_insert
+                schedules = status.ScheduleFeed(None)
+                inbox = schedules.inbox = status.InboxFeed(self.state, str(self.desktop.READER), 5)
+                inbox.update()
+                self.assertIn("Approve", str(inbox.rows))
+                with patch.object(subprocess, "run", during_wake):
+                    self.read(schedules)
+                self.assertEqual(bool(self.runs), phase != "disable before admission")
+                self.assertFalse(self.sent)
+                self.assertEqual("Approve" in str(inbox.rows), phase == "verified")
 
     def test_manual_project_pin_and_replacement_during_read(self):
         self.fake_inbox()
