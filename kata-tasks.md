@@ -15,6 +15,7 @@ fails, report it and start nothing. A local work key never starts work.
 
 1. Find the issue. If the user names one, run `kata show <ref> --json` and
    require an open issue in this project. Never create a substitute.
+   Never claim an issue labeled `lantern-parent`. Check its children instead.
    Otherwise choose a stable lowercase key `lantern-<repo>-<slug>-<UTC-date>`.
    Search open and closed issues with `kata search "<key words>"
    --lexical --status all --label lantern-task --json` using two or three words from the
@@ -83,8 +84,9 @@ fails, report it and start nothing. A local work key never starts work.
    `note important clear kata-<ref>`.
 
 When one request becomes two or more new assignments, first use step 1 for a
-parent with its own work key, then add `--parent <parent>` to each
-child's create. Never reparent an issue you took. Parents get no claim, pane
+parent with its own work key. Add `--label lantern-parent` alongside
+`--label lantern-task` on that same create so a restart can identify the parent
+before it has any children. Add `--parent <parent>` to each child's create. Never reparent an issue you took. Parents get no claim, pane
 or `task`. Check `kata show <parent> --json` against every planned assignment.
 If any child is missing or unlinked, report it
 and leave the parent open. Once all planned assignments are linked and

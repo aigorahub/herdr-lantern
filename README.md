@@ -254,7 +254,8 @@ renews its claims during monitor passes and reviews. No background process
 does, so a closed or busy chat can let one expire. If a claim fails or is
 lost, the chat stops that work.
 Ask Lantern to “take ab12” to claim an existing open issue. When a request
-needs several new assignments, Lantern groups them under a parent. A row
+needs several new assignments, Lantern groups them under a parent labeled
+`lantern-parent`. Only the child assignments get agents. A row
 showing `3/5` means three of its five children are closed. Lantern closes
 the parent when all are done.
 

@@ -110,6 +110,15 @@ def home_settings(state: Path, *, check_opt_in=False, tracked=False) -> dict:
     return read_settings(path)
 
 
+def project_binding(state, config):
+    uid = config.get("HELPER_KATA_PROJECT_UID")
+    if not uid and config.get("HELPER_KATA_RUNTIME") == "lantern":
+        start = desktop.read_state(state / "chat-start.json")
+        if start.get("project") == config.get("HELPER_KATA_PROJECT"):
+            uid = start.get("project_uid")
+    return uid or ""
+
+
 def task_project(state: Path, binary: str, task: dict) -> str:
     if not task.get("project") and not desktop.reads(binary):
         return ""
@@ -182,7 +191,10 @@ def register(state, task):
         raise ValueError("Cannot verify Kata issue. Do not start work.") from None
     if not held or not isinstance(issue.get("labels"), list) or "lantern-task" not in issue["labels"]:
         raise ValueError(f"{ref} needs to be open, labeled lantern-task and under your live timed claim. Do not start work.")
-    task.update(project_uid=project_uid, issue_uid=issue["uid"], registered_at=stamp())
+    if "lantern-parent" in issue["labels"]:
+        raise ValueError("Register a child assignment, not its parent.")
+    task.update(project_uid=project_uid, issue_uid=issue["uid"])
+    return field.parse_schedule_time(issue["assignment_expires_on"]).timestamp()
 
 
 def require_close_proof(entries: object, proof: str) -> None:
@@ -471,6 +483,9 @@ def project_rows(project, timeout, uid=None):
         attention += needs
         progress = child_progress(issue)
         state = "needs you" if needs else blocked_text(issue) if stuck or gated else ""
+        parent = "lantern-parent" in (issue.get("labels") or ())
+        if not state and not progress and parent:
+            state = "check planned assignments"
         if not state and not progress:
             if uid not in ready:
                 continue
@@ -484,7 +499,12 @@ def project_rows(project, timeout, uid=None):
         priority = issue.get("priority")
         if type(priority) is not int or priority not in range(5):
             priority = 5
-        group = 0 if needs else 1 if stuck else 2 if progress else 4 if gated else 3
+        if needs or stuck:
+            group = 0 if needs else 1
+        elif gated:
+            group = 4
+        else:
+            group = 2 if parent or progress else 3
         lines = [" · ".join(filter(None, parts))]
         if remains:
             # A long title would push this past the edge of a narrow pane.
@@ -503,7 +523,7 @@ def recover(conf, state):
     project = config.get("HELPER_KATA_PROJECT", "")
     if config.get("HELPER_KATA_RUNTIME") != "lantern" or not project.strip():
         raise RuntimeError("Recovery needs Kata record mode. Run lantern-app kata on --project NAME.")
-    kata = Kata.local(project, 15, config.get("HELPER_KATA_PROJECT_UID"))
+    kata = Kata.local(project, 15, project_binding(state, config))
     page = kata.read("list", "--status", "open", "--label", "lantern-task", "--limit", "20", "--include-total")
     issues = issues_by_uid(page, kata)
     panes = {}
@@ -527,6 +547,8 @@ def recover(conf, state):
         if claimed:
             # Claims carry an actor, not a session (kenn-io/kata#2638), so a matching name proves nothing.
             step = "leave it until the claim is released or expires, even if the name is yours"
+        elif not progress and "lantern-parent" in (issue.get("labels") or ()):
+            step = "check the planned assignments and link the missing children"
         elif (signal == "needs-human" and not gated and not progress
               and meta.get("work.attention_msg") == "claim expired without hand-off"):
             step = "check the previous agent has stopped before asking Lantern to take it again"

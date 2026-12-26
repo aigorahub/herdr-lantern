@@ -896,6 +896,17 @@ class DesktopTests(unittest.TestCase):
                 self.assertIn(part, output)
             page["total"] = 40
             self.assertIn("8 open assignments shown, more in Kata", self.kata("recover"))
+            desktop.field.write_json(Path(tmp) / "chat-start.json", dict(project="acme", project_uid="original"))
+            calls.clear()
+            with self.subTest("project name reused"):
+                self.assertIn("project changed", self.kata("recover", code=1))
+                self.assertFalse(any("list" in argv for argv in calls))
+            desktop.field.write_json(Path(tmp) / "chat-start.json", dict(project="other", project_uid="elsewhere"))
+            page["issues"] = [dict(uid="9", short_id="plan", title="Ship", labels=["lantern-task", "lantern-parent"],
+                                   child_counts=dict(open=0, total=0))]
+            output = self.kata("recover")
+            self.assertIn("planned assignments", output)
+            self.assertNotIn("ask Lantern to take it", output)
 
     def test_desktop_prompt_includes_manager_rules_with_or_without_kata(self):
         with tempfile.TemporaryDirectory() as tmp:

@@ -1376,8 +1376,17 @@ class MonitorTests(unittest.TestCase):
             "  ref3  " + "界" * 28, "        ready: run tests",
             "  ref7  Task · Lee", "        ready: 1/2 steps, next Verify"])
         with patch.object(subprocess, "run", run):
+            page.insert(4, dict(uid="f", short_id="plan", title="Plan", priority=4,
+                                labels=["lantern-task", "lantern-parent"], child_counts=dict(total=0, open=0)))
+            entries = feed.read(("sample", "p"))
+            self.assertIn("plan  Plan · check planned assignments", entries[6])
             page[4:], ready[:] = [], []
             self.assertIn("  gh78  Later · blocked by ab12", feed.read(("sample", "p")))
+            page[3]["child_counts"] = dict(open=1, total=3)
+            ready.append(dict(uid="e", short_id="zz42", title="Ready"))
+            entries = feed.read(("sample", "p"))
+            self.assertIn("zz42", entries[-2])
+            self.assertIn("2/3 · blocked by ab12", entries[-1])
         schedules = status.ScheduleFeed(None)
         schedules.projects = feed
         self.after_insert = lambda _: self.config.write_bytes(b'HELPER_KATA_PROJECT="new"\n')
@@ -1604,6 +1613,21 @@ class MonitorTests(unittest.TestCase):
         issue = self.claimed("k3x9", owner="hub-bot")
         code, tasks = register()
         self.assertEqual((code, tasks["w3:p1"]["issue_uid"]), (0, "issue"))
+        saved = self.state / "field-status-outcomes.json"
+        status.write_json(saved, dict(tasks=tasks, outcomes={"w3:p1": {"status": "complete"}}))
+        before = saved.read_bytes()
+        state_lock = status.state_lock
+
+        def late_lock(state):
+            self.now += 7201
+            return state_lock(state)
+
+        with patch.object(status, "state_lock", late_lock):
+            self.assertEqual(register(), (1, tasks))
+        self.assertEqual(saved.read_bytes(), before)
+        issue = self.claimed("k3x9", owner="hub-bot", labels=["lantern-task", "lantern-parent"])
+        self.assertEqual(register(), (1, tasks))
+        self.assertEqual(saved.read_bytes(), before)
 
     def proof_review(self, reader=None):
         # Each proof scenario represents a distinct close of the same issue.
