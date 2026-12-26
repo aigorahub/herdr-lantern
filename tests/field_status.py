@@ -2147,6 +2147,8 @@ class MonitorTests(unittest.TestCase):
     def test_due_previews_get_a_fresh_budget_after_a_slow_read_or_reminders(self):
         def slow(argv, **kwargs):
             nonlocal clock
+            if argv[3:5] == ["run", "observe"]:
+                clock += 0.4
             if argv[3:5] == ["job", "list"]:
                 clock += min(catalog_cost, kwargs["timeout"])
                 if kwargs["timeout"] < catalog_cost:
@@ -2168,7 +2170,8 @@ class MonitorTests(unittest.TestCase):
                 (2, (2.5, 2.5), 0, 0.05, False, 1), (2, (2.5, 2.5), 0, 0.05, True, 1),
                 (2, (2.5, 2.5, 0.9), 0, 1.8, False, 2),
                 (2, (2.5, 2.5, 2.5, 0.9), 0, 1.8, False, 2),
-                (2, (2.5, 2.5, 2.5), 0, 1.2, False, 1)):
+                (2, (2.5, 2.5, 2.5), 0, 1.2, False, 1),
+                (2, (2.5, 2.5), 0, 0.8, False, 1)):
             with self.subTest(timeout=timeout, reads=reads, monitor=monitor):
                 self.jobs[:] = [self.monitor]
                 self.sent.clear()
@@ -2224,17 +2227,104 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(len(self.sent), 1)
         self.assertIn(interval["uid"], self.sent[0])
 
-    def test_lone_cron_preview_can_use_half_a_short_poll(self):
+    def test_monitor_survives_a_slow_sweep_and_a_reminder_that_cannot_recover(self):
         def slow(argv, **kwargs):
             nonlocal clock
-            if argv[3:5] == ["job", "next"]:
-                clock += min(1.1, kwargs["timeout"])
-                if kwargs["timeout"] < 1.1:
-                    raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+            if argv[3:5] == ["job", "list"]:
+                cost = catalog
+            elif argv[3:5] == ["run", "list"] and "--status=running" in argv:
+                cost = sweep
+            elif argv[3:5] == ["job", "next"]:
+                attempts.append(argv[5])
+                cost = 60
+            else:
+                return self.command(argv, **kwargs)
+            clock += min(cost, kwargs["timeout"])
+            if kwargs["timeout"] < cost:
+                raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
             return self.command(argv, **kwargs)
 
-        for monitor in (False, True):
-            with self.subTest(cached_monitor=monitor):
+        for timeout, reads, sweep, tries in ((1, (0.2, 0.2), 1.5, 1), (2, (2.5, 2.5, 2.5, 0.9), 0, 2)):
+            with self.subTest(timeout=timeout):
+                self.jobs[:] = [self.monitor]
+                self.runs.clear()
+                self.sent.clear()
+                self.now = 1797256802
+                feed = status.ScheduleFeed(lambda: self.read(feed, timeout), lambda: self.now)
+                feed.started -= 65
+                status.kata_schedules(self.state, str(self.desktop.READER), timeout, feed)
+                if timeout == 1:
+                    job = self.schedule(dict(kind="cron", cron="0 15 * * *", timezone="UTC"))
+                else:
+                    job = self.schedule(dict(kind="once", at="2026-12-14T14:00:00Z"))
+                clock, attempts = 0, []
+                with patch("time.monotonic", side_effect=lambda: clock), patch.object(subprocess, "run", slow):
+                    for catalog in reads:
+                        feed.poll()
+                        feed.worker.join(3)
+                        self.now += 5
+                self.assertEqual(len(self.sent), 1)
+                self.assertIn("monitor wake", self.sent[0])
+                self.assertEqual(attempts, [job["uid"]] * tries)
+
+    def test_timeout_reading_the_last_run_retries_only_while_the_job_is_enabled(self):
+        def lookup(argv, **kwargs):
+            nonlocal timed_out
+            if not timed_out and argv[3:5] == ["run", "list"] and argv[5].startswith("--job-uid="):
+                timed_out = True
+                raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+            result = self.command(argv, **kwargs)
+            if argv[3:5] == ["job", "list"]:
+                data = json.loads(result.stdout)
+                del data["last_runs"]
+                result.stdout = json.dumps(data)
+            return result
+
+        for enabled in (True, False):
+            with self.subTest(enabled=enabled):
+                self.jobs.clear()
+                self.sent.clear()
+                self.runs.clear()
+                self.previews.clear()
+                self.now = 1797256802
+                feed = status.ScheduleFeed(lambda: self.read(feed), lambda: self.now)
+                feed.started -= 65
+                job = self.schedule(dict(kind="once", at="2026-12-14T14:00:00Z"))
+                timed_out = False
+                with patch.object(subprocess, "run", lookup):
+                    feed.update()
+                    self.assertTrue(timed_out)
+                    self.assertFalse(self.runs)
+                    self.assertTrue(feed.pending)
+                    job["definition"]["enabled"] = enabled
+                    self.now += 5
+                    feed.poll()
+                    feed.worker.join(3)
+                self.assertEqual(len(self.sent), int(enabled))
+                self.assertEqual(len(self.previews), 1)
+
+    def test_a_slow_sweep_does_not_shorten_the_first_wake_preview(self):
+        def slow(argv, **kwargs):
+            nonlocal clock
+            if argv[3:5] == ["job", "list"]:
+                cost = catalog
+            elif argv[3:5] == ["run", "list"] and "--status=running" in argv:
+                cost = sweep
+            elif argv[3:5] == ["job", "next"]:
+                cost = preview
+            elif argv[3:5] == ["run", "observe"]:
+                cost = admission
+            else:
+                return self.command(argv, **kwargs)
+            clock += min(cost, kwargs["timeout"])
+            if kwargs["timeout"] < cost:
+                raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+            return self.command(argv, **kwargs)
+
+        for timeout, monitor, catalog, sweep, preview, admission in (
+                (1, False, 0, 0, 1.1, 0), (1, True, 0, 0, 1.1, 0),
+                (1, True, 0.2, 1.5, 0.8, 0), (2, True, 0.9, 1.6, 1.8, 0.4)):
+            with self.subTest(cached_monitor=monitor, timeout=timeout, sweep=sweep):
                 self.jobs[:] = [self.monitor] if monitor else []
                 self.sent.clear()
                 self.runs.clear()
@@ -2242,12 +2332,15 @@ class MonitorTests(unittest.TestCase):
                 feed = status.ScheduleFeed(None)
                 feed.started -= 65
                 if monitor:
-                    status.kata_schedules(self.state, str(self.desktop.READER), 1, feed)
-                job = self.schedule(dict(kind="cron", cron="* * * * *", timezone="UTC"),
-                                    fires=["2026-12-14T14:00:00Z", "2026-12-14T14:01:00Z"])
+                    status.kata_schedules(self.state, str(self.desktop.READER), timeout, feed)
+                if timeout == 1:
+                    job = self.schedule(dict(kind="cron", cron="* * * * *", timezone="UTC"),
+                                        fires=["2026-12-14T14:00:00Z", "2026-12-14T14:01:00Z"])
+                else:
+                    job = self.schedule(dict(kind="once", at="2026-12-14T14:00:00Z"))
                 clock = 0
                 with patch("time.monotonic", side_effect=lambda: clock), patch.object(subprocess, "run", slow):
-                    self.read(feed, 1)
+                    self.read(feed, timeout)
                 self.assertEqual(len(self.sent), 1)
                 self.assertIn(job["uid"], self.sent[0])
 

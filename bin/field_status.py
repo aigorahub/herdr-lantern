@@ -828,8 +828,10 @@ def kata_schedules(state_dir: Path, binary: str, timeout: float, feed=None) -> l
         if feed:
             feed.alerts = kata_runtime.alerts(kata, target) if target else []
         return rows
-    except (OSError, RuntimeError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
-        if feed:
+    except (OSError, RuntimeError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError, OverflowError) as exc:
+        # A read can time out before admission. The retry checks the project, event
+        # and discard cutoff again before reusing a verified preview.
+        if feed and not (feed.pending and isinstance(exc, (kata_runtime.DeadlineExpired, subprocess.TimeoutExpired))):
             feed.specs.clear()
         return ["unknown: Kata did not answer"]
 

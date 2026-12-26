@@ -830,9 +830,9 @@ def timings(kata, state, data, target, legacy, feed, *, paused=False, recheck=Fa
             if shortened and kata.timeout / 2 >= PREVIEW_TIMEOUT:
                 # A fresh poll can still fit a full preview before the minute ends.
                 feed.deferred = True
-                # The monitor recurs next minute. Let verified user jobs take the chat.
-                if monitor and job is not monitor:
-                    feed.checked_monitor = monitor["uid"], feed.due
+                # Other verified jobs may run while a reminder waits for a full preview.
+                if job is not monitor:
+                    feed.hold_monitor = True
 
     # A one-time reminder has no later occurrence. Reserve a full preview when its window arrives.
     def reminder_due(job):
@@ -919,7 +919,7 @@ def candidate(kata, data, target, feed):
     choices = []
     for job in data["jobs"]:
         uid = job["uid"]
-        if job is feed.monitor and feed.checked_monitor == (uid, feed.due):
+        if job is feed.monitor and (feed.hold_monitor or feed.checked_monitor == (uid, feed.due)):
             continue
         instant = due_instant(data, feed, job)
         if instant is None:
@@ -1148,9 +1148,11 @@ def tick(kata, state, data, target, feed):
             # The other reader may have started after this occurrence.
             feed.pending = True
             return CHECKING
+        feed.hold_monitor = False
         result = deliver(kata, state, data, target, feed)
         # Only an intentional delivery retry can reconsider a monitor that already had its chance.
-        if feed.deferred and not feed.pending and feed.monitor and feed.monitor["uid"] in feed.specs:
+        if (feed.deferred and not feed.pending and not feed.hold_monitor
+                and feed.monitor and feed.monitor["uid"] in feed.specs):
             feed.checked_monitor = feed.monitor["uid"], feed.due
         return result
     finally:
@@ -1165,43 +1167,53 @@ def deliver(kata, state, data, target, feed):
     monitor = feed.monitor
     due = feed.due
     key, job, instant = None, None, None
-    if due and not block:
-        key, job, instant = candidate(kata, data, target, feed)
-    # Only one choice can be the monitor. Any additional choice is a due user job.
-    queued = feed.pending or (job is not None and job is not monitor)
-    if sweep(kata, target, project_uid, data, state):
-        feed.pending = queued
-        return "waiting for report"
-    if block or not job:
-        return block
-    start = field.read_json(state / "chat-start.json", {})
-    if (start.get("target") != target or start.get("project") != kata.project
-            or start.get("project_uid") != project_uid):
-        return "restart the Lantern chat"
-    block = idle(state, start, kata)
-    if int(time.time() // 60) != due:
-        feed.pending = False
-        return block
-    if block:
-        # The previous turn can report before the chat becomes idle.
-        feed.pending = queued and block == "home not idle"
-        return block
-    with delivery_guard(state, kata):
-        # Admission consumes this occurrence. Keep the verified time and try again if
-        # the poll cannot afford another catalog read at the observed speed.
-        if kata.remaining() <= kata.catalog_seconds:
+    retryable = bool(due and not block)
+    try:
+        if retryable:
+            key, job, instant = candidate(kata, data, target, feed)
+            retryable = job is not None
+        # Only one choice can be the monitor. Any additional choice is a due user job.
+        queued = feed.pending or (job is not None and job is not monitor)
+        if sweep(kata, target, project_uid, data, state):
+            feed.pending = queued
+            return "waiting for report"
+        if block or not job:
+            return block
+        start = field.read_json(state / "chat-start.json", {})
+        if (start.get("target") != target or start.get("project") != kata.project
+                or start.get("project_uid") != project_uid):
+            return "restart the Lantern chat"
+        block = idle(state, start, kata)
+        if int(time.time() // 60) != due:
+            feed.pending = False
+            return block
+        if block:
+            # The previous turn can report before the chat becomes idle.
+            feed.pending = queued and block == "home not idle"
+            return block
+        with delivery_guard(state, kata):
+            # Admission consumes this occurrence. Keep the verified time and try again if
+            # the poll cannot afford another catalog read at the observed speed.
+            if kata.remaining() <= kata.catalog_seconds:
+                feed.pending = True
+                return "waiting to recheck the schedule"
+            retryable = False
+            run = admit(kata, project_uid, job, target, key)
+    except (DeadlineExpired, subprocess.TimeoutExpired):
+        # A timeout before admission leaves the occurrence available. Once admission
+        # starts, even a missing response can mean Kata has already recorded it.
+        if retryable:
             feed.pending = True
-            return "waiting to recheck the schedule"
-        run = admit(kata, project_uid, job, target, key)
+        raise
     if not run:
         data["last_runs"].pop(job["uid"], None)
         return ""
 
     # A recorded occurrence cannot be admitted again. Only a live poll may use
     # one more request timeout to verify and send within the scheduled minute.
-    now = time.monotonic()
-    if now < kata.deadline:
-        kata.deadline = max(kata.deadline, now + kata.timeout / 3)
+    remaining = kata.deadline - time.monotonic()
+    if 0 < remaining < kata.catalog_seconds + kata.timeout / 3:
+        kata.deadline += kata.timeout / 3
 
     def not_delivered():
         # The recheck may have spent the entire poll budget.
