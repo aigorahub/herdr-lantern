@@ -2148,7 +2148,9 @@ class MonitorTests(unittest.TestCase):
         def slow(argv, **kwargs):
             nonlocal clock
             if argv[3:5] == ["job", "list"]:
-                clock += catalog_cost
+                clock += min(catalog_cost, kwargs["timeout"])
+                if kwargs["timeout"] < catalog_cost:
+                    raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
             if argv[3:5] == ["job", "next"]:
                 attempts.append(argv[5])
                 cost = preview_cost if argv[5] == target["uid"] else 60
@@ -2164,7 +2166,9 @@ class MonitorTests(unittest.TestCase):
                 (5, (0, 0), 2, 0.2, False, 1), (5, (0, 0), 2, 1.5, True, 1),
                 (2, (0, 2.6, 0.9), 1, 1.8, False, 1),
                 (2, (2.5, 2.5), 0, 0.05, False, 1), (2, (2.5, 2.5), 0, 0.05, True, 1),
-                (2, (2.5, 2.5, 0.9), 0, 1.8, False, 2)):
+                (2, (2.5, 2.5, 0.9), 0, 1.8, False, 2),
+                (2, (2.5, 2.5, 2.5, 0.9), 0, 1.8, False, 2),
+                (2, (2.5, 2.5, 2.5), 0, 1.2, False, 1)):
             with self.subTest(timeout=timeout, reads=reads, monitor=monitor):
                 self.jobs[:] = [self.monitor]
                 self.sent.clear()
@@ -2186,13 +2190,66 @@ class MonitorTests(unittest.TestCase):
                     feed.update()
                     for catalog_cost in reads[1:]:
                         self.assertFalse(self.sent)
-                        self.assertTrue(feed.deferred)
+                        self.assertFalse(self.runs)
+                        self.assertTrue(feed.deferred or feed.pending)
                         self.now += 5
                         feed.poll()
                         feed.worker.join(3)
                 self.assertEqual(len(self.sent), 1)
                 self.assertIn(target["uid"] if not monitor else "monitor wake", self.sent[0])
                 self.assertCountEqual(attempts, expected + [target["uid"]] * (tries - 1))
+
+    def test_timed_out_reminder_does_not_block_a_due_interval_for_the_whole_minute(self):
+        self.now = 1797256802
+        feed = status.ScheduleFeed(None)
+        feed.started -= 65
+        status.kata_schedules(self.state, str(self.desktop.READER), 2, feed)
+        reminder = self.schedule(dict(kind="once", at="2026-12-14T14:00:00Z"))
+        interval = self.schedule(dict(kind="interval", interval_seconds=3600))
+        clock = 0
+
+        def slow(argv, **kwargs):
+            nonlocal clock
+            if argv[3:5] == ["job", "list"]:
+                clock += 2.5
+            if argv[3:6] == ["job", "next", reminder["uid"]]:
+                clock += kwargs["timeout"]
+                raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+            return self.command(argv, **kwargs)
+
+        with patch("time.monotonic", side_effect=lambda: clock), patch.object(subprocess, "run", slow):
+            for _ in range(3):
+                self.read(feed, timeout=2)
+                self.now += 5
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn(interval["uid"], self.sent[0])
+
+    def test_lone_cron_preview_can_use_half_a_short_poll(self):
+        def slow(argv, **kwargs):
+            nonlocal clock
+            if argv[3:5] == ["job", "next"]:
+                clock += min(1.1, kwargs["timeout"])
+                if kwargs["timeout"] < 1.1:
+                    raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+            return self.command(argv, **kwargs)
+
+        for monitor in (False, True):
+            with self.subTest(cached_monitor=monitor):
+                self.jobs[:] = [self.monitor] if monitor else []
+                self.sent.clear()
+                self.runs.clear()
+                self.now = 1797256802
+                feed = status.ScheduleFeed(None)
+                feed.started -= 65
+                if monitor:
+                    status.kata_schedules(self.state, str(self.desktop.READER), 1, feed)
+                job = self.schedule(dict(kind="cron", cron="* * * * *", timezone="UTC"),
+                                    fires=["2026-12-14T14:00:00Z", "2026-12-14T14:01:00Z"])
+                clock = 0
+                with patch("time.monotonic", side_effect=lambda: clock), patch.object(subprocess, "run", slow):
+                    self.read(feed, 1)
+                self.assertEqual(len(self.sent), 1)
+                self.assertIn(job["uid"], self.sent[0])
 
     def test_short_polls_do_not_make_each_queued_reminder_wait_twice(self):
         self.jobs.clear()
@@ -2233,20 +2290,15 @@ class MonitorTests(unittest.TestCase):
                 self.assertEqual(len(self.sent), 1)
                 self.assertIn("monitor wake", self.sent[0])
 
-    def test_slow_future_preview_leaves_time_to_recheck_a_due_reminder(self):
-        self.jobs.clear()
-        self.now = 1797256802
-        feed = status.ScheduleFeed(None)
-        feed.started -= 65
-        due = self.schedule(dict(kind="once", at="2026-12-14T14:00:00Z"))
-        status.kata_schedules(self.state, str(self.desktop.READER), 1, feed)
-        future = self.schedule(dict(kind="cron", cron="0 15 * * *", timezone="UTC"))
-        clock = 0
-
+    def test_slow_future_preview_leaves_time_to_recheck_a_due_wake(self):
         def slow(argv, **kwargs):
             nonlocal clock
             if argv[3:5] == ["job", "list"]:
-                cost = 1.05
+                cost = catalog
+            elif argv[3:5] == ["run", "list"] and "--status=running" in argv:
+                cost = sweep
+            elif argv[3:5] == ["run", "observe"]:
+                cost = admission
             elif argv[3:6] == ["job", "next", future["uid"]]:
                 cost = 60
             else:
@@ -2256,10 +2308,22 @@ class MonitorTests(unittest.TestCase):
                 raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
             return self.command(argv, **kwargs)
 
-        with patch("time.monotonic", side_effect=lambda: clock), patch.object(subprocess, "run", slow):
-            self.read(feed, 1)
-        self.assertEqual(len(self.sent), 1)
-        self.assertIn(due["uid"], self.sent[0])
+        for monitor, catalog, sweep, admission in ((False, 0.95, 0, 0.1), (True, 0.5, 0.3, 0.5)):
+            with self.subTest(monitor=monitor):
+                self.jobs[:] = [self.monitor] if monitor else []
+                self.runs.clear()
+                self.sent.clear()
+                self.now = 1797256802
+                feed = status.ScheduleFeed(None)
+                feed.started -= 65
+                due = self.monitor if monitor else self.schedule(dict(kind="once", at="2026-12-14T14:00:00Z"))
+                status.kata_schedules(self.state, str(self.desktop.READER), 1, feed)
+                future = self.schedule(dict(kind="cron", cron="0 15 * * *", timezone="UTC"))
+                clock = 0
+                with patch("time.monotonic", side_effect=lambda: clock), patch.object(subprocess, "run", slow):
+                    self.read(feed, 1)
+                self.assertEqual(len(self.sent), 1)
+                self.assertIn("monitor wake" if monitor else due["uid"], self.sent[0])
 
     def test_deferred_previews_retry_before_the_minute_ends(self):
         self.now = 1797256802

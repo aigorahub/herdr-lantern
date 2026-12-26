@@ -258,6 +258,7 @@ class Kata:
         self.project_uid = None
         self.expired = None
         self.native_jobs = set()
+        self.timeout = timeout
         self.deadline = time.monotonic() + timeout
 
     @classmethod
@@ -318,6 +319,7 @@ class Kata:
         return json.loads(result.stdout)
 
     def catalog(self):
+        started = time.monotonic()
         data = self("job", "list")
         if not isinstance(data["jobs"], list):
             raise ValueError("Invalid Kata catalog")
@@ -350,6 +352,7 @@ class Kata:
                 uid = job["uid"]
                 if uid not in latest or valid_last_run(latest[uid], uid):
                     data["last_runs"][uid] = latest.get(uid)
+        self.catalog_seconds = time.monotonic() - started
         return data
 
     def latest(self, data, uid):
@@ -821,8 +824,15 @@ def timings(kata, state, data, target, legacy, feed, *, paused=False, recheck=Fa
     feed.preview_attempts = {key: tried[key] for key in pending if key in tried}
     if feed.due:
         for key, (_, minute, shortened) in feed.preview_attempts.items():
-            if minute == feed.due and not (shortened and available / 2 >= PREVIEW_TIMEOUT):
-                del pending[key]
+            if minute != feed.due or (shortened and available / 2 >= PREVIEW_TIMEOUT):
+                continue
+            job, _ = pending.pop(key)
+            if shortened and kata.timeout / 2 >= PREVIEW_TIMEOUT:
+                # A fresh poll can still fit a full preview before the minute ends.
+                feed.deferred = True
+                # The monitor recurs next minute. Let verified user jobs take the chat.
+                if monitor and job is not monitor:
+                    feed.checked_monitor = monitor["uid"], feed.due
 
     # A one-time reminder has no later occurrence. Reserve a full preview when its window arrives.
     def reminder_due(job):
@@ -836,7 +846,7 @@ def timings(kata, state, data, target, legacy, feed, *, paused=False, recheck=Fa
         return not reminder_due(job), order, job is not monitor, job["definition"]["trigger"]["kind"] != "once"
 
     # Two short polls in a row can mean a slow catalog or a small configured timeout.
-    # Let the first wake use up to half of such a poll. Other previews share a third.
+    # Let the first wake use up to half of such a poll. Other previews normally share a third.
     scope = kata.project_uid, target, feed.due
     short_retry = feed.short_poll == scope
     feed.short_poll = scope if available / 2 < PREVIEW_TIMEOUT else None
@@ -853,6 +863,12 @@ def timings(kata, state, data, target, legacy, feed, *, paused=False, recheck=Fa
                 remaining = min(PREVIEW_TIMEOUT, available / 2)
                 if short_retry:
                     minimum = 0
+        elif not index and (len(pending) == 1 or key in tried) and remaining < PREVIEW_TIMEOUT:
+            # A slow cron must eventually get a usable share. Leave room for the monitor's
+            # recheck and keep the smaller share when a user job is already due.
+            due = [row for row in data["jobs"] if feed.due and due_instant(data, feed, row) is not None]
+            if not due or (due == [monitor] and available / 2 > 2 * kata.catalog_seconds):
+                remaining = max(remaining, min(PREVIEW_TIMEOUT, available / 2))
         if remaining <= 0 or remaining < minimum:
             feed.deferred = feed.due is not None
             feed.pending = due_once
@@ -1171,10 +1187,21 @@ def deliver(kata, state, data, target, feed):
         feed.pending = queued and block == "home not idle"
         return block
     with delivery_guard(state, kata):
+        # Admission consumes this occurrence. Keep the verified time and try again if
+        # the poll cannot afford another catalog read at the observed speed.
+        if kata.remaining() <= kata.catalog_seconds:
+            feed.pending = True
+            return "waiting to recheck the schedule"
         run = admit(kata, project_uid, job, target, key)
     if not run:
         data["last_runs"].pop(job["uid"], None)
         return ""
+
+    # A recorded occurrence cannot be admitted again. Only a live poll may use
+    # one more request timeout to verify and send within the scheduled minute.
+    now = time.monotonic()
+    if now < kata.deadline:
+        kata.deadline = max(kata.deadline, now + kata.timeout / 3)
 
     def not_delivered():
         # The recheck may have spent the entire poll budget.
