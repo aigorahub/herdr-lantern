@@ -703,15 +703,18 @@ def chat() -> int | None:
     preferences = config_dir().resolve()
     config = read_config(preferences / "helper.conf")
     state = state_dir()
+    launch = launch_identity()
     binding = {}
     mode = config.get("HELPER_KATA_RUNTIME", "")
     if mode:
+        # A failed bind leaves a live shell. Let Open distinguish it from a helper still starting.
+        field.write_json(state / "chat-launch.json", launch)
         if mode != "lantern" or not config.get("HELPER_KATA_PROJECT", "").strip():
             raise RuntimeError('HELPER_KATA_RUNTIME must be empty or "lantern" with a Kata project')
         import kata_runtime
         binding = kata_runtime.bind(state, config["HELPER_KATA_PROJECT"], kata_runtime.project_binding(state, config))
     # Keep the previous project ID until the new chat has a verified binding.
-    record_start(state, "chat", config, binding)
+    field.write_json(state / "chat-start.json", dict(launch, kata=kata_settings(config), **binding))
     work = runtime.private_dir(state / "workdir")
     prompt = (ROOT / "desktop-prompt.md").read_text(encoding="utf-8")
     prompt += "\nSaved settings: " + json.dumps({k: v for k, v in config.items()
@@ -793,16 +796,15 @@ def active_helper(terminal: dict, config: dict, binary: str | None = None) -> bo
     return str(Path(__file__).resolve()) in argv and "chat" in argv
 
 
-def record_start(state: Path, role: str, config=None, binding=None) -> None:
-    record = {"terminal": os.environ.get("HC_TERMINAL_ID"), "pid": os.getpid(), "start": runtime.process_start(os.getpid())}
-    if role == "chat":
-        record["kata"] = kata_settings(config or {})
-        record.update(binding or {})
-    field.write_json(state / (role + "-start.json"), record)
+def launch_identity() -> dict:
+    return {"terminal": os.environ.get("HC_TERMINAL_ID"), "pid": os.getpid(), "start": runtime.process_start(os.getpid())}
 
 
 def starting(terminal: dict, state: Path | None = None, role: str = "chat") -> bool:
-    record = field.read_json((state or state_dir()) / (role + "-start.json"), {})
+    state = state or state_dir()
+    record = field.read_json(state / (role + "-start.json"), {})
+    if role == "chat" and record.get("terminal") != terminal["address"]:
+        record = read_state(state / "chat-launch.json")
     if record.get("terminal") == terminal["address"]:
         pid = record.get("pid")
         return bool(isinstance(pid, int) and record.get("start") and
@@ -1331,7 +1333,7 @@ def main() -> int:
             if args:
                 os.environ["LANTERN_DESKTOP_STATE_DIR"] = args[0]
             state = state_dir()
-            record_start(state, command)
+            field.write_json(state / (command + "-start.json"), launch_identity())
             os.environ["LANTERN_VIEW_SCOPE"] = "local"
             record = field.read_json(state / "home.json", {})
             if record.get("pane"):

@@ -1028,9 +1028,13 @@ class DesktopTests(unittest.TestCase):
                     previous = start.read_bytes()
                     original = conf.read_text()
                     conf.write_text('HELPER_KATA_RUNTIME="lantern"\n')
-                    with self.assertRaises(RuntimeError):
+                    with patch.dict(os.environ, HC_TERMINAL_ID="t-failed"), self.assertRaises(RuntimeError):
                         desktop.chat()
                     self.assertEqual(start.read_bytes(), previous)
+                    terminal = dict(address="t-failed", created_ms=int(time.time() * 1000))
+                    with patch.object(desktop.runtime, "process_start", return_value=None):
+                        self.assertFalse(desktop.starting(terminal, state))
+                        self.assertTrue(desktop.starting(dict(terminal, address="t-new"), state))
                     conf.write_text(original)
                     for _ in range(2):
                         with self.assertRaisesRegex(RuntimeError, "project changed"):
