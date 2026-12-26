@@ -649,7 +649,7 @@ class DesktopTests(unittest.TestCase):
             "version --json": dict(version="v0.27.0"), "health --json": health,
             "projects show --json -- acme": project,
             "--project=acme list --status open --limit 1 --json": dict(issues=[]),
-            "--project=acme ready --limit 1 --json": dict(issues=[]),
+            "--project=acme ready --sort priority --limit 16 --json": dict(issues=[]),
             "--project=acme cron capabilities --json": caps,
             "--project=acme cron job list --json": dict(jobs=jobs, project_pause=None),
             active: dict(runs=running),
@@ -728,8 +728,11 @@ class DesktopTests(unittest.TestCase):
             chat = home.terminals["t1"] = dict(address="t1", state="live", created_ms=1, reported=True,
                 foreground=dict(name="codex", pid=os.getpid()), labels={"lantern.desktop": "home", "lantern.instance": instance}, status=dict(state="idle"))
             with self.subTest("healthy"):
-                check("daemon: ready", "open issues: empty", "ready issues: empty", "authority: local",
+                check("daemon: ready", "open issues: empty", "ready issues: empty", "priority", "authority: local",
                       "define: allowed", "observe: allowed", "Field Status: running", "chat: idle", "runs: none")
+            with patch.dict(replies, {"--project=acme ready --sort priority --limit 16 --json": "daemon_api_too_old",
+                                      "--project=acme ready --json": dict(issues=[])}):
+                check("ready issues: empty", "unlimited")
             original = conf.read_bytes()
             conf.write_bytes(original + b'HELPER_KATA_PROJECT_UID="previous"\n')
             check("project: changed", "skipped", ref=True)

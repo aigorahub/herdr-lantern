@@ -1344,6 +1344,8 @@ class MonitorTests(unittest.TestCase):
                 return self.command(argv, **kwargs)
             calls.append(argv)
             data = dict(issues=page, next_cursor="more") if argv[2] == "list" else dict(issues=ready)
+            if "--meta" in argv:
+                data = dict(issues=[])
             return subprocess.CompletedProcess(argv, 0, json.dumps(dict(data, kata_api_version=1)))
 
         world = self.desktop.World({}, dict(tabs=[], agents=[], workspaces=[]), {})
@@ -1355,7 +1357,10 @@ class MonitorTests(unittest.TestCase):
             output = status.refresh(self.state, reader, 5, NOW, False, schedules=[], project=feed.poll())
         prefix = ["kata", "--project=sample"]
         self.assertEqual(calls, [prefix + ["list", "--status", "open", "--sort", "created", "--limit", "100",
-                                           "--include-total", "--json"], prefix + ["ready", "--json"]])
+                                           "--include-total", "--json"],
+                                 prefix + ["ready", "--sort", "priority", "--limit", "16", "--json"],
+                                 prefix + ["list", "--status", "open", "--meta", "work.attention=needs-human", "--limit", "8", "--json"],
+                                 prefix + ["list", "--status", "open", "--meta", "work.attention=stuck", "--limit", "8", "--json"]])
         self.assertLess(output.index("SCHEDULES"), output.index("PROJECT"))
         self.assertLess(output.index("PROJECT"), output.index("IN MOTION"))
         header, *rows = output[output.index("PROJECT"):].split("\n\n")[0].splitlines()
@@ -1372,6 +1377,59 @@ class MonitorTests(unittest.TestCase):
         self.assertIn("schedule changed", self.read(schedules)[0])
         self.assertFalse(self.sent)
         self.assertIsNone(feed.poll())
+
+    def test_full_priority_page_and_older_kata(self):
+        import kata_runtime
+
+        def reply(**data):
+            return subprocess.CompletedProcess([], 0, json.dumps(dict(data, kata_api_version=1)))
+
+        health = reply(ok=True, selected=dict(kind="local", state="ready"))
+        issues = [dict(uid=str(i), short_id=f"ref{i}", title="Routine", priority=3) for i in range(16)]
+        opened = reply(issues=issues, total=16)
+        urgent = dict(uid="old", short_id="abcd", title="Urgent", priority=0)
+        with patch.object(subprocess, "run", side_effect=[health, opened, reply(issues=[urgent, *issues[:15]])]):
+            rows = kata_runtime.project_rows("sample", 5)
+            self.assertIn("17+ open · 16+ ready", rows[0])
+            self.assertIn("Urgent", rows[1])
+
+        promoted = dict(issues[9], priority=0)
+        with patch.object(subprocess, "run", side_effect=[
+                health, opened, reply(issues=[promoted, *issues[:9]])]):
+            self.assertIn("ref9", kata_runtime.project_rows("sample", 5)[1])
+
+        cleared = dict(uid="9", short_id="ref9", title="Routine")
+        with patch.object(subprocess, "run", side_effect=[
+                health, reply(issues=[promoted, *issues[:9]]), reply(issues=[*issues[:9], cleared])]):
+            self.assertNotIn("ref9", " ".join(kata_runtime.project_rows("sample", 5)))
+
+        question = dict(uid="q", short_id="ask1", title="Decision", blocked=True,
+                        metadata={"work.attention": "needs-human"})
+        stuck = dict(uid="s", short_id="hold", title="Waiting", blocked=True,
+                     metadata={"work.attention": "stuck"})
+        for queue in ([urgent], [urgent, *issues[:15]]):
+            with self.subTest(size=len(queue)), patch.object(subprocess, "run", side_effect=[
+                    health, reply(issues=issues, total=151), reply(issues=queue),
+                    reply(issues=[question]), reply(issues=[stuck])]):
+                rows = kata_runtime.project_rows("sample", 5)
+                self.assertIn("Decision", rows[1])
+                self.assertIn("Waiting", rows[2])
+                self.assertIn("Urgent", rows[3])
+
+        for error in (dict(code="daemon_api_too_old"), dict(kind="usage", message="unknown flag: --sort"),
+                      dict(code="permission_denied")):
+            failed = subprocess.CompletedProcess([], 2, "", json.dumps(dict(error=error)))
+            with self.subTest(error=error), patch.object(subprocess, "run", side_effect=[
+                    health, opened, failed, reply(issues=[*issues, urgent])]) as run:
+                if error.get("code") == "permission_denied":
+                    with self.assertRaises(kata_runtime.RequestFailed):
+                        kata_runtime.project_rows("sample", 5)
+                    self.assertEqual(run.call_count, 3)
+                    continue
+                rows = kata_runtime.project_rows("sample", 5)
+                self.assertEqual(run.call_args.args[0][-2:], ["ready", "--json"])
+                self.assertIn("17 ready", rows[0])
+                self.assertIn("Urgent", rows[1])
 
     def test_new_ready_issue_after_empty_list_and_narrow_project_header(self):
         import kata_runtime

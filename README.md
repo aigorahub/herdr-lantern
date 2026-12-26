@@ -242,7 +242,11 @@ Field Status shows PROJECT even with no agents seated. Every minute it
 counts open, ready and blocked issues and those that need you. A `+` means
 the count is a lower bound. Up to eight rows show issues that need you
 first, then parents, then ready work. Only ready work is sorted by priority.
-A partial ready list ranks only the returned issues.
+Lantern asks Kata for the first 16 ready issues by priority. A full page
+without a total shows `16+ ready`. With older clients or daemons, Lantern
+reads the full ready list and sorts locally. Run `lantern-app kata doctor`
+to see which query is in use. When the recent issue list is
+partial, Lantern also checks for older issues marked `needs-human` or `stuck`.
 If Kata stops answering, PROJECT shows `unknown` and the age of the last
 good rows.
 

@@ -220,6 +220,8 @@ class RequestFailed(ValueError):
         try:
             error = json.loads(result.stderr)["error"]
             self.code = error.get("code") or error.get("kind")
+            if self.code == "usage" and error.get("message") == "unknown flag: --sort":
+                self.code = "unknown_sort_flag"
         except (ValueError, TypeError, KeyError, AttributeError):
             self.code = None
         self.exit_code = result.returncode
@@ -391,23 +393,45 @@ def issues_by_uid(data, kata):
     return result
 
 
+READY_LIMIT = 16
+
+
+def ready_issues(kata):
+    try:
+        page = kata.read("ready", "--sort", "priority", "--limit", str(READY_LIMIT))
+        limit = READY_LIMIT
+    except RequestFailed as exc:
+        if exc.code not in ("daemon_api_too_old", "unknown_sort_flag"):
+            raise
+        # A limit without priority sorting can hide old urgent work.
+        page = kata.read("ready")
+        limit = None
+    return page, issues_by_uid(page, kata), limit
+
+
 def project_rows(project, timeout, uid=None):
     kata = Kata.local(project, timeout, uid)
     page = kata.read("list", "--status", "open", "--sort", "created", "--limit", "100", "--include-total")
     opened = issues_by_uid(page, kata)
-    ready_page = kata.read("ready")
-    ready = issues_by_uid(ready_page, kata)
+    ready_page, ready, limit = ready_issues(kata)
     ready_total = ready_page.get("total")
     ready_known = type(ready_total) is int and ready_total >= len(ready)
     ready_partial = (ready_page.get("complete") is False or ready_page.get("truncated")
-                     or ready_page.get("next_cursor") or (ready_known and ready_total > len(ready)))
+                     or ready_page.get("next_cursor") or (ready_known and ready_total > len(ready))
+                     or (not ready_known and limit is not None and len(ready) >= limit))
     ready_count = str(ready_total) if ready_known else str(len(ready)) + ("+" if ready_partial else "")
     total = page.get("total")
+    open_partial = (page.get("complete") is False or page.get("truncated") or page.get("next_cursor")
+                    or (type(total) is int and total > len(opened)))
+    # Old requests can be outside both the recent list and the priority page.
+    if open_partial:
+        for signal in ("needs-human", "stuck"):
+            requests = kata.read("list", "--status", "open", "--meta", "work.attention=" + signal, "--limit", "8")
+            opened.update(issues_by_uid(requests, kata))
     uids = opened.keys() | ready.keys()
     minimum = max(len(uids), ready_total if ready_known else 0)
     known = type(total) is int and total >= minimum
-    partial = (minimum > len(uids) or page.get("complete") is False or page.get("truncated") or page.get("next_cursor")
-               or (type(total) is int and total > len(opened)))
+    partial = open_partial or minimum > len(uids) or (not known and ready_partial)
     plus = "+" if partial else ""
     count = str(total) if known else f"{minimum}{plus}"
     blocked = attention = 0
@@ -438,7 +462,7 @@ def project_rows(project, timeout, uid=None):
         owner = field.kata_text(issue.get("owner"))
         if owner:
             parts.append(owner)
-        priority = issue.get("priority")
+        priority = ready.get(uid, {}).get("priority")
         if type(priority) is not int or priority not in range(5):
             priority = 5
         group = 0 if needs else 1 if children else 2
