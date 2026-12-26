@@ -2168,6 +2168,85 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(len(self.sent), 1)
         self.assertIn(due["uid"], self.sent[0])
 
+    def test_retries_from_last_minute_leave_time_for_the_last_due_job(self):
+        self.jobs.clear()
+        self.now = 1797256742
+        feed = status.ScheduleFeed(lambda: self.read(feed), lambda: self.now)
+        for minute in (5, 6, 7, 0):
+            job = self.schedule(dict(kind="cron", cron=f"{minute} 14 * * *", timezone="UTC"),
+                                fires=[f"2026-12-14T14:0{minute}:00Z", f"2026-12-15T14:0{minute}:00Z"])
+        clock = 0
+
+        def slow(argv, **kwargs):
+            nonlocal clock
+            if argv[3:5] == ["job", "next"]:
+                clock += min(1.6, kwargs["timeout"])
+                if kwargs["timeout"] < 1.6:
+                    raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+            return self.command(argv, **kwargs)
+
+        with patch("time.monotonic", side_effect=lambda: clock), patch.object(subprocess, "run", slow):
+            self.read(feed)
+            self.now += 60
+            # The readout kept polling between the two minute boundaries.
+            feed.last_poll = self.now
+            feed.poll()
+            feed.worker.join(3)
+            self.assertFalse(self.sent)
+            self.now += 5
+            feed.poll()
+            feed.worker.join(3)
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn(job["uid"], self.sent[0])
+
+    def test_deferred_retry_does_not_revive_a_busy_monitor(self):
+        def slow(argv, **kwargs):
+            nonlocal clock
+            if argv[3:5] == ["job", "next"] and argv[5] != self.monitor["uid"]:
+                attempts.append(argv[5])
+                clock += kwargs["timeout"] + .01
+                raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
+            return self.command(argv, **kwargs)
+
+        for state, reason in (("working", "home not idle"), ("done", "reports done"), ("idle", "waiting for report")):
+            with self.subTest(reason=reason):
+                self.jobs[:] = [self.monitor]
+                self.runs.clear()
+                self.now = 1797256742
+                if state == "idle":
+                    self.read()
+                self.sent.clear()
+                self.now += 60
+                feed = status.ScheduleFeed(lambda: self.read(feed), lambda: self.now)
+                feed.started -= 65
+                for _ in range(12):
+                    self.schedule(dict(kind="cron", cron="0 8 * * *", timezone="UTC"))
+                clock = 0
+                attempts = []
+                with patch("time.monotonic", side_effect=lambda: clock), patch.object(subprocess, "run", slow):
+                    with patch.dict(self.home, status=dict(state=state)):
+                        feed.update()
+                        self.assertIn(reason, feed.rows[0])
+                    if state == "idle":
+                        self.report()
+                    self.now += 5
+                    feed.poll()
+                    feed.worker.join(3)
+                self.assertFalse(self.sent)
+                self.assertEqual(len(attempts), 12)
+                self.assertEqual(len(set(attempts)), 12)
+
+    def test_duplicate_monitor_with_bad_time_blocks_both_before_and_after_admission(self):
+        duplicate = dict(self.monitor, uid="6" * 26, updated_at="2026-12-14T13:59:59")
+        self.jobs.append(duplicate)
+        self.assertTrue(all("more than one Lantern job" in row for row in self.read()))
+        self.assertFalse(self.runs or self.sent)
+        self.jobs.pop()
+        self.after_insert = lambda _: self.jobs.append(duplicate)
+        self.read()
+        self.assertFalse(self.sent)
+        self.assertEqual(next(iter(self.runs.values()))["summary"]["message"], "reason: not_delivered")
+
     def test_malformed_job_time_does_not_block_healthy_wakes_or_expiry(self):
         self.read()
         old = next(iter(self.runs))

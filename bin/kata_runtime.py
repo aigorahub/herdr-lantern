@@ -594,6 +594,10 @@ class Preview(NamedTuple):
         return next((t for t in self.times if t.timestamp() > after), None)
 
 
+def preview_key(kata, job, cutoff):
+    return kata.project_uid, job["definition"]["options"]["executor"], job["uid"], job["definition_event_uid"], cutoff
+
+
 def preview(kata, job, after, cutoff=None, cached=None, *, timeout=PREVIEW_TIMEOUT):
     uid = job["uid"]
     event = job["definition_event_uid"]
@@ -602,7 +606,7 @@ def preview(kata, job, after, cutoff=None, cached=None, *, timeout=PREVIEW_TIMEO
     zone = trigger.get("timezone") or "UTC"
     if once and zone == "Local":
         zone = "UTC"
-    key = (kata.project_uid, job["definition"]["options"]["executor"], uid, event, cutoff)
+    key = preview_key(kata, job, cutoff)
     # A one-time job has a fixed instant. For cron, keep the current minute and a future display time.
     if isinstance(cached, Preview) and cached.key == key and cached.start <= after:
         if once or cached.start == after or (after < cached.start + 3600 and cached.times[-1].timestamp() > after + 60):
@@ -722,6 +726,21 @@ def trust(state, args):
           "Approved locally. Verify the next time after resuming the job.")
 
 
+def timing_error(job, cutoff):
+    try:
+        if cutoff is not None:
+            if not isinstance(cutoff, dict) or cutoff.get("invalid"):
+                raise ValueError()
+            field.parse_schedule_time(cutoff.get("through")).timestamp()
+    except (ValueError, TypeError, OSError, OverflowError):
+        return "blocked: invalid discard cutoff"
+    try:
+        if "updated_at" in job:
+            field.parse_schedule_time(job["updated_at"]).timestamp()
+    except (ValueError, TypeError, OSError, OverflowError):
+        return "blocked: invalid job update time"
+
+
 def schedules(state, data, target, project_uid, legacy):
     approvals = field.read_json(state / "kata-schedules.json", {})
     monitors, specs, reasons = [], {}, {}
@@ -736,21 +755,6 @@ def schedules(state, data, target, project_uid, legacy):
             continue
         uid = job["uid"]
         trigger = definition["trigger"]
-        cutoff = (data.get("passovers") or {}).get(uid)
-        try:
-            if cutoff is not None:
-                if not isinstance(cutoff, dict) or cutoff.get("invalid"):
-                    raise ValueError()
-                field.parse_schedule_time(cutoff.get("through")).timestamp()
-        except (ValueError, TypeError, OSError, OverflowError):
-            reasons[uid] = "blocked: invalid discard cutoff"
-            continue
-        try:
-            if "updated_at" in job:
-                field.parse_schedule_time(job["updated_at"]).timestamp()
-        except (ValueError, TypeError, OSError, OverflowError):
-            reasons[uid] = "blocked: invalid job update time"
-            continue
         try:
             if (uid not in approvals and trigger["kind"] == "cron" and trigger["cron"] == "* * * * *"
                     and definition["action"].get("prompt") == "Check outstanding work"):
@@ -761,16 +765,22 @@ def schedules(state, data, target, project_uid, legacy):
                 if trigger.get("timezone") != "UTC":
                     raise Unsupported("monitor requires UTC")
                 monitors.append(job)
-                continue
-            spec = supported(job, target)
-            if uid not in approvals:
-                raise Unsupported("not confirmed in this Lantern")
-            if approvals[uid]["fingerprint"] != fingerprint(job, project_uid):
-                raise Unsupported("changed outside this Lantern")
-            specs[uid] = spec
+            else:
+                spec = supported(job, target)
+                if uid not in approvals:
+                    raise Unsupported("not confirmed in this Lantern")
+                if approvals[uid]["fingerprint"] != fingerprint(job, project_uid):
+                    raise Unsupported("changed outside this Lantern")
+                specs[uid] = spec
         except Unsupported as exc:
             reasons[uid] = "unsupported: " + str(exc)
-    monitor = monitors[0] if len(monitors) == 1 else None
+            continue
+        # Count matching monitors before excluding those with invalid timestamps.
+        error = timing_error(job, (data.get("passovers") or {}).get(uid))
+        if error:
+            reasons[uid] = error
+            specs.pop(uid, None)
+    monitor = monitors[0] if len(monitors) == 1 and monitors[0]["uid"] not in reasons else None
     if len(monitors) > 1:
         for job in monitors:
             reasons[job["uid"]] = "more than one Lantern job"
@@ -798,41 +808,46 @@ def timings(kata, state, data, target, legacy, feed, *, paused=False, recheck=Fa
             spec = preview(kata, job, after, through, previous.get(uid), timeout=0)
             if spec is None:
                 reasons[uid] = PREVIEW_BLOCK
-                pending[uid] = job, through
+                pending[preview_key(kata, job, through)] = job, through
                 continue
         feed.specs[uid] = spec
     if recheck:
         return ""
 
-    # Try unserved jobs before retries, including a stalled monitor. Break ties in favor of the monitor and reminders.
+    # Keep retry order across minutes. In this minute, only revisit jobs we had no time to try.
     tried = feed.preview_attempts
-    feed.preview_attempts = {uid: tried[uid] for uid in pending if uid in tried}
+    feed.preview_attempts = {key: tried[key] for key in pending if key in tried}
+    if feed.due:
+        for key, (_, minute) in feed.preview_attempts.items():
+            if minute == feed.due:
+                del pending[key]
 
-    def priority(uid):
-        job, _ = pending[uid]
-        return tried.get(uid, -1), job is not monitor, job["definition"]["trigger"]["kind"] != "once"
+    def priority(key):
+        job, _ = pending[key]
+        order = tried[key][0] if key in tried else -1
+        return order, job is not monitor, job["definition"]["trigger"]["kind"] != "once"
 
     # Reserve most of the poll for sweep and dispatch. Keep each share usable even for a long queue.
     deadline = time.monotonic() + min(5, kata.remaining() / 3)
-    for index, uid in enumerate(sorted(pending, key=priority)):
+    for index, key in enumerate(sorted(pending, key=priority)):
         now = time.monotonic()
         remaining = deadline - now
         if remaining <= 0 or (index and remaining < 0.5):
-            # Give untried jobs a turn this minute without continually polling failed previews.
-            feed.deferred = feed.due is not None and uid not in tried
+            feed.deferred = feed.due is not None
             break
-        job, through = pending[uid]
+        job, through = pending[key]
+        uid = job["uid"]
         # Split the first pass. A retry may need longer than its original share to finish.
         timeout = remaining
-        if job is not monitor and uid not in tried:
+        if job is not monitor and key not in tried:
             timeout = max(0.5, remaining / (len(pending) - index))
         spec = preview(kata, job, after, through, timeout=min(timeout, remaining))
         if spec is None:
             # A retry cut short by earlier jobs keeps its place for the next poll.
-            if uid not in tried or not index or remaining >= PREVIEW_TIMEOUT:
-                feed.preview_attempts[uid] = now
+            order = tried[key][0] if key in tried and index and remaining < PREVIEW_TIMEOUT else now
+            feed.preview_attempts[key] = order, feed.due
         else:
-            feed.preview_attempts.pop(uid, None)
+            feed.preview_attempts.pop(key, None)
             feed.specs[uid] = spec
             del reasons[uid]
     return ""
@@ -859,6 +874,8 @@ def candidate(kata, data, target, feed):
     choices = []
     for job in data["jobs"]:
         uid = job["uid"]
+        if job is feed.monitor and feed.checked_monitor == (uid, feed.due):
+            continue
         instant = due_instant(data, feed, job)
         if instant is None:
             continue
@@ -1100,6 +1117,9 @@ def deliver(kata, state, data, target, feed):
         key, job, instant = candidate(kata, data, target, feed)
     # Only one choice can be the monitor. Any additional choice is a due user job.
     queued = feed.pending or (job is not None and job is not monitor)
+    # Another job's deferred preview is not a second chance for a monitor already checked alone.
+    if feed.deferred and job is not None and not queued:
+        feed.checked_monitor = job["uid"], due
     if sweep(kata, target, project_uid, data, state):
         feed.pending = queued
         return "waiting for report"
