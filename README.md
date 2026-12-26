@@ -245,7 +245,7 @@ first, then parents, then ready work. Only ready work is sorted by priority.
 Lantern asks Kata for the first 16 ready issues by priority. A full page
 without a total shows `16+ ready`. With older clients or daemons, Lantern
 reads the full ready list and sorts locally. Run `lantern-app kata doctor`
-to see which query is in use. When both the recent and priority lists are
+to see which query is in use. When the recent issue list is
 partial, Lantern also checks for older issues marked `needs-human` or `stuck`.
 If Kata stops answering, PROJECT shows `unknown` and the age of the last
 good rows.

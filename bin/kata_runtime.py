@@ -424,7 +424,7 @@ def project_rows(project, timeout, uid=None):
     open_partial = (page.get("complete") is False or page.get("truncated") or page.get("next_cursor")
                     or (type(total) is int and total > len(opened)))
     # Old requests can be outside both the recent list and the priority page.
-    if open_partial and ready_partial and limit:
+    if open_partial:
         for signal in ("needs-human", "stuck"):
             requests = kata.read("list", "--status", "open", "--meta", "work.attention=" + signal, "--limit", "8")
             opened.update(issues_by_uid(requests, kata))
@@ -462,7 +462,7 @@ def project_rows(project, timeout, uid=None):
         owner = field.kata_text(issue.get("owner"))
         if owner:
             parts.append(owner)
-        priority = issue.get("priority")
+        priority = ready.get(uid, {}).get("priority")
         if type(priority) is not int or priority not in range(5):
             priority = 5
         group = 0 if needs else 1 if children else 2
