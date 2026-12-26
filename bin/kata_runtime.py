@@ -57,7 +57,7 @@ def installed():
         return False
 
 
-def bind(state: Path, project: str, expected_uid=None) -> str:
+def bind(state: Path, project: str, expected_uid=None) -> dict:
     project_uid = Kata.local(project, 5).resolve_project()
     if expected_uid and expected_uid != project_uid:
         raise RuntimeError("Kata project changed. Verify it and run lantern-app kata on again.")
@@ -66,16 +66,13 @@ def bind(state: Path, project: str, expected_uid=None) -> str:
     if not path.exists():
         field.write_json(path, {"target": "lantern-" + secrets.token_hex(16)})
     target = field.read_json(path, {})["target"]
-    start = field.read_json(state / "chat-start.json", {})
-    address = start.get("terminal")
+    address = os.environ.get("HC_TERMINAL_ID")
     if not address or "/" in address or address.startswith("-"):
         raise RuntimeError("The Lantern monitor needs a local HC_TERMINAL_ID")
     terminal = json.loads(desktop.run([executable("hc"), "get", "--json", address]))
     if terminal["address"] != address or terminal["state"] != "live" or not terminal["created_ms"]:
         raise RuntimeError("Cannot identify the Lantern chat")
-    start.update(project=project, project_uid=project_uid, target=target, created_ms=terminal["created_ms"])
-    field.write_json(state / "chat-start.json", start)
-    return target
+    return dict(project=project, project_uid=project_uid, target=target, created_ms=terminal["created_ms"])
 
 
 def configured(path, *, tracked=False):
@@ -544,12 +541,11 @@ def recover(conf, state):
             claim = f"claimed by {field.kata_text(issue['owner'])} " + (
                 "until " + field.schedule_time(expires) + " ET" if live else "without expiry")
         gated = issue.get("blocked") is True
+        parent = "lantern-parent" in (issue.get("labels") or ())
         if claimed:
             # Claims carry an actor, not a session (kenn-io/kata#2638), so a matching name proves nothing.
             step = "leave it until the claim is released or expires, even if the name is yours"
-        elif not progress and "lantern-parent" in (issue.get("labels") or ()):
-            step = "check the planned assignments and link the missing children"
-        elif (signal == "needs-human" and not gated and not progress
+        elif (signal == "needs-human" and not gated and not progress and not parent
               and meta.get("work.attention_msg") == "claim expired without hand-off"):
             step = "check the previous agent has stopped before asking Lantern to take it again"
         elif signal == "needs-human":
@@ -559,6 +555,8 @@ def recover(conf, state):
         elif progress:
             step = ("check the open children" if issue["child_counts"]["open"]
                     else "verify every child closed as done before closing the parent")
+        elif parent:
+            step = "check the planned assignments and link the missing children"
         else:
             step = "ask Lantern to take it"
         parts = [f"{field.kata_text(issue['short_id'])}  {field.kata_text(issue['title'])}",

@@ -703,7 +703,15 @@ def chat() -> int | None:
     preferences = config_dir().resolve()
     config = read_config(preferences / "helper.conf")
     state = state_dir()
-    record_start(state, "chat", config)
+    binding = {}
+    mode = config.get("HELPER_KATA_RUNTIME", "")
+    if mode:
+        if mode != "lantern" or not config.get("HELPER_KATA_PROJECT", "").strip():
+            raise RuntimeError('HELPER_KATA_RUNTIME must be empty or "lantern" with a Kata project')
+        import kata_runtime
+        binding = kata_runtime.bind(state, config["HELPER_KATA_PROJECT"], kata_runtime.project_binding(state, config))
+    # Keep the previous project ID until the new chat has a verified binding.
+    record_start(state, "chat", config, binding)
     work = runtime.private_dir(state / "workdir")
     prompt = (ROOT / "desktop-prompt.md").read_text(encoding="utf-8")
     prompt += "\nSaved settings: " + json.dumps({k: v for k, v in config.items()
@@ -713,12 +721,8 @@ def chat() -> int | None:
     prompt += f"\nSaved Codex reset helper: {ROOT / 'bin/codex_resets.py'}\n"
     prompt += "\n" + (ROOT / "guidance.md").read_text(encoding="utf-8") + "\n"
     prompt += "\n" + (ROOT / "manager-duty.md").read_text(encoding="utf-8") + "\n"
-    mode = config.get("HELPER_KATA_RUNTIME", "")
     if mode:
-        if mode != "lantern" or not config.get("HELPER_KATA_PROJECT", "").strip():
-            raise RuntimeError('HELPER_KATA_RUNTIME must be empty or "lantern" with a Kata project')
-        import kata_runtime
-        target = kata_runtime.bind(state, config["HELPER_KATA_PROJECT"], config.get("HELPER_KATA_PROJECT_UID"))
+        target = binding["target"]
         os.environ["KATA_CLOSE_TRANSCRIPT_ENABLED"] = "false"
         os.environ["LANTERN_MONITOR_PROMPT"] = str(ROOT / "kata-runtime.md")
         prompt += "\n" + (ROOT / "kata-runtime.md").read_text(encoding="utf-8")
@@ -789,10 +793,11 @@ def active_helper(terminal: dict, config: dict, binary: str | None = None) -> bo
     return str(Path(__file__).resolve()) in argv and "chat" in argv
 
 
-def record_start(state: Path, role: str, config=None) -> None:
+def record_start(state: Path, role: str, config=None, binding=None) -> None:
     record = {"terminal": os.environ.get("HC_TERMINAL_ID"), "pid": os.getpid(), "start": runtime.process_start(os.getpid())}
     if role == "chat":
         record["kata"] = kata_settings(config or {})
+        record.update(binding or {})
     field.write_json(state / (role + "-start.json"), record)
 
 

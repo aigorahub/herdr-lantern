@@ -907,6 +907,16 @@ class DesktopTests(unittest.TestCase):
             output = self.kata("recover")
             self.assertIn("planned assignments", output)
             self.assertNotIn("ask Lantern to take it", output)
+            parent = page["issues"][0]
+            for attention in ("stuck", "needs-human"):
+                parent["metadata"] = {"work.attention": attention}
+                output = self.kata("recover")
+                self.assertIn("clear what blocks" if attention == "stuck" else "needs your decision", output)
+                self.assertNotIn("link the missing", output)
+            parent["metadata"]["work.attention_msg"] = "claim expired without hand-off"
+            self.assertNotIn("take it again", self.kata("recover"))
+            parent.update(blocked=True, metadata={})
+            self.assertIn("clear what blocks", self.kata("recover"))
 
     def test_desktop_prompt_includes_manager_rules_with_or_without_kata(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -1012,6 +1022,24 @@ class DesktopTests(unittest.TestCase):
                     self.assertNotEqual(target, wake["target"])
                     desktop.chat()
                     self.assertIn(wake["target"], execute.call_args.args[1][1])
+                    # Recreating a project under the same name must not rebind the new chat.
+                    start = state / "chat-start.json"
+                    desktop.field.write_json(start, dict(desktop.read_state(start), project_uid="previous"))
+                    previous = start.read_bytes()
+                    original = conf.read_text()
+                    conf.write_text('HELPER_KATA_RUNTIME="lantern"\n')
+                    with self.assertRaises(RuntimeError):
+                        desktop.chat()
+                    self.assertEqual(start.read_bytes(), previous)
+                    conf.write_text(original)
+                    for _ in range(2):
+                        with self.assertRaisesRegex(RuntimeError, "project changed"):
+                            desktop.chat()
+                        self.assertEqual(start.read_bytes(), previous)
+                        self.assertIn("project changed", self.kata("recover", code=1))
+                    conf.write_text(conf.read_text() + 'HELPER_KATA_PROJECT_UID="p"\n')
+                    desktop.chat()
+                    self.assertEqual(desktop.read_state(start)["project_uid"], "p")
                 conf.write_text("")
                 desktop.chat()
                 self.assertNotIn("target", json.loads((state / "chat-start.json").read_text()))
