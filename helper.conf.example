@@ -56,7 +56,8 @@ HELPER_KATA_PROJECT=""
 # Older plugins reject the new keys even when empty. Upgrade or use a separate config.
 # Exit the helper and run lantern-app open after switching. Check lantern-app kata status.
 # Wakes need Field Status open and the foreground helper reporting idle.
-# Named zones on Windows need Python tzdata. Use lantern-app kata off to clear settings.
+# The monitor, cron and one-time wakes need kata cron job next (Kata 0.28.0).
+# Use lantern-app kata off to clear settings.
 # HELPER_KATA_RUNTIME=""
 
 # In Kata record mode, show requests for this exact actor or actor/teammate

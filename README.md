@@ -272,15 +272,22 @@ failed on the next check and appears under IMPORTANT. An uncertain send
 is never retried. SCHEDULES shows the next check in ET or a reason it
 cannot run.
 
-You can also ask the chat to check open PRs every weekday at 9 in a
-specified time zone, daily, on selected weekdays, once, or at intervals of
-at least a minute. Lantern keeps your request locally and checks the job
-against its local definition before enabling it. Changes to the time or
-prompt need fresh confirmation.
-SCHEDULES shows the next clock time in the job’s zone. On Windows, install
-Python’s `tzdata` package for named time zones. Jobs due together take turns
-as the chat reports back. Anything still waiting at minute end is skipped.
+You can also ask for a one-time check or a cron schedule, such as checking
+open PRs every weekday at 9 in New York. Give an explicit time zone.
+Lantern keeps your request locally and checks the disabled job against
+the definition you approved. Changes to the time or prompt need fresh
+confirmation. After resume, SCHEDULES shows the next clock time in the
+job’s zone. Jobs due together take turns as the chat reports back.
+Anything still waiting at minute end is skipped.
 Use a dedicated project without another adapter such as herdr-kata.
+
+The monitor, cron and one-time wakes require `kata cron job next` (tested
+with Kata 0.28.0 and a local `cron_v1` daemon). Kata handles calendar
+and daylight-saving rules. Field Status caches up to 60 cron times for at
+most an hour. It keeps the fixed time of a one-time job and rechecks each
+job’s definition event and discard cutoff on every poll. An unavailable or mismatched preview blocks that wake.
+Kata 0.28.0 cannot preview adapter intervals. For elapsed timers of at
+least 60 seconds, Lantern counts from job creation and skips missed ticks.
 
 “Wake my chat to check open PRs” needs an idle chat. “Create a task under
 ab12 to review open PRs every weekday at 9 in New York” works even with

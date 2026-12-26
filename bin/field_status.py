@@ -683,17 +683,17 @@ def tracked_chat(state_dir: Path, binary: str) -> bool:
         return False
 
 
-def next_time(spec, trigger):
-    import kata_runtime
+def next_time(spec, trigger, *, monitor=False):
     now = time.time()
-    instant = kata_runtime.next_after(spec, now)
-    if instant is None:
+    local = spec.next_after(now)
+    if local is None:
         return "no later time"
+    if monitor:
+        return "next " + eastern(local).strftime("%H:%M ET")
     if trigger["kind"] == "cron":
-        local = datetime.fromtimestamp(instant, spec[0])
-        pattern = "%a %b %d %H:%M" if instant - now >= 6 * 86400 else "%a %H:%M"
+        pattern = "%a %b %d %H:%M" if local.timestamp() - now >= 6 * 86400 else "%a %H:%M"
         return "next " + local.strftime(pattern) + " " + kata_text(trigger["timezone"])
-    return "next " + schedule_time(datetime.fromtimestamp(instant, timezone.utc).isoformat()) + " ET"
+    return "next " + schedule_time(local.isoformat()) + " ET"
 
 
 def kata_display(state_dir: Path, binary: str) -> tuple[str | None, bool | None, str, str]:
@@ -759,13 +759,15 @@ def kata_schedules(state_dir: Path, binary: str, timeout: float, feed=None) -> l
     project, runtime, address, uid = kata_display(state_dir, binary)
     if feed:
         feed.observe(project, runtime, address, uid)
+        if not project or not runtime:
+            feed.specs.clear()
     if runtime is None:
         return ["invalid Kata settings: check HELPER_KATA_RUNTIME and HELPER_KATA_PROJECT"]
     if project is None:
         return ["unknown: Kata did not answer"] if runtime else None
     if feed:
         feed.runtime = runtime
-        feed.pending = False
+        feed.pending = feed.deferred = False
     if not project:
         if feed:
             feed.alerts = []
@@ -779,6 +781,7 @@ def kata_schedules(state_dir: Path, binary: str, timeout: float, feed=None) -> l
         if target:
             block = kata_runtime.tick(kata, state_dir, data, target, feed)
         elif feed and feed.runtime:
+            feed.specs.clear()
             block = "restart the Lantern chat"
         rows = ["Project paused"] if data.get("project_pause") is not None else []
         if block and not target:
@@ -810,22 +813,26 @@ def kata_schedules(state_dir: Path, binary: str, timeout: float, feed=None) -> l
                     detail = "unassigned"
                 elif options["executor"] != target:
                     detail = "runs on another Lantern"
+                elif block == kata_runtime.CHECKING:
+                    detail = "blocked: " + block
                 elif job["uid"] in feed.reasons:
                     detail = kata_text(feed.reasons[job["uid"]])
                 elif job["uid"] in feed.specs:
-                    detail = next_time(feed.specs[job["uid"]], definition["trigger"])
+                    detail = next_time(feed.specs[job["uid"]], definition["trigger"], monitor=job is feed.monitor)
                     if block:
                         detail += " · blocked: " + block
                 elif block:
                     detail = "blocked: " + block
-                else:
-                    detail = "next " + eastern(datetime.now(timezone.utc) + timedelta(minutes=1)).strftime("%H:%M ET")
             suffix = f" · {detail}" if detail else ""
             rows.append(f"{kata_text(job['name'])} · {kata_text(schedule)}{suffix} · {last}")
         if feed:
             feed.alerts = kata_runtime.alerts(kata, target) if target else []
         return rows
-    except (OSError, RuntimeError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError, OverflowError):
+    except (OSError, RuntimeError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError, OverflowError) as exc:
+        # A read can time out before admission. The retry checks the project, event
+        # and discard cutoff again before reusing a verified preview.
+        if feed and not (feed.pending and isinstance(exc, (kata_runtime.DeadlineExpired, subprocess.TimeoutExpired))):
+            feed.specs.clear()
         return ["unknown: Kata did not answer"]
 
 
@@ -957,13 +964,17 @@ class ScheduleFeed(MinuteFeed):
         self.read = read
         self.projects = None
         self.inbox = None
-        self.runtime = self.pending = False
+        self.runtime = self.pending = self.deferred = False
         self.specs = {}
+        self.monitor = None
+        self.preview_attempts = {}
+        self.short_poll = None
+        self.checked_monitor = None
         self.reasons = {}
         self.alerts = []
         self.due = None
         self.last_poll = time.time()
-        self.started = self.last_poll
+        self.window_start = self.started = self.last_poll
         self.read_minute = int(self.started // 60)
 
     def observe(self, project, runtime, address, uid):
@@ -981,7 +992,7 @@ class ScheduleFeed(MinuteFeed):
             delay = (1 - wall) % 60 if self.runtime else 60
             if self.runtime and wall // 60 > self.read_minute:
                 delay = 0
-            self.next_read = self.now() + (min(delay, 5) if self.pending else delay)
+            self.next_read = self.now() + (min(delay, 5) if self.pending or self.deferred else delay)
 
     def poll(self) -> list[str] | None:
         wall = time.time()
@@ -994,7 +1005,9 @@ class ScheduleFeed(MinuteFeed):
 
     def start(self):
         minute = self.read_minute = int(self.last_poll // 60)
-        self.due = minute if minute * 60 > self.started else None
+        # A gap on the next poll must not change the window this worker is checking.
+        self.window_start = self.started
+        self.due = minute if minute * 60 > self.window_start else None
         super().start()
 
 
