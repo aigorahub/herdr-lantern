@@ -1421,7 +1421,8 @@ case "$1 $2" in
         printf '> %s\n' "$4" >>"$FAKE_PANE"
         exit 1
     fi
-    printf 'agent prompt %s\n' "$3"
+    shift 4
+    printf '<%s>' "$@"
     exit 0
     ;;
 "agent read")
@@ -1446,6 +1447,14 @@ chmod +x "$fake_prompt/herdr"
 export HERDR_REAL="$fake_prompt/herdr"
 export HERDR_HELPER_OK=1
 export FAKE_PANE="$fake_prompt/pane.txt"
+out=$(sh "$root/bin/herdr" agent prompt w1:p1 "hello there" --timeout 600000) ||
+    fail "prompt with a timeout should succeed"
+[ "$out" = '<--timeout><600000><--wait>' ] ||
+    fail "prompt should add only --wait to an explicit timeout (got $out)"
+out=$(sh "$root/bin/herdr" agent prompt w1:p1 "hello there" --timeout=600000) ||
+    fail "prompt with an inline timeout should succeed"
+[ "$out" = '<--timeout=600000><--wait>' ] ||
+    fail "prompt should keep the inline timeout without adding a default (got $out)"
 : >"$FAKE_PANE"
 if FAKE_READ_FAIL=1 sh "$root/bin/herdr" agent prompt w1:p1 "verify once" >/dev/null 2>&1; then
     fail "unreadable post-send pane accepted as delivery"
