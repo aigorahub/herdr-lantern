@@ -210,6 +210,7 @@ def read_claude_usage() -> ClaudeUsage:
         return ClaudeUsage([], "usage read reported an error")
     if "subtype" in payload and payload["subtype"] != "success":
         return ClaudeUsage([], "usage read returned an unsuccessful result")
+    result = result.replace("\r\n", "\n")
     buckets = []
     limit = re.search(r"hit your\s+(.+?)\s+limit(?:[^\n]*?resets\s+([^\n]+))?", result, re.IGNORECASE)
     if limit:

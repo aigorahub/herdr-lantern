@@ -526,6 +526,13 @@ claude-opus-5-5-high-fast - Claude Opus 5.5 1M High Fast
         self.assertEqual((code, payload["available"], payload["quota"]), (3, False, "unavailable"))
         self.assertIn("Dec 25 at 6am (UTC)", payload["reason"])
 
+    def test_claude_exhausted_session_without_reset_on_crlf(self):
+        usage = json.dumps({"result": "Current session: 100% used\r\nCurrent week (all models): 20% used\r\n"
+                            "Current week (Fable): 10% used"})
+        with patch.object(preflight, "run", side_effect=self.claude_run(usage)):
+            code, payload = self.check("claude", "claude-fable-5-1", "high")
+        self.assertEqual((code, payload["available"], payload["quota"]), (3, False, "unavailable"))
+
     def test_claude_exhausted_bucket_keeps_substitute(self):
         usage = json.dumps({
             "result": "Current session: 12% used\nCurrent week (Fable): 100% used - resets Aug 23 at 4:59am",
