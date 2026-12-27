@@ -2569,29 +2569,66 @@ with Readout(horizontal=True) as r:
                 self.assertEqual(output.splitlines()[2].split()[1:3], ["--", week])
                 self.assertNotIn("Limits unavailable", output)
 
-    def test_invalid_usage_preferences_keep_the_table_and_name_the_file(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary); server = {"key": "server", "lifetime": "one"}
-            collector = usage.Collector(root / "state", root / "shared", "herdr", server)
-            preferences = root / "shared/usage-preferences.json"
-            preferences.write_text('{"excluded_providers": ["codex"],}', encoding="utf-8")
-            try:
-                with patch.object(runtime, "server_identity", return_value=server), \
-                        patch.object(field, "snapshot", return_value=([{"tab_id": "a"}], [
-                            {"agent": "codex", "tab_id": "a", "pane_id": "p"}], [])), \
-                        patch.object(usage, "verified_scope", return_value={"key": "k", "provider": "codex"}):
-                    collector.scan()
-                    collector.cache["k"] = {"state": "Measured", "result": measured()}
-                    output = usage.render(collector.write(), now=1800000030, width=120)
-                    self.assertIn("79%", output)
-                    self.assertIn("usage-preferences.json is not valid JSON (line 1, column ", output)
-                    self.assertIn("Using default preferences.", output)
-                    self.assertNotIn("Herdr scan failed", output)
-                    field.write_json(preferences, {})
-                    collector.scan()
-                    self.assertNotIn("usage-preferences.json", usage.render(collector.write(), now=1800000030))
-            finally:
-                collector.close()
+        def reading(account, name, window):
+            row = sources.parse_codex({"type": "chatgpt"}, {
+                "accountId": account, "rateLimits": {"primary": window, "limitId": "codex", "limitName": name}},
+                1800000000)
+            return dict(row, state="Measured")
+
+        def table(*rows):
+            return usage.render({"rows": list(rows)}, now=1800000030, width=88, zone=timezone.utc)
+
+        # A limit's name must not move it out of the column its duration puts it in.
+        for name, minutes, columns, month in (("Monthly Pro", 300, ["70%", "--"], False),
+                                              ("Weekly Pro", 300, ["70%", "--"], False),
+                                              ("Weekly Pro", 43200, ["--", "--"], True)):
+            with self.subTest(name=name, minutes=minutes):
+                output = table(reading("a", name, {"usedPercent": 30, "windowDurationMins": minutes}))
+                self.assertEqual(output.splitlines()[2].split()[1:3], columns)
+                self.assertEqual("OpenAI: 70% month left" in output, month)
+        # Tied logins that reset at different times on one day still differ.
+        output = table(reading("a", None, monthly), reading("b", None, dict(monthly, resetsAt=reset + 3600)))
+        self.assertIn("OpenAI: 0% month left; resets Varies.", output)
+
+    def test_invalid_usage_preferences_keep_the_table_and_pause_requests(self):
+        syntax, shape = "is invalid at line 1, column ", "must be a JSON object in valid UTF-8."
+        cases = (("trailing comma", b'{"excluded_providers": ["private-marker"],} \x1b[2J', syntax),
+                 ("array", b'["private-marker", "\\u001b[2J"]', shape),
+                 ("UTF-16", '{"private-marker": []}'.encode("utf-16"), shape))
+        for case, content, problem in cases:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary); server = {"key": "server", "lifetime": "one"}
+                collector = usage.Collector(root / "state", root / "shared", "herdr", server)
+                preferences = root / "shared/usage-preferences.json"
+                try:
+                    with patch.object(runtime, "server_identity", return_value=server), \
+                            patch.object(field, "snapshot", return_value=([{"tab_id": "a"}], [
+                                {"agent": "codex", "tab_id": "a", "pane_id": "p"}], [])), \
+                            patch.object(usage, "verified_scope", return_value={"key": "k", "provider": "codex"}), \
+                            patch.object(sources, "fetch", return_value=measured()):
+                        collector.scan()
+                        collector.cache["k"] = {"state": "Measured", "result": measured()}
+                        preferences.write_bytes(content)
+                        collector.scan()
+                        collector.schedule(force=True)
+                        self.assertEqual(collector.pending, {})
+                        snapshot = collector.write()
+                        warning = snapshot["preferences_error"]
+                        self.assertIn("usage-preferences.json " + problem, warning)
+                        self.assertIn("Usage requests are paused until you fix it.", warning)
+                        for private in (temporary, "private-marker", "\x1b"):
+                            self.assertNotIn(private, warning)
+                        output = usage.render(snapshot, now=1800000030, width=120)
+                        self.assertIn(warning, output)
+                        self.assertIn("79%", output)
+                        self.assertNotIn("Herdr scan failed", output)
+                        field.write_json(preferences, {})
+                        collector.scan()
+                        collector.schedule(force=True)
+                        self.assertEqual(list(collector.pending), ["k"])
+                        self.assertNotIn("usage-preferences.json", usage.render(collector.write(), now=1800000030))
+                finally:
+                    collector.close()
 
     def test_refresh_without_a_reading_says_how_to_get_one(self):
         server = {"key": "server", "lifetime": "two"}

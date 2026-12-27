@@ -240,10 +240,15 @@ class Collector:
         try:
             preferences = field.read_json(self.shared / "usage-preferences.json", {})
             self.preferences_error = None
+        # The stored warning must not quote the file or its path, so no exception text goes in it.
         except json.JSONDecodeError as exc:
             preferences = {}
-            self.preferences_error = (f"usage-preferences.json is not valid JSON (line {exc.lineno}, "
-                                      f"column {exc.colno}). Using default preferences.")
+            self.preferences_error = (f"usage-preferences.json is invalid at line {exc.lineno}, column {exc.colno}. "
+                                      "Usage requests are paused until you fix it.")
+        except ValueError:
+            preferences = {}
+            self.preferences_error = ("usage-preferences.json must be a JSON object in valid UTF-8. "
+                                      "Usage requests are paused until you fix it.")
         def providers(key: str) -> set[str]:
             values = preferences.get(key, []) if isinstance(preferences, dict) else []
             return {v for v in values if isinstance(v, str)} if isinstance(values, list) else set()
@@ -482,7 +487,8 @@ class Collector:
         return runtime.digest([self.server, key, tabs, self.epochs.get(key, 0)])
 
     def schedule(self, force: bool = False) -> None:
-        if not self.validated or self.scan_error:
+        # An unreadable preferences file hides which services are excluded.
+        if not self.validated or self.scan_error or self.preferences_error:
             return
         busy = {self.cache.get(key, {}).get("result", {}).get("account") or key for key in self.pending}
         provider_busy = {}
@@ -661,12 +667,16 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
     def period(value: dict) -> str | None:
         minutes = value.get("minutes")
         label = str(value.get("label", "")).lower()
-        if minutes == 10080 or "week" in label:
-            return "week"
-        if minutes == 43200 or "month" in label:
+        # A limit's name can mention another period, so a known duration decides first.
+        if minutes == 43200:
             return "month"
-        if (isinstance(minutes, (int, float)) and 0 < minutes < 1440
-                or any(term in label for term in ("session", "5 hours", "5h"))
+        if minutes == 10080:
+            return "week"
+        if isinstance(minutes, (int, float)) and 0 < minutes < 1440:
+            return "session"
+        if "week" in label:
+            return "week"
+        if (any(term in label for term in ("session", "5 hours", "5h"))
                 or minutes is None and str(value.get("id", "")).endswith("primary")):
             return "session"
         return None
@@ -702,12 +712,6 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
         if not saved or saved["stale"] or not saved["count"] or not saved["known"]:
             return "--"
         return day(saved["expires_at"]) if saved["expires_at"] else "No expiry"
-
-    def reset_date(resets: set) -> str:
-        if not resets or None in resets or any(value <= now for value in resets):
-            return "--"
-        dates = {day(value) for value in resets}
-        return dates.pop() if len(dates) == 1 else "Varies"
 
     def reset_note(name: str, saved: dict) -> str:
         count = saved["count"]
@@ -750,6 +754,15 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
                         selected[label] = (value, outdated, {reset})
                     elif value["remaining"] == previous[0]["remaining"]:
                         selected[label] = (previous[0], previous[1] or outdated, previous[2] | {reset})
+        # The table has no month column, so a monthly limit gets its own line.
+        if "month" in selected:
+            value, outdated, resets = selected["month"]
+            stale = stale or outdated
+            left, _ = allowance(value, outdated)
+            reset = reset_time(resets)
+            if reset not in ("--", "Varies"):
+                reset = day(next(iter(resets)))  # A weekday would not say which week of the month.
+            infos.append(f"{name}: {left} month left; resets {reset}.")
         label = name
         if pooled and len(name) > pool_widths[0]:
             label = "TC Cdx" if name == "TC Codex" else "TC Cld"
@@ -785,12 +798,6 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
                 left, _ = allowance(value, outdated)
                 reset = reset_time(resets)
                 infos.append(f"Claude {label}: {left} week left; resets {reset}.")
-        # The table has no month column, so a monthly limit gets its own line.
-        if "month" in selected:
-            value, outdated, resets = selected["month"]
-            stale = stale or outdated
-            left, _ = allowance(value, outdated)
-            infos.append(f"{name}: {left} month left; resets {reset_date(resets)}.")
         saved = saved_by_service[name]
         stale = stale or bool(saved and saved["stale"])
         if reset_columns:
