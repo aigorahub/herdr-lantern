@@ -680,6 +680,18 @@ class FieldStatusTests(unittest.TestCase):
             self.assertEqual(status.notes(state_dir)["important"], {})
             self.assertNotIn("review_gates", json.loads(path.read_text(encoding="utf-8")))
 
+    def test_unrelated_note_write_keeps_gates_with_taken_important_ids(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "field-status-notes.json"
+            status.write_json(path, {"important": {"release": "Build is ready"},
+                                     "review_gates": {"release": "Wait for owner approval",
+                                                      "release-review": "Check docs"}})
+            subprocess.run([sys.executable, str(BIN / "field_status.py"), "--state-dir", root,
+                            "note", "needs-you", "set", "other", "Check output"], check=True)
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["important"],
+                             {"release": "Build is ready", "release-review": "Check docs",
+                              "release-review-2": "Wait for owner approval"})
+
     def test_legacy_review_gate_command_updates_important(self):
         with tempfile.TemporaryDirectory() as root:
             proc = subprocess.run([sys.executable, str(BIN / "field_status.py"), "--state-dir", root,

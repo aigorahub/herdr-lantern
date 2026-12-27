@@ -395,7 +395,22 @@ def notes(state_dir: Path) -> dict:
     # Existing review-gate notes remain visible under Important. The legacy
     # note command remains an alias while running Lantern sessions update.
     # The next note write persists the migration.
-    return {"important": {**data.get("review_gates", {}), **data.get("important", {})},
+    important = data.get("important", {}).copy()
+    gates = data.get("review_gates", {})
+    for key, text in gates.items():
+        target = key
+        if key in important:
+            # Reserve even the gate ids we have yet to migrate.
+            suffix = "-review"
+            number = 1
+            while True:
+                target = key[:90 - len(suffix)] + suffix
+                if target not in important and target not in gates:
+                    break
+                number += 1
+                suffix = f"-review-{number}"
+        important[target] = text
+    return {"important": important,
             "needs_you": data.get("needs_you", {}), "keep": data.get("keep", {}),
             "done": data.get("done", {})}
 
