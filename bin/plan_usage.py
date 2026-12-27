@@ -722,8 +722,8 @@ def vibepulse_view(snapshot: dict, now: float, width: int, zone: tzinfo | None,
         except (KeyError, ValueError, OSError):
             # No time zone database: show local time and say which zone it is.
             where, suffix = zone, " %Z"
-        # current_spend_zone guards system zone changes; a shell's TZ does not move the reporting day.
-        if now >= spend["dayEnd"]:
+        # A set-back clock is checked in the reporting zone only; without a zone database, dayEnd alone applies.
+        if now >= spend["dayEnd"] or not suffix and datetime.fromtimestamp(now, where).date().isoformat() != spend["day"]:
             notes = [("Waiting for VibePulse to read the new day.", "33")]
         else:
             currency = field.clean(spend["currency"])
