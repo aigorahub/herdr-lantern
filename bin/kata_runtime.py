@@ -582,10 +582,8 @@ def recover(conf, state):
             check = "check the PR for finished work"
             if retry:
                 step += " and " + check
-            elif parent:
-                step += f". Also {check} before closing the parent"
             elif step:
-                step += f". Also {check} before taking it"
+                step += f". Also {check}"
             else:
                 step = check + " before asking Lantern to take it"
         if not owner and retry:

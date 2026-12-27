@@ -935,7 +935,8 @@ class DesktopTests(unittest.TestCase):
             self.assertNotIn("ask Lantern to take it", output)
             parent = page["issues"][0]
             for remaining, action in ((2, "check the open children"), (0, "every planned assignment is linked and closed as done")):
-                with self.subTest(remaining=remaining), patch.dict(parent, child_counts=dict(open=remaining, total=3)):
+                labels = ["lantern-task"] if remaining else parent["labels"]
+                with self.subTest(remaining=remaining), patch.dict(parent, labels=labels, child_counts=dict(open=remaining, total=3)):
                     output = self.kata("recover")
                     self.assertIn(action, output)
                     self.assertIn("check the PR", output)
