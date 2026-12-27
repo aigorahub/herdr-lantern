@@ -12,7 +12,8 @@ import sys
 from pathlib import Path
 
 GOAL_ACTIVE_RE = re.compile(r"/goal\s+active(?:\s*\(([^)]+)\))?", re.I)
-RECAP_RE = re.compile(r"^\s*(?:※\s*)?recap:\s*(.*)", re.I)
+RECAP_RE = re.compile(r"^(?:\s*※\s*)?recap:\s*(.*)", re.I)
+PROMPT_RE = re.compile(r"^[ \t│]*[>❯›❱](?:[ \t]|$)")
 GOAL_INLINE_RE = re.compile(r"\bGoal:\s*(.+?)(?:\.\s+|\s+Next\b|$)", re.I | re.S)
 NEXT_INLINE_RE = re.compile(
     r"\bNext(?:\s+action)?:\s*(.+?)(?:\s+\(disable recaps.*)?$",
@@ -88,17 +89,23 @@ def clean_line(line: str) -> str:
 def collect_recap(lines: list[str]) -> tuple[str, bool]:
     buf: list[str] = []
     in_recap = False
+    in_prompt = False
     outside_request = False
     for line in lines:
         match = RECAP_RE.match(line)
         if match:
             buf = [clean_line(match.group(1))]
             in_recap = True
+            in_prompt = False
             continue
-        stripped = line.strip()
-        if stripped.startswith("❯"):
+        if PROMPT_RE.match(line):
             in_recap = False
+            in_prompt = True
             continue
+        if in_prompt and line[:1].isspace():
+            continue
+        in_prompt = False
+        stripped = line.strip()
         if (
             not stripped
             or BOX_RE.search(line)
