@@ -721,6 +721,22 @@ helper_pane_has_login_picker() {
         '^[[:space:]>]*((please[[:space:]]+)?(sign[ -]?in|log[ -]?in)([[:space:]]+(to continue|with|using)([[:space:].:]|$)|[[:space:]]*[:?.!]?[[:space:]]*$)|(please[[:space:]]+)?(choose|select)[[:space:]]+((an?|your)[[:space:]]+)?(account|login method|authentication method)([[:space:].:?]|$)|(login|authentication)[[:space:]]+method([[:space:].:?]|$))'
 }
 
+helper_prepare_agent_prompt() {
+    helper_prompt_seat_is_ready "$_helper_got" || return 1
+    # A replacement's first turn can outlast agent-switch's RPC deadline.
+    # Send once and let the switch inspect the pane without replaying keys.
+    if [ "${LANTERN_SWITCH_PROMPT:-}" = 1 ]; then
+        exec "$_helper_real" agent prompt "$_helper_target" "$_helper_text" "$@"
+    fi
+    # A failed read or an old match leaves no evidence that this attempt
+    # put the text there. Still allow the normal prompt, but never Enter.
+    _helper_can_retry=0
+    if _helper_initial=$("$_helper_real" agent read "$_helper_target" --lines 60 2>/dev/null) &&
+        ! helper_pane_holds_text "$_helper_text" "$_helper_initial"; then
+        _helper_can_retry=1
+    fi
+}
+
 helper_relay_agent_prompt() {
     # Submit through Herdr with --wait. The Enter fallback is for one failure
     # only: Cursor leaves the text in the follow-up field and the pane never
@@ -734,22 +750,10 @@ helper_relay_agent_prompt() {
     _helper_text=$4
     shift 4
     _helper_got=$("$_helper_real" agent get "$_helper_target" 2>/dev/null) || return $?
-    helper_prompt_seat_is_ready "$_helper_got" || {
+    helper_prepare_agent_prompt "$@" || {
         printf '%s\n' "lantern: $_helper_target is not ready; observe with agent get/read/wait" >&2
         return 2
     }
-    # A replacement's first turn can outlast agent-switch's RPC deadline.
-    # Send once and let the switch inspect the pane without replaying keys.
-    if [ "${LANTERN_SWITCH_PROMPT:-}" = 1 ]; then
-        exec "$_helper_real" agent prompt "$_helper_target" "$_helper_text" "$@"
-    fi
-    # A failed read or an old match leaves no evidence that this attempt
-    # put the text there. Still allow the normal prompt, but never Enter.
-    _helper_can_retry=0
-    if _helper_initial=$("$_helper_real" agent read "$_helper_target" --lines 60 2>/dev/null) &&
-        ! helper_pane_holds_text "$_helper_text" "$_helper_initial"; then
-        _helper_can_retry=1
-    fi
     _helper_extra=
     if ! helper_argv_has_flag --wait "$@"; then
         _helper_extra="--wait --timeout 120000"
