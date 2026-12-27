@@ -198,6 +198,18 @@ grep -q '^python:' "$onboard_out" || fail "onboard doctor should report python"
     if grep -q '^herdr:' "$onboard_out"; then
         fail "desktop onboard doctor should not require legacy Herdr"
     fi
+
+    # Keep installed helpers off PATH so each stand-in is the only candidate.
+    export PATH="$onboard_cli/bin:/usr/bin:/bin"
+    mv "$onboard_cli/bin/codex" "$onboard_cli/bin/gemini"
+    cp "$onboard_cli/bin/hc" "$onboard_cli/bin/python3"
+    if sh "$root/bin/onboard" doctor >"$onboard_out"; then
+        fail "Gemini alone cannot launch desktop chat"
+    fi
+    grep -qi 'gemini.*desktop' "$onboard_out" || fail "doctor should explain the Gemini desktop limit"
+    mv "$onboard_cli/bin/gemini" "$onboard_cli/bin/cursor-agent"
+    sh "$root/bin/onboard" doctor >"$onboard_out" || fail "desktop doctor missed cursor-agent"
+    grep -q '^helpers: cursor-agent$' "$onboard_out" || fail "doctor should list cursor-agent"
 )
 
 rm -f "$onboard_out"

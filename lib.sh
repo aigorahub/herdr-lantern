@@ -219,10 +219,16 @@ helper_onboard_mark() {
 }
 
 helper_list_helpers() {
-    # Prints the helper CLIs on PATH, space-separated, or nothing.
+    # $1 is yes for native desktop chat. Gemini seats require the legacy wrapper.
     _helper_list=
     _helper_cand=
     for _helper_cand in agent devin claude codex grok pi gemini; do
+        if [ "${1:-no}" = yes ]; then
+            [ "$_helper_cand" = gemini ] && continue
+            if [ "$_helper_cand" = agent ] && ! command -v agent >/dev/null 2>&1; then
+                _helper_cand=cursor-agent
+            fi
+        fi
         if command -v "$_helper_cand" >/dev/null 2>&1; then
             if [ -n "$_helper_list" ]; then
                 _helper_list="$_helper_list $_helper_cand"

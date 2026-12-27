@@ -1001,6 +1001,13 @@ class DesktopTests(unittest.TestCase):
                 self.assertTrue(desktop.active_helper({"foreground": {"name": "claude", "argv": ["claude"]}},
                                                      {"HELPER_AGENT": "claude"}))
 
+    def test_desktop_cursor_agent_without_agent(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, PATH=tmp):
+            binary = Path(tmp) / ("cursor-agent.exe" if os.name == "nt" else "cursor-agent")
+            binary.touch(mode=0o755)
+            for config in ({}, {"HELPER_AGENT": "cursor"}):
+                self.assertEqual(desktop.helper_command(config), ("agent", str(binary)))
+
     def test_claude_hooks_preserve_local_settings_and_explicit_settings_argument(self):
         with patch.object(desktop, "helper_command", return_value=("claude", "/bin/claude")):
             args = desktop.helper_argv({"HELPER_EXTRA_ARGS": "--settings /tmp/user.json --resume abc"}, "native")
