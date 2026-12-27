@@ -215,8 +215,10 @@ def main() -> int:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     roots = [Path(r) for r in args.root] if args.root else list(DEFAULT_ROOTS)
     extra = os.environ.get("LANTERN_ELVES_ROOT")
-    if not args.root and extra and Path(extra) not in roots:
-        roots.append(Path(extra))
+    if not args.root and extra:
+        # The first copy of a run wins, even if a usual root has an older copy.
+        configured = Path(extra)
+        roots = [configured, *(root for root in roots if root != configured)]
 
     buckets = {"in_progress": [], "waiting": [], "stale": []}
     seen: set[str] = set()

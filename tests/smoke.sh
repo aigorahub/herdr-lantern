@@ -2091,11 +2091,6 @@ if grep -q 'outside' "$tmp"; then
 fi
 grep -q 'elves_detected 0' "$tmp" ||
     fail "elves-floor --root should scan only the roots it was given"
-cp "$elves_tmp/home/aigora/outside/.elves-session.json" "$elves_tmp/scan/.elves-session.json"
-# shellcheck disable=SC2086
-HOME="$elves_tmp/home" USERPROFILE="$elves_tmp/home" LANTERN_ELVES_ROOT="$(helper_native_path "$elves_tmp/scan")" \
-    $smoke_python "$root/bin/elves-floor" >"$tmp" || fail "elves-floor refresh"
-grep -q 'outside' "$tmp" && grep -q 'scan' "$tmp" || fail "refresh omitted the configured or usual project root"
 rm -rf "$elves_tmp/home" "$elves_tmp/scan"
 
 # One session file with one byte that is not UTF-8 used to end the whole
@@ -2243,6 +2238,7 @@ run_launch() {
     mkdir -p "$argv_dir/state"
     env -i \
         HOME="$argv_home" \
+        USERPROFILE="$(helper_native_path "$argv_home")" \
         PATH="/usr/bin:/bin" \
         LANTERN_UPDATE_URL="file:///nonexistent-lantern-update" \
         HERDR_PLUGIN_ROOT="$root" \
@@ -2252,6 +2248,26 @@ run_launch() {
         sh "$root/launch.sh" </dev/null 2>/dev/null |
         grep '^ARGV:' | tail -1
 }
+
+mkdir -p "$argv_dir/work/current" "$argv_home/code/old" "$argv_home/code/other"
+printf '%s' '{"run_id":"shared","status":"executing"}' >"$argv_dir/work/current/.elves-session.json"
+printf '%s' '{"run_id":"shared","status":"ready"}' >"$argv_home/code/old/.elves-session.json"
+printf '%s' '{"run_id":"other","status":"executing"}' >"$argv_home/code/other/.elves-session.json"
+cat >"$argv_bin/claude" <<'EOF'
+#!/bin/sh
+. "$HERDR_PLUGIN_ROOT/lib.sh"
+refresh_python=$(helper_detect_python) || exit 1
+# shellcheck disable=SC2086
+$refresh_python "$HERDR_PLUGIN_ROOT/bin/elves-floor" >refresh.txt
+EOF
+(cd "$argv_dir" && run_launch 'HELPER_AGENT="claude"
+HELPER_CWD="work"') >/dev/null
+cp "$argv_bin/herdr" "$argv_bin/claude"
+for snapshot in elves-floor.txt refresh.txt; do
+    floor="$argv_dir/state/workdir/$snapshot"
+    grep -q -- '- current — executing' "$floor" && grep -q -- '- other — executing' "$floor" ||
+        fail "$snapshot missed the configured run or a distinct usual run"
+done
 
 argv_is() {
     # $1 label, $2 conf body, $3 expected leading arguments
