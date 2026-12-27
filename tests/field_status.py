@@ -1370,12 +1370,13 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual([row.split()[0] for row in rows if not row.startswith("   ")],
                          ["ef56", "ab12", "cd34", "ref3", "ref7", "ref4", "ref2", "ref5"])
         # What remains survives a title that fills the pane.
-        self.assertEqual(rows[:10], [
-            "  ef56  Pay", "        needs you: approve",
-            "  ab12  Fix checkout", "        blocked: confirm tax",
-            "  cd34  Ship · 3/5 · Pat",
-            "  ref3  " + "界" * 28, "        ready: run tests", "        PR state: merged",
-            "  ref7  Task · Lee", "        ready: 1/2 steps, next Verify"])
+        with self.subTest("merged PR"):
+            self.assertEqual(rows[:10], [
+                "  ef56  Pay", "        needs you: approve",
+                "  ab12  Fix checkout", "        blocked: confirm tax",
+                "  cd34  Ship · 3/5 · Pat",
+                "  ref3  " + "界" * 28, "        ready: run tests", "        PR state: merged · check first",
+                "  ref7  Task · Lee", "        ready: 1/2 steps, next Verify"])
         with patch.object(subprocess, "run", run):
             page.insert(4, dict(uid="f", short_id="plan", title="Plan", priority=4,
                                 labels=["lantern-task", "lantern-parent"], child_counts=dict(total=0, open=0)))
@@ -1388,6 +1389,18 @@ class MonitorTests(unittest.TestCase):
             entries = feed.read(("sample", "p"))
             self.assertIn("zz42", entries[-2])
             self.assertIn("2/3 · blocked by ab12", entries[-1])
+            page[0].update(blocked=False, blocked_by=page[3]["blocked_by"])
+            page[2].update(blocked=True, blocked_by=[dict(short_id=ref, status="open") for ref in ("ab12", "cd34")],
+                           owner="Pat", assignment_expires_on="2026-01-01T00:00:00Z")
+            page[2]["metadata"]["work.pr_url"] = "https://example.org/pull/7"
+            page[1]["metadata"] = {"work.pr_url": "https://example.org/pull/8", "work.pr_state": "open"}
+            entries = feed.read(("sample", "p"))
+            with self.subTest("expired owner and multiple open links"):
+                self.assertEqual(entries[1:4], ["  ef56  Pay", "        needs you · blocked (open blocker links: ab12, cd34): approve",
+                                                "        PR state: unknown · check first"])
+            with self.subTest("stuck with inactive link"):
+                self.assertIn("        blocked: confirm tax", entries)
+            self.assertIn("        PR state: open", entries)
         schedules = status.ScheduleFeed(None)
         schedules.projects = feed
         self.after_insert = lambda _: self.config.write_bytes(b'HELPER_KATA_PROJECT="new"\n')

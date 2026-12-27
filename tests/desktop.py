@@ -890,11 +890,19 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(len(steps), len(issues))
             self.assertEqual([issue["short_id"] for issue, step in zip(issues, steps)
                               if step == "ask Lantern to take it"], ["free"])
-            self.assertIn("check the PR", steps[2])
+            for i in (0, 1, 4):
+                self.assertIn("leave it", steps[i])
+                self.assertNotIn("check the PR", steps[i])
+            for i in (2, 3, 5, 6, 7):
+                with self.subTest(linked=issues[i]["short_id"]):
+                    self.assertIn("check the PR for finished work", steps[i])
             self.assertIn("PR state: merged", output)
             self.assertIn("clear what blocks", steps[3])
-            self.assertIn("leave it", steps[4])
             self.assertIn("needs your decision", steps[5])
+            self.assertIn("clear what blocks", steps[6])
+            for label in ("needs you", "blocked"):
+                with self.subTest(label=label):
+                    self.assertIn(f"{label}: no reason recorded", output)
             self.assertIn("check the previous agent", steps[7])
             self.assertIn("check the PR", steps[7])
             self.assertNotIn("kata ", output)
@@ -922,6 +930,11 @@ class DesktopTests(unittest.TestCase):
             self.assertIn("planned assignments", output)
             self.assertNotIn("ask Lantern to take it", output)
             parent = page["issues"][0]
+            for remaining, action in ((2, "check the open children"), (0, "every planned assignment is linked and closed as done")):
+                with self.subTest(remaining=remaining), patch.dict(parent, child_counts=dict(open=remaining, total=3)):
+                    output = self.kata("recover")
+                    self.assertIn(action, output)
+                    self.assertIn("check the PR", output)
             for attention in ("stuck", "needs-human"):
                 parent["metadata"] = {"work.attention": attention}
                 output = self.kata("recover")

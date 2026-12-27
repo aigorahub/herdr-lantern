@@ -174,6 +174,12 @@ def claim_live(issue):
     return bool(expires) and field.parse_schedule_time(expires).timestamp() > time.time()
 
 
+def claim_owner(issue):
+    if issue.get("assignment_expires_on") and not claim_live(issue):
+        return ""
+    return issue.get("owner")
+
+
 def register(state, task):
     ref = task["id"]
     if not re.fullmatch("[a-z0-9]{4,}", ref):
@@ -424,7 +430,9 @@ def remaining_work(issue, limit=90):
 def blocked_text(issue):
     refs = [field.kata_text(link.get("qualified_id") or link.get("short_id")) for link in issue.get("blocked_by") or ()
             if isinstance(link, dict) and link.get("status") == "open"]
-    return "blocked" + (" by " + ", ".join(refs) if refs else "")
+    if len(refs) > 1:
+        return f"blocked (open blocker links: {', '.join(refs)})"
+    return "blocked by " + refs[0] if refs else "blocked"
 
 
 def child_progress(issue):
@@ -480,7 +488,8 @@ def project_rows(project, timeout, uid=None):
         blocked += stuck or gated
         attention += needs
         progress = child_progress(issue)
-        state = "needs you" if needs else blocked_text(issue) if stuck or gated else ""
+        blocker = blocked_text(issue) if gated else "blocked" if stuck else ""
+        state = " · ".join(filter(None, ("needs you" if needs else "", blocker)))
         parent = "lantern-parent" in (issue.get("labels") or ())
         if not state and not progress and parent:
             state = "check planned assignments"
@@ -491,9 +500,9 @@ def project_rows(project, timeout, uid=None):
         remains = remaining_work(issue)
         parts = [f"  {field.kata_text(issue['short_id'])}  {field.kata_text(issue['title'])}", progress,
                  "" if remains else state]
-        owner = field.kata_text(issue.get("owner"))
+        owner = claim_owner(issue)
         if owner:
-            parts.append(owner)
+            parts.append(field.kata_text(owner))
         priority = issue.get("priority")
         if type(priority) is not int or priority not in range(5):
             priority = 5
@@ -508,8 +517,10 @@ def project_rows(project, timeout, uid=None):
             # A long title would push this past the edge of a narrow pane.
             lines.append(f"        {state or 'remains'}: {remains}")
         pr_state = field.kata_text(meta.get("work.pr_state"))
-        if pr_state:
-            lines.append(f"        PR state: {pr_state}")
+        pr_url = field.kata_text(meta.get("work.pr_url"), None)
+        if pr_state or pr_url:
+            advice = " · check first" if pr_url and not owner else ""
+            lines.append(f"        PR state: {pr_state or 'unknown'}{advice}")
         rows.append((group, priority if group == 3 else 0, uid, lines))
     header = (f"PROJECT {field.kata_text(project)} · {count} open · {ready_count} ready · "
               f"{blocked}{plus} blocked · {attention}{plus} needs you")
@@ -538,43 +549,51 @@ def recover(conf, state):
     for uid, issue in issues.items():
         meta = issue.get("metadata") or {}
         signal, progress = meta.get("work.attention"), child_progress(issue)
-        expires, live = issue.get("assignment_expires_on"), claim_live(issue)
-        claimed = issue.get("owner") and (live or not expires)
+        expires, owner = issue.get("assignment_expires_on"), claim_owner(issue)
         claim = "unclaimed"
-        if claimed:
-            claim = f"claimed by {field.kata_text(issue['owner'])} " + (
-                "until " + field.schedule_time(expires) + " ET" if live else "without expiry")
+        if owner:
+            claim = f"claimed by {field.kata_text(owner)} " + (
+                "until " + field.schedule_time(expires) + " ET" if expires else "without expiry")
         gated = issue.get("blocked") is True
         parent = "lantern-parent" in (issue.get("labels") or ())
         pr_url = field.kata_text(meta.get("work.pr_url"), None)
-        if claimed:
+        retry = (signal == "needs-human" and not gated and not progress and not parent
+                 and meta.get("work.attention_msg") == "claim expired without hand-off")
+        if owner:
             # Claims carry an actor, not a session (kenn-io/kata#2638), so a matching name proves nothing.
             step = "leave it until the claim is released or expires, even if the name is yours"
-        elif (signal == "needs-human" and not gated and not progress and not parent
-              and meta.get("work.attention_msg") == "claim expired without hand-off"):
+        elif retry:
             step = "check the previous agent has stopped"
-            if pr_url:
-                step += " and check the PR"
-            step += " before asking Lantern to take it again"
         elif signal == "needs-human":
-            step = "needs your decision before anyone takes it"
+            step = "this needs your decision before anyone takes it"
         elif signal == "stuck" or gated:
             step = "clear what blocks it first"
         elif progress:
             step = ("check the open children" if issue["child_counts"]["open"]
-                    else "verify every child closed as done before closing the parent")
+                    else "check every planned assignment is linked and closed as done before closing the parent")
         elif parent:
             step = "check the planned assignments and link the missing children"
-        elif pr_url:
-            step = "check the PR before asking Lantern to take it"
         else:
+            step = ""
+        if not owner and pr_url:
+            check = "check the PR for finished work"
+            if retry:
+                step += " and " + check
+            elif step:
+                step += f". Also {check} before taking it"
+            else:
+                step = check + " before asking Lantern to take it"
+        if not owner and retry:
+            step += " before asking Lantern to take it again"
+        if not step:
             step = "ask Lantern to take it"
         parts = [f"{field.kata_text(issue['short_id'])}  {field.kata_text(issue['title'])}",
                  progress and progress + " children closed", claim, gated and blocked_text(issue),
                  uid in panes and "registered to " + ", ".join(map(field.kata_text, panes[uid]))]
         rows.append(" · ".join(filter(None, parts)))
         label = {"needs-human": "needs you", "stuck": "blocked"}.get(signal, "remains")
-        details = ((label, remaining_work(issue, None)), ("PR", pr_url),
+        reason = remaining_work(issue, None) or ("no reason recorded" if label != "remains" else "")
+        details = ((label, reason), ("PR", pr_url),
                    ("PR state", field.kata_text(meta.get("work.pr_state"))), ("next", step))
         rows.extend(f"  {name}: {text}" for name, text in details if text)
     return rows

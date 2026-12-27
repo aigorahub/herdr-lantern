@@ -103,7 +103,7 @@ Automatic pickup waits until Kata can tie a claim to its session
 released or expires, even under your own name.
 
 When the user names an unclaimed issue to resume, check the pane it was
-registered to and any open PR for work already done. Never seat a second
+registered to and any PR for work already done. Never seat a second
 agent beside a live one. Settle what a `needs-human` or `stuck` issue waits
 for before claiming it. Then start at step 1 with that ref. An expired claim
 can itself mark the issue `needs-human` and replace what remains with "claim
