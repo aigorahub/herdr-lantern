@@ -70,13 +70,12 @@ def invoke(binary: str, args: list[str], *, mutate: bool = False) -> str:
     env = field.herdr_environment(binary)
     if mutate:
         env["HERDR_HELPER_OK"] = "1"
+    if args[:2] == ["agent", "prompt"]:
+        env["LANTERN_SWITCH_PROMPT"] = "1"
     proc = subprocess.run(field.herdr_command(binary, args), capture_output=True, text=True,
                           encoding="utf-8", errors="replace", timeout=90, env=env)
     if proc.returncode:
-        reason = proc.stderr.strip()
-        if args[:2] == ["agent", "prompt"]:
-            reason = reason.replace(args[3], "[redacted]")
-        raise ValueError(f"Herdr {' '.join(args[:2])} failed: {reason}")
+        raise ValueError(f"Herdr {' '.join(args[:2])} failed: {proc.stderr.strip()}")
     return proc.stdout
 
 
@@ -246,9 +245,9 @@ def main() -> int:
             invoke(binary, ["agent", "prompt", pane, prompt, "--wait", "--until", "working",
                             "--until", "idle", "--until", "done", "--until", "blocked",
                             "--timeout", "30000"], mutate=True)
-        except subprocess.TimeoutExpired:
-            # TimeoutExpired includes the entire brief in its command line.
-            raise ValueError("Replacement started, but delivery timed out unconfirmed. "
+        except (ValueError, subprocess.TimeoutExpired) as exc:
+            reason = str(exc).replace(prompt, "[redacted]") if isinstance(exc, ValueError) else "timed out"
+            raise ValueError(f"Replacement started, but delivery is unconfirmed ({reason}). "
                              "Inspect the pane and saved offer. Do not repeat the prompt.") from None
         print(json.dumps({"source_pane": args.pane, "replacement_pane": pane,
                           "route": args.route, "model": resolved["model"],

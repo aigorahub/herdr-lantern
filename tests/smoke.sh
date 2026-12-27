@@ -1418,7 +1418,7 @@ case "$1 $2" in
         exit 3
     fi
     if [ "$5" = --queue ]; then
-        [ -z "${FAKE_HINT:-}" ] || printf '%s\n' 'hint: continue later' '> draft' >"$FAKE_PANE"
+        [ -z "${FAKE_REDRAW:-}" ] || printf '%s\n' "$FAKE_REDRAW" >"$FAKE_PANE"
         exit 1
     fi
     if [ "$5" = --wait ]; then
@@ -1489,13 +1489,31 @@ out=$(sh "$root/bin/herdr" agent prompt w1:p1 continue) ||
 printf '%s\n' "$out" | grep -q 'agent send-keys w1:p1 Enter' ||
     fail "old pane text prevented Enter for a new prompt"
 
-printf '%s\n' '> draft' >"$FAKE_PANE"
-if out=$(FAKE_HINT=1 sh "$root/bin/herdr" agent prompt w1:p1 continue --queue 2>"$err"); then
-    fail "a status hint counted as a new prompt"
+for redraw in 'hint: continue later
+> draft' '> continue later
+> draft' '> continue later
+>'; do
+    printf '%s\n' '> draft' >"$FAKE_PANE"
+    if out=$(FAKE_REDRAW="$redraw" sh "$root/bin/herdr" agent prompt w1:p1 continue --queue 2>"$err"); then
+        fail "output above the input counted as delivery: $redraw"
+    fi
+    if printf '%s\n' "$out" | grep -q 'agent send-keys'; then
+        fail "output above the input caused Enter: $redraw"
+    fi
+done
+
+printf '%s\n' '> continue' '>' >"$FAKE_PANE"
+if out=$(FAKE_REDRAW='> continue' sh "$root/bin/herdr" agent prompt w1:p1 continue --queue 2>"$err"); then
+    fail "redrawing an old match counted as a new prompt"
 fi
 if printf '%s\n' "$out" | grep -q 'agent send-keys'; then
-    fail "a status hint caused Enter on a draft"
+    fail "redrawing an old match caused Enter"
 fi
+
+: >"$FAKE_PANE"
+out=$(sh "$root/bin/herdr" agent prompt w1:p1 '  continue') ||
+    fail "leading blanks prevented stall recovery"
+grep -qx '>   continue' "$FAKE_PANE" || fail "prompt lost its leading blanks"
 
 : >"$FAKE_PANE"
 if out=$(FAKE_INITIAL_FAIL=1 sh "$root/bin/herdr" agent prompt w1:p1 continue 2>"$err"); then

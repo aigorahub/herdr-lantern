@@ -697,12 +697,12 @@ helper_is_agent_start() {
 }
 
 helper_prompt_count() {
-    # A pane can wrap the message. Match its short, literal start only
-    # after an input marker, never in a status hint or other output.
-    printf '%s\n' "$1" | PROBE="$_helper_probe" awk '
-        sub(/^([[:blank:]]|│)*(>|❯|›|❱)[[:blank:]]+/, "") && index($0, ENVIRON["PROBE"]) == 1 { count++ }
-        END { print count + 0 }
-    '
+    printf '%s\n' "$1" | PROBE="$_helper_probe" awk -v mode="$2" '
+        sub(/^([[:blank:]]|│)*(>|❯|›|❱)([[:blank:]]+|$)/, "") {
+            last = (index($0, ENVIRON["PROBE"]) == 1)
+            count += last
+        }
+        END { print (mode == "baseline" || last ? count + 0 : 0) }'
 }
 
 helper_prompt_seat_is_ready() {
@@ -722,12 +722,12 @@ helper_pane_has_login_picker() {
 
 helper_prepare_agent_prompt() {
     helper_prompt_seat_is_ready "$_helper_got" || return 1
-    # Without a baseline, an old prompt could authorize Enter on a draft.
     _helper_matches=
-    _helper_probe=$(printf '%s\n' "$_helper_text" | sed -n '1p' | cut -c1-24)
+    [ "${LANTERN_SWITCH_PROMPT:-}" != 1 ] || return 0
+    _helper_probe=$(printf '%s\n' "$_helper_text" | sed -n '1s/^[[:blank:]]*//p' | cut -c1-24)
     if [ -n "$_helper_probe" ] &&
         _helper_initial=$("$_helper_real" agent read "$_helper_target" --lines 60 2>/dev/null); then
-        _helper_matches=$(helper_prompt_count "$_helper_initial")
+        _helper_matches=$(helper_prompt_count "$_helper_initial" baseline)
     fi
 }
 
@@ -763,7 +763,7 @@ helper_relay_agent_prompt() {
     [ -n "$_helper_matches" ] || return "$_helper_status"
     _helper_before=$("$_helper_real" agent read "$_helper_target" --lines 60 2>/dev/null) ||
         return "$_helper_status"
-    [ "$(helper_prompt_count "$_helper_before")" -gt "$_helper_matches" ] || return "$_helper_status"
+    [ "$(helper_prompt_count "$_helper_before" current)" -gt "$_helper_matches" ] || return "$_helper_status"
     helper_pane_has_login_picker "$_helper_before" && return "$_helper_status"
     _helper_got=$("$_helper_real" agent get "$_helper_target" 2>/dev/null) || return $?
     helper_prompt_seat_is_ready "$_helper_got" || return "$_helper_status"

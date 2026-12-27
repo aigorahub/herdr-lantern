@@ -49,10 +49,17 @@ elif args[:2] == ['agent', 'read']:
     sys.exit(0)
 elif args[:2] == ['agent', 'prompt']:
     if fixture.get('rejection'):
+        if fixture['rejection'] == 'agent_prompt_stalled':
+            fixture['screen'] = '> ' + args[3]
+            Path(os.environ['SWITCH_FIXTURE']).write_text(json.dumps(fixture))
         sys.exit(fixture['rejection'] + ' ' + args[3])
     print('agent send-keys p2 Enter')
     print('agent wait p2')
     sys.exit(0)
+elif args[:2] == ['agent', 'send-keys']:
+    fixture['screen'] = 'working'
+    Path(os.environ['SWITCH_FIXTURE']).write_text(json.dumps(fixture))
+    value = {}
 elif args[:2] == ['tab', 'create']:
     value = {'root_pane': {'pane_id': 'p2'}}
 else:
@@ -170,15 +177,25 @@ sys.exit(0 if fixture['available'] else 3)
         self.assertFalse(any(row[:2] == ['agent', 'send-keys'] for row in self.commands()))
 
     def test_stalled_switch_preserves_rejection_without_replay(self):
-        self.change(rejection='agent_prompt_stalled')
+        self.check_rejection('agent_prompt_stalled')
+
+    def test_herdr_timeout_warns_against_repeating_the_prompt(self):
+        self.check_rejection('timeout')
+
+    def check_rejection(self, reason):
+        self.change(rejection=reason)
         with patch.dict(os.environ, {'HERDR_REAL': str(self.herdr)}):
             self.herdr = ROOT / 'bin' / 'herdr'
             offer = self.configure_offer()
             code, result = self.start(offer)
             self.assertNotEqual(code, 0)
             self.assertEqual(result['replacement_pane'], 'p2')
-            self.assertIn('agent_prompt_stalled', result['error'])
+            self.assertIn(reason + ' [redacted]', result['error'])
+            self.assertIn('unconfirmed', result['error'])
+            self.assertIn('inspect', result['error'].lower())
+            self.assertIn('do not repeat', result['error'].lower())
             self.assertNotIn('Herdr workspace', result['error'])
+            self.assertFalse(any(row[:2] == ['agent', 'wait'] for row in self.commands()))
             self.assert_no_replay(offer)
 
     def test_timeout_after_send_redacts_brief_and_keeps_offer_used(self):
