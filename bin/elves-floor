@@ -227,15 +227,15 @@ def main() -> int:
         data = load_session(path)
         if data is None:
             continue
-        kind = classify(path, data, args.stale_days)
-        if kind is None:
-            dormant += 1
-            continue
         key = dedupe_key(data, path)
         if key in seen:
             dormant += 1
             continue
         seen.add(key)
+        kind = classify(path, data, args.stale_days)
+        if kind is None:
+            dormant += 1
+            continue
         activity = last_activity(path, data)
         buckets[kind].append((activity, row(path, data, activity)))
 

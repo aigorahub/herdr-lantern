@@ -2263,6 +2263,14 @@ mkdir -p "$argv_dir/work/current" "$argv_home/code/old" "$argv_home/code/other"
 printf '%s' '{"run_id":"shared","status":"executing"}' >"$argv_dir/work/current/.elves-session.json"
 printf '%s' '{"run_id":"shared","status":"ready"}' >"$argv_home/code/old/.elves-session.json"
 printf '%s' '{"run_id":"other","status":"executing"}' >"$argv_home/code/other/.elves-session.json"
+mkdir -p "$argv_dir/work/finished" "$argv_home/code/obsolete"
+printf '%s' '{"run_id":"finished","status":"terminal"}' >"$argv_dir/work/finished/.elves-session.json"
+printf '%s' '{"run_id":"finished","status":"executing"}' >"$argv_home/code/obsolete/.elves-session.json"
+# The isolated PATH can omit Windows Python, including the py -3 launcher.
+# shellcheck disable=SC2086
+launch_python=$($smoke_python -c 'import pathlib, shlex, sys; sys.stdout.write(shlex.quote(pathlib.Path(sys.executable).as_posix()))')
+printf '#!/bin/sh\nexec %s "$@"\n' "$launch_python" >"$argv_bin/python3"
+chmod +x "$argv_bin/python3"
 cat >"$argv_bin/claude" <<'EOF'
 #!/bin/sh
 . "$HERDR_PLUGIN_ROOT/lib.sh"
@@ -2272,11 +2280,15 @@ $refresh_python "$HERDR_PLUGIN_ROOT/bin/elves-floor" >refresh.txt
 EOF
 (cd "$argv_dir" && run_launch 'HELPER_AGENT="claude"
 HELPER_CWD="work"') >/dev/null
+rm "$argv_bin/python3"
 cp "$argv_bin/herdr" "$argv_bin/claude"
 for snapshot in elves-floor.txt refresh.txt; do
     floor="$argv_dir/state/workdir/$snapshot"
     grep -q -- '- current — executing' "$floor" && grep -q -- '- other — executing' "$floor" ||
         fail "$snapshot missed the configured run or a distinct usual run"
+    if grep -q -- '- obsolete —' "$floor"; then
+        fail "$snapshot revived a terminal run from an older copy"
+    fi
 done
 
 argv_is() {
