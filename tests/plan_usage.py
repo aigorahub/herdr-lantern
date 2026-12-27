@@ -227,6 +227,45 @@ for line in sys.stdin:
         pool["primary"]["usedPercent"] = 99.91
         self.assertIsNotNone(resets.limiting_window(pool, "low", 0.1, time.time()))
 
+    def test_new_team_can_register_only_after_last_terminal_closes(self):
+        self.register()
+        self.settings.with_name("beta.json").write_text("{}")
+        self.seat("nextlead", "space1", "claude", os.getppid())
+        self.seat("nextseat", "space1", "codex", os.getpid())
+        args = ("register", "--team", "beta", "--space", "space1", "--lead", "nextlead", "--seat", "nextseat")
+        for address in ("lead1", "seat1"):
+            self.assertEqual(self.run_cli(*args)["outcome"], "refused")
+            del self.world.terminals[address]
+            self.world.view["panes"] = [row for row in self.world.view["panes"] if row["terminal_id"] != address]
+        result = self.run_cli(*args)
+        self.assertEqual(result["outcome"], "registered", result)
+
+    def test_restarting_same_team_gets_a_new_cap_only_after_all_seats_are_replaced(self):
+        self.register()
+        self.assertEqual(self.attempt()["outcome"], "reset")
+        self.write_limits(refill=self.refill + 10080 * 60)
+        self.world.terminals["lead1"]["created_ms"] += 1
+        self.register()
+        self.assertEqual(self.attempt()["outcome"], "cap_reached")
+        for address in ("lead1", "seat1"):
+            self.world.terminals[address]["created_ms"] += 1
+        self.register()
+        self.assertEqual(self.attempt()["outcome"], "reset")
+        self.assertEqual(len(self.calls()), 2)
+
+    def test_reused_terminal_addresses_cannot_retry_a_finished_runs_pending_reset(self):
+        self.register()
+        self.mode.write_text('{"drop":true}')
+        self.assertEqual(self.attempt()["outcome"], "pending")
+        for address in ("lead1", "seat1"):
+            self.world.terminals[address]["created_ms"] += 1
+        self.register()
+        self.mode.write_text("{}")
+        result = self.attempt()
+        self.assertEqual(result["outcome"], "pending")
+        self.assertFalse(result["resume"])
+        self.assertEqual(len(self.calls()), 1)
+
     def test_team_without_reset_settings_grants_one_reset_below_one_percent(self):
         self.settings.write_text("{}")
         grant = resets.team_grant(self.settings)

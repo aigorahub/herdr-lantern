@@ -146,19 +146,29 @@ def register(args, world: desktop.World, root: Path) -> dict:
     addresses = [args.lead, *args.seat]
     if len(set(addresses)) != len(addresses):
         raise Refusal("Duplicate team seat")
-    seats = {}
-    for address in addresses:
-        row, current = terminal(world, address)
-        if row["workspace_id"] != args.space:
-            raise Refusal("Team seats must be in the same Herdr space")
-        seats[address] = seat_identity(current)
     path = run_path(root, world, args.space)
     with lock(path.with_suffix(".lock")):
         run = read_record(path, {})
-        if run and run.get("team") != str(team):
+        if run:
+            # A concurrent registration may have added seats after the initial scan.
+            world = desktop.read_world()
+            if world.server != run["server"]:
+                raise Refusal("Herdr server changed during registration")
+        seats = {}
+        for address in addresses:
+            row, current = terminal(world, address)
+            if row["workspace_id"] != args.space:
+                raise Refusal("Team seats must be in the same Herdr space")
+            seats[address] = seat_identity(current)
+        # A foreground process can change while the registered terminal still exists.
+        if run and run["seats"] and not any(
+                address in world.terminals and world.terminals[address]["created_ms"] == identity[0]
+                for address, identity in run["seats"].items()):
+            run = {"generation": str(uuid.uuid4())}
+        elif run and run.get("team") != str(team):
             raise Refusal("A different team is already registered in this space")
         record = {"server": world.server, "space": args.space, "team": str(team), "lead": args.lead,
-                  "seats": seats, "account": run.get("account")}
+                  "seats": seats, "account": run.get("account"), "generation": run.get("generation")}
         save_record(path, record)
     return {"outcome": "registered", "space": args.space}
 
@@ -435,8 +445,13 @@ def send_reset(request, path: Path, ledger: dict, intent: dict, reading: dict, l
     return response(intent, reading_after, limits_after, pool_after)
 
 
-def reserved_slots(ledger: dict, run: str) -> int:
-    return sum(entry["run"] == run and entry["status"] != "noCredit" for entry in ledger["intents"])
+def same_run(entry: dict, path: Path, run: dict) -> bool:
+    # Older registrations and their ledger entries both lack a generation.
+    return entry["run"] == path.name and entry.get("generation") == run.get("generation")
+
+
+def reserved_slots(ledger: dict, path: Path, run: dict) -> int:
+    return sum(same_run(entry, path, run) and entry["status"] != "noCredit" for entry in ledger["intents"])
 
 
 def attempted_this_episode(ledger: dict, pool: str, window: dict, stage: str, expected: dict,
@@ -472,8 +487,8 @@ def settle_pending(world: desktop.World, original: Path, path: Path, ledger: dic
     if time.time() >= intent["resets_at"]:
         return close("expired", {})
     run = read_record(original, {})
-    if run and run["server"]["key"] != world.server["key"]:
-        # This core cannot verify an assignment on another server.
+    if run and (run["server"]["key"] != world.server["key"] or not same_run(intent, original, run)):
+        # Neither another server nor a replacement run can verify the original assignment.
         return dict(summary(reading, limits), outcome="pending", resume=False)
     if not run:
         return close("void", {})
@@ -481,7 +496,7 @@ def settle_pending(world: desktop.World, original: Path, path: Path, ledger: dic
         grant = team_grant(Path(run["team"]))
     except (Refusal, ValueError):
         return close("void", {})
-    if not grant["cap"] or reserved_slots(ledger, original.name) > grant["cap"]:
+    if not grant["cap"] or reserved_slots(ledger, original, run) > grant["cap"]:
         return close("void", {})
     seat, stage, boundary, expected = (intent[key] for key in ("seat", "stage", "boundary", "evidence"))
     account = reading["account"]
@@ -519,7 +534,7 @@ def settle_pending(world: desktop.World, original: Path, path: Path, ledger: dic
             if now >= intent["resets_at"]:
                 return close("expired", pool)
             current = limiting_window(pool, stage, grant["threshold"], now)
-            if (reserved_slots(ledger, original.name) > grant["cap"] or not current
+            if (reserved_slots(ledger, original, run) > grant["cap"] or not current
                     or current["id"] != intent["window"] or current["reset_at"] - now <= grant["horizon"]
                     or (current["minutes"] == 300 and not boundary.get("no_fallback"))):
                 return close("void", pool)
@@ -586,7 +601,7 @@ def consume(request, world: desktop.World, checked: dict, args, root: Path, run_
                         raise Refusal("The reset handoff changed")
                     _, current = preflight(args.seat, stage, handoff, world, checked, run_file, account,
                                            turn, binding)
-                    if not current["cap"] or reserved_slots(ledger, run_file.name) > current["cap"]:
+                    if not current["cap"] or reserved_slots(ledger, run_file, run) > current["cap"]:
                         result["resume"] = False
                 except (OSError, RuntimeError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
                     result["resume"] = False
@@ -604,7 +619,7 @@ def consume(request, world: desktop.World, checked: dict, args, root: Path, run_
         pool_id, pool = active_pool(limits, expected["model"])
         state = trigger(limits, pool, args.stage)
         prior = [entry for entry in ledger["intents"] if entry["seat"] == args.seat
-                 and entry["run"] == run_file.name and entry["pool"] == pool_id
+                 and same_run(entry, run_file, run) and entry["pool"] == pool_id
                  and entry["stage"] == args.stage and entry["evidence"] == expected]
         last = prior[-1] if prior else None
         resume = last is None or recovered(last, limits, pool)
@@ -612,7 +627,7 @@ def consume(request, world: desktop.World, checked: dict, args, root: Path, run_
             record_recovery(last, pool)
             last["balance_after"] = reading.get("resets")
             save_record(path, ledger)
-        reserved = reserved_slots(ledger, run_file.name)
+        reserved = reserved_slots(ledger, run_file, run)
         base = dict(summary(reading, limits), stage=args.stage, pool=pool_id, resume=False,
                     reserved=reserved, max_per_run=grant["cap"])
 
@@ -646,7 +661,8 @@ def consume(request, world: desktop.World, checked: dict, args, root: Path, run_
             return dict(base, outcome="check_again")
         intent = {"key": str(uuid.uuid4()), "account": account, "pool": pool_id, "window": item["id"],
                   "resets_at": item["reset_at"], "remaining": item["remaining"], "stage": args.stage,
-                  "run": run_file.name, "seat": args.seat, "evidence": expected, "assignment": binding,
+                  "run": run_file.name, "generation": run.get("generation"), "seat": args.seat,
+                  "evidence": expected, "assignment": binding,
                   "boundary": boundary, "status": "pending", "retries": 0, "created_at": time.time()}
         ledger["intents"].append(intent)
         save_record(path, ledger)
