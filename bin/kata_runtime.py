@@ -552,7 +552,10 @@ def recover(conf, state):
             step = "leave it until the claim is released or expires, even if the name is yours"
         elif (signal == "needs-human" and not gated and not progress and not parent
               and meta.get("work.attention_msg") == "claim expired without hand-off"):
-            step = "check the previous agent has stopped before asking Lantern to take it again"
+            step = "check the previous agent has stopped"
+            if pr_url:
+                step += " and check the PR"
+            step += " before asking Lantern to take it again"
         elif signal == "needs-human":
             step = "needs your decision before anyone takes it"
         elif signal == "stuck" or gated:

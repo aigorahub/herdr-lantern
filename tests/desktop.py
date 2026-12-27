@@ -896,15 +896,20 @@ class DesktopTests(unittest.TestCase):
             self.assertIn("leave it", steps[4])
             self.assertIn("needs your decision", steps[5])
             self.assertIn("check the previous agent", steps[7])
+            self.assertIn("check the PR", steps[7])
             self.assertNotIn("kata ", output)
             for part in ("gone  Fix parser · unclaimed · registered to w3:p1", "remains: run tests",
                          "PR: " + url, "blocked by tools#mine", "2/3 children closed", "needs your decision"):
                 self.assertIn(part, output)
             page["total"] = 40
             del issues[2]["metadata"]["work.pr_state"]
+            del issues[7]["metadata"]["work.pr_url"]
             output = self.kata("recover")
             self.assertIn("9 open assignments shown, more in Kata", output)
             self.assertIn("check the PR", output.split("gone  Fix parser")[1].split("wait  Wait")[0])
+            retry = output.split("late  Retry")[1].split("free  Free")[0]
+            self.assertIn("check the previous agent", retry)
+            self.assertNotIn("check the PR", retry)
             desktop.field.write_json(Path(tmp) / "chat-start.json", dict(project="acme", project_uid="original"))
             calls.clear()
             with self.subTest("project name reused"):
