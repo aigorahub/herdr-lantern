@@ -1484,10 +1484,22 @@ if printf '%s\n' "$out" | grep -q 'agent send-keys'; then
     fail "rejected prompt submitted an unrelated draft"
 fi
 
-out=$(sh "$root/bin/herdr" agent prompt w1:p1 continue) ||
-    fail "a repeated prompt should recover from a stall"
-printf '%s\n' "$out" | grep -q 'agent send-keys w1:p1 Enter' ||
-    fail "old pane text prevented Enter for a new prompt"
+for input in '> unsent draft' '>'; do
+    printf '%s\n' '> continue' "$input" >"$FAKE_PANE"
+    out=$(sh "$root/bin/herdr" agent prompt w1:p1 continue) ||
+        fail "a repeated prompt should recover from a stall"
+    printf '%s\n' "$out" | grep -q 'agent send-keys w1:p1 Enter' ||
+        fail "old pane text prevented Enter for a new prompt"
+done
+
+printf '%s\n' '> continue drafting' >"$FAKE_PANE"
+if out=$(FAKE_REDRAW='> continue
+> continue drafting' sh "$root/bin/herdr" agent prompt w1:p1 continue --queue 2>"$err"); then
+    fail "redraw above a matching draft counted as delivery"
+fi
+if printf '%s\n' "$out" | grep -q 'agent send-keys'; then
+    fail "redraw submitted a draft sharing the prompt prefix"
+fi
 
 for redraw in 'hint: continue later
 > draft' '> continue later

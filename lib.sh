@@ -702,7 +702,7 @@ helper_prompt_count() {
             last = (index($0, ENVIRON["PROBE"]) == 1)
             count += last
         }
-        END { print (mode == "baseline" || last ? count + 0 : 0) }'
+        END { if (mode == "baseline" ? !last : last) print count + 0 }'
 }
 
 helper_prompt_seat_is_ready() {
@@ -760,19 +760,19 @@ helper_relay_agent_prompt() {
     "$_helper_real" agent prompt "$_helper_target" "$_helper_text" "$@" $_helper_extra &&
         return 0
     _helper_status=$?
+    # A draft already matching the probe leaves no safe baseline for Enter.
     [ -n "$_helper_matches" ] || return "$_helper_status"
     _helper_before=$("$_helper_real" agent read "$_helper_target" --lines 60 2>/dev/null) ||
         return "$_helper_status"
-    [ "$(helper_prompt_count "$_helper_before" current)" -gt "$_helper_matches" ] || return "$_helper_status"
+    _helper_current=$(helper_prompt_count "$_helper_before" current)
+    [ "${_helper_current:-0}" -gt "$_helper_matches" ] || return "$_helper_status"
     helper_pane_has_login_picker "$_helper_before" && return "$_helper_status"
     _helper_got=$("$_helper_real" agent get "$_helper_target" 2>/dev/null) || return $?
     helper_prompt_seat_is_ready "$_helper_got" || return "$_helper_status"
     "$_helper_real" agent send-keys "$_helper_target" Enter || return $?
     "$_helper_real" agent wait "$_helper_target" --timeout 120000 || return $?
-    # The wait proves nothing by itself: a pane that swallowed the Enter is
-    # idle already, so it returns at once and the caller is told the message
-    # went in. A pane that has not moved at all is the one answer that means
-    # it did not.
+    # A pane that swallowed Enter is already idle, so the wait can return
+    # immediately without the message ever leaving the input field.
     _helper_after=$("$_helper_real" agent read "$_helper_target" --lines 60 2>/dev/null) ||
         return "$_helper_status"
     if [ -z "$_helper_after" ] || [ "$_helper_after" = "$_helper_before" ]; then
