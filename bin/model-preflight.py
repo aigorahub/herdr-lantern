@@ -216,7 +216,9 @@ def read_claude_usage() -> ClaudeUsage:
         reset = limit.group(2).strip() if limit.group(2) else ""
         buckets.append(UsageBucket(f"Limit: {limit.group(1).strip()}", 100, reset))
     pattern = re.compile(
-        r"^(Current session|Current week \([^)]+\)):\s*(\d+)% used(?:\s*[·•\-]\s*resets\s+(.+))?$",
+        r"^(Current session|Current week \([^)]+\)):\s*(\d+)% used"
+        r"(?:[ \t]*[·•][ \t]*day \d+ of \d+\b)?"
+        r"(?:\s*[·•\-]\s*resets\s+(.+))?$",
         re.IGNORECASE | re.MULTILINE,
     )
     for match in pattern.finditer(result):
