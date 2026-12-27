@@ -3,6 +3,7 @@ import base64
 import json
 import os
 import re
+import shlex
 from pathlib import Path
 import subprocess
 import sys
@@ -66,13 +67,14 @@ else:
     value = {}
 print(json.dumps({'result': value}))
 ''')
+        launcher = self.root / 'herdr'
+        command = ' '.join(shlex.quote(path.absolute().as_posix()) for path in (Path(sys.executable), fake))
+        launcher.write_bytes(f'#!/bin/sh\nexec {command} "$@"\n'.encode('utf-8'))
+        launcher.chmod(0o700)
+        self.herdr = launcher
         if os.name == 'nt':
             self.herdr = self.root / 'herdr.cmd'
             self.herdr.write_text(f'@"{sys.executable}" "{fake}" %*\r\n')
-        else:
-            self.herdr = self.root / 'herdr'
-            self.herdr.write_text(f'#!{sys.executable}\nexec(compile(open({str(fake)!r}).read(), {str(fake)!r}, "exec"))\n')
-            self.herdr.chmod(0o700)
         (self.root / 'bin' / 'model-route.py').write_text('''import json, os, sys
 from pathlib import Path
 fixture = json.loads(Path(os.environ['SWITCH_FIXTURE']).read_text())
@@ -90,7 +92,7 @@ sys.exit(0 if fixture['available'] else 3)
 ''')
         self.addCleanup(patch.stopall)
         patch.object(switch, 'ROOT', self.root).start()
-        patch.dict(os.environ, {'SWITCH_FIXTURE': str(self.fixture), 'SWITCH_LOG': str(self.log)}).start()
+        patch.dict(os.environ, {'HERDR_REAL': launcher.as_posix(), 'SWITCH_FIXTURE': str(self.fixture), 'SWITCH_LOG': str(self.log)}).start()
 
     def run_cli(self, *args):
         from contextlib import redirect_stdout, redirect_stderr
@@ -162,9 +164,13 @@ sys.exit(0 if fixture['available'] else 3)
         self.assertFalse(any('close' in row or 'stop' in row for row in commands))
         self.assertNotEqual(self.start(offer)[0], 0)
 
+    def wrapper(self):
+        # The wrapper searches PATH for a real Herdr if Git sh cannot execute the fixture.
+        subprocess.run(['sh', '-c', 'test -x "$HERDR_REAL"'], check=True)
+        return patch.object(self, 'herdr', ROOT / 'bin' / 'herdr')
+
     def test_switch_through_lantern_wrapper_waits_for_turn_start(self):
-        with patch.dict(os.environ, {'HERDR_REAL': str(self.herdr)}):
-            self.herdr = ROOT / 'bin' / 'herdr'
+        with self.wrapper():
             code, result = self.start(self.configure_offer())
         self.assertEqual(code, 0, result)
         prompt, = [row for row in self.commands() if row[:2] == ['agent', 'prompt']]
@@ -184,8 +190,7 @@ sys.exit(0 if fixture['available'] else 3)
 
     def check_rejection(self, reason):
         self.change(rejection=reason)
-        with patch.dict(os.environ, {'HERDR_REAL': str(self.herdr)}):
-            self.herdr = ROOT / 'bin' / 'herdr'
+        with self.wrapper():
             offer = self.configure_offer()
             code, result = self.start(offer)
             self.assertNotEqual(code, 0)
