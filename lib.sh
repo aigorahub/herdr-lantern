@@ -738,6 +738,11 @@ helper_relay_agent_prompt() {
         printf '%s\n' "lantern: $_helper_target is not ready; observe with agent get/read/wait" >&2
         return 2
     }
+    # A replacement's first turn can outlast agent-switch's RPC deadline.
+    # Send once and let the switch inspect the pane without replaying keys.
+    if [ "${LANTERN_SWITCH_PROMPT:-}" = 1 ]; then
+        exec "$_helper_real" agent prompt "$_helper_target" "$_helper_text" "$@"
+    fi
     # A failed read or an old match leaves no evidence that this attempt
     # put the text there. Still allow the normal prompt, but never Enter.
     _helper_can_retry=0

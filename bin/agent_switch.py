@@ -70,6 +70,8 @@ def invoke(binary: str, args: list[str], *, mutate: bool = False) -> str:
     env = field.herdr_environment(binary)
     if mutate:
         env["HERDR_HELPER_OK"] = "1"
+    if args[:2] == ["agent", "prompt"]:
+        env["LANTERN_SWITCH_PROMPT"] = "1"
     proc = subprocess.run(field.herdr_command(binary, args), capture_output=True, text=True,
                           encoding="utf-8", errors="replace", timeout=90, env=env)
     if proc.returncode:
@@ -239,7 +241,13 @@ def main() -> int:
                   "Do not stop, close, or send messages to that agent. "
                   "Decode this base64 UTF-8 absolute path and read its JSON context field "
                   "for the complete task and progress. Context file path (base64 UTF-8): " + encoded_path)
-        invoke(binary, ["agent", "prompt", pane, prompt, "--wait"], mutate=True)
+        try:
+            invoke(binary, ["agent", "prompt", pane, prompt], mutate=True)
+            invoke(binary, ["agent", "read", pane, "--lines", "60", "--format", "text"])
+        except (ValueError, OSError, RuntimeError, subprocess.TimeoutExpired):
+            # A timeout may include the entire brief in its command line.
+            raise ValueError("Replacement started. Delivery unconfirmed. Inspect the pane and saved "
+                             "offer before continuing. Do not repeat the prompt.") from None
         print(json.dumps({"source_pane": args.pane, "replacement_pane": pane,
                           "route": args.route, "model": resolved["model"],
                           "original_preserved": True}))
