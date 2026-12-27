@@ -431,7 +431,7 @@ def notes(state_dir: Path) -> dict:
         if key in important or key in aliases.values():
             # Reserve even the gate ids we have yet to migrate.
             target = free_gate_id(key, important, aliases, gates)
-            aliases[key] = target
+        aliases[key] = target
         important[target] = text
     return {"important": important,
             **({"review_gate_aliases": aliases} if aliases else {}),
@@ -1387,6 +1387,10 @@ def main() -> int:
                 key = clean(args.id)
                 aliases = data.get("review_gate_aliases", {})
                 if args.kind == "review-gate":
+                    if key not in aliases and key in aliases.values():
+                        if args.operation == "clear":
+                            return 0
+                        aliases[key] = free_gate_id(key, data["important"], aliases, {})
                     # Keep the alias after clear so a retry cannot delete the original Important note.
                     key = aliases.get(key, key)
                 elif args.kind == "important" and args.operation == "set":

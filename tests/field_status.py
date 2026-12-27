@@ -692,6 +692,14 @@ class FieldStatusTests(unittest.TestCase):
             self.assertEqual(status.notes(state_dir)["important"], {})
             self.assertNotIn("review_gates", json.loads(path.read_text(encoding="utf-8")))
 
+            status.write_json(path, {"review_gates": {"release": "Await approval"}})
+            note = [sys.executable, str(BIN / "field_status.py"), "--state-dir", root, "note"]
+            subprocess.run([*note, "important", "set", "release", "Deploy today"], check=True)
+            self.assertEqual(status.notes(state_dir)["important"],
+                             {"release": "Deploy today", "release-review": "Await approval"})
+            subprocess.run([*note, "review-gate", "clear", "release"], check=True)
+            self.assertEqual(status.notes(state_dir)["important"], {"release": "Deploy today"})
+
     def test_unrelated_note_write_keeps_gates_with_taken_important_ids(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "field-status-notes.json"
@@ -727,6 +735,17 @@ class FieldStatusTests(unittest.TestCase):
             self.assertEqual(status.notes(Path(root))["important"],
                              {"release": "Build is ready", "release-review": "Deploy today",
                               "release-review-2": "Wait for owner approval"})
+            subprocess.run([*legacy, "clear", "release-review-2"], check=True)
+            subprocess.run([*legacy, "set", "release-review-2", "Check docs"], check=True)
+            self.assertEqual(status.notes(Path(root))["important"],
+                             {"release": "Build is ready", "release-review": "Deploy today",
+                              "release-review-2": "Wait for owner approval",
+                              "release-review-2-review": "Check docs"})
+            subprocess.run([*legacy, "clear", "release"], check=True)
+            subprocess.run([*legacy, "set", "release-review-2", "Update docs"], check=True)
+            self.assertEqual(status.notes(Path(root))["important"],
+                             {"release": "Build is ready", "release-review": "Deploy today",
+                              "release-review-2-review": "Update docs"})
 
     def test_legacy_review_gate_command_updates_important(self):
         with tempfile.TemporaryDirectory() as root:
