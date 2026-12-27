@@ -1108,7 +1108,7 @@ def window(data: object, label: str, key: str) -> dict | None:
     if used is None or not 0 <= used <= 100:
         return None
     minutes = number(data.get("windowMinutes", data.get("windowDurationMins")))
-    return {"id": field.clean(key), "label": field.clean(label), "remaining": 100 - used,
+    return {"id": field.clean(key), "label": field.clean(label), "remaining": round(100 - used, 6),
             "minutes": minutes, "reset_at": epoch(data.get("resetsAt")),
             "reset_text": field.clean(data.get("resetDescription"), 180)}
 

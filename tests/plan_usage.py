@@ -221,6 +221,12 @@ for line in sys.stdin:
         return self.run_cli("consume", "--seat", seat, "--stage", "low", "--worktree", str(self.worktree),
                             "--reason", "Next packet uses 12%")
 
+    def test_fractional_remaining_at_switch_threshold_is_not_low(self):
+        pool = {"primary": {"usedPercent": 99.9, "windowMinutes": 300, "resetsAt": self.refill}}
+        self.assertIsNone(resets.limiting_window(pool, "low", 0.1, time.time()))
+        pool["primary"]["usedPercent"] = 99.91
+        self.assertIsNotNone(resets.limiting_window(pool, "low", 0.1, time.time()))
+
     def test_team_without_reset_settings_grants_one_reset_below_one_percent(self):
         self.settings.write_text("{}")
         grant = resets.team_grant(self.settings)
