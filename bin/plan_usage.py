@@ -645,9 +645,10 @@ def recheck_vibepulse(shared: Path, value: dict) -> dict:
 
 def cached_snapshot(shared: Path, server: dict) -> dict:
     value = field.read_json(shared / "snapshot.json", {})
+    value = recheck_vibepulse(shared, value)
     if value.get("server") != server:
         return {"rows": [], "scan_failed": True}
-    return recheck_vibepulse(shared, value)
+    return value
 
 
 def saved_resets(rows: list[dict], now: float) -> dict | None:
