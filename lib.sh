@@ -191,14 +191,10 @@ helper_conf_set_keys() {
 helper_spawn_summary() {
     # Prints the user’s spawn default from the current shell vars.
     _helper_ss_kind=${HELPER_SPAWN_KIND:-claude}
-    _helper_ss_model=${HELPER_SPAWN_MODEL:-}
-    _helper_ss_effort=${HELPER_SPAWN_EFFORT:-}
-    if [ -n "$_helper_ss_model" ] && [ -n "$_helper_ss_effort" ]; then
-        printf '%s · %s · %s' "$_helper_ss_kind" "$_helper_ss_model" "$_helper_ss_effort"
-    elif [ -n "$_helper_ss_model" ]; then
-        printf '%s · %s' "$_helper_ss_kind" "$_helper_ss_model"
-    else
-        printf '%s · live default' "$_helper_ss_kind"
+    _helper_ss_model=${HELPER_SPAWN_MODEL:-live default}
+    printf '%s · %s' "$_helper_ss_kind" "$_helper_ss_model"
+    if [ -n "${HELPER_SPAWN_EFFORT:-}" ]; then
+        printf ' · %s' "$HELPER_SPAWN_EFFORT"
     fi
 }
 

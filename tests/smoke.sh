@@ -162,6 +162,10 @@ sh "$root/bin/onboard" --config-dir "$onboard_cli" --state-dir "$onboard_cli/sta
     plan >"$onboard_out" || fail "onboard plan"
 grep -q '^onboarded: yes$' "$onboard_out" || fail "onboard plan should see the marker"
 sh "$root/bin/onboard" --config-dir "$onboard_cli" --state-dir "$onboard_cli/state" \
+    apply --kind claude --effort high >"$onboard_out" || fail "onboard apply effort alone"
+grep -q '^summary: claude · live default · high$' "$onboard_out" ||
+    fail "onboard should show effort with the live default"
+sh "$root/bin/onboard" --config-dir "$onboard_cli" --state-dir "$onboard_cli/state" \
     doctor >"$onboard_out" || true
 grep -q '^herdr:' "$onboard_out" || fail "onboard doctor should report herdr"
 grep -q '^python:' "$onboard_out" || fail "onboard doctor should report python"
