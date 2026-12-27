@@ -1201,7 +1201,6 @@ def open_home() -> dict:
             run([HC, "label", home["address"], "lantern.instance=" + instance,
                  "lantern.helper=" + record["helper_binary"]])
             notices = ensure_views(record, state)
-            notices.extend(tab_copy.auto_enable_tab_copy(state, run, app, APP))
             return {"terminal": home["address"], "reused": True, "notices": notices}
         helper_binary = helper_argv(config, "")[0]
         if home:
@@ -1221,7 +1220,6 @@ def open_home() -> dict:
         run([HC, "label", made["terminal"], "lantern.desktop=home", "lantern.instance=" + instance,
              "lantern.helper=" + helper_binary])
         notices = ensure_views(record, state)
-        notices.extend(tab_copy.auto_enable_tab_copy(state, run, app, APP))
         return dict(made, native=True, notices=notices)
     finally:
         lock.close()
@@ -1265,16 +1263,14 @@ def tab_copy_command(args: list[str]) -> dict:
     state = state_dir()
     if action == "status":
         return tab_copy.tab_copy_status(state, run, APP)
-    # Automatic setup already holds open.lock while cloning the active layout.
+    # Keep layout changes from racing with open while it arranges panes.
     lock = runtime.FileLock(state / "open.lock")
     try:
         if not lock.acquire():
             raise RuntimeError("Lantern is already opening or changing the tab bar")
         if action == "revert":
             return tab_copy.revert_tab_copy(state, app, layout_name=layout_name, run_fn=run, app_bin=APP)
-        result = tab_copy.enable_tab_copy(state, run, app, APP)
-        assert result is not None
-        return result
+        return tab_copy.enable_tab_copy(state, run, app, APP)
     finally:
         lock.close()
 
