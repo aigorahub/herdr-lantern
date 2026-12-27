@@ -400,6 +400,17 @@ def record_outcome(row: dict, data: dict, task_id: str, token: str,
     data["outcomes"][row["pane_id"]] = outcome
 
 
+def free_gate_id(key: str, important: dict, aliases: dict, gates: dict) -> str:
+    reserved = set(important).union(gates, aliases, aliases.values())
+    number = 1
+    while True:
+        suffix = "-review" if number == 1 else f"-review-{number}"
+        target = key[:90 - len(suffix)] + suffix
+        if target not in reserved:
+            return target
+        number += 1
+
+
 def notes(state_dir: Path) -> dict:
     data = read_json(state_dir / "field-status-notes.json", {"important": {}, "needs_you": {}, "keep": {}, "done": {}})
     for key in ("important", "needs_you", "review_gates", "review_gate_aliases", "keep", "done"):
@@ -417,16 +428,9 @@ def notes(state_dir: Path) -> dict:
         raise ValueError("invalid review gate alias")
     for key, text in gates.items():
         target = key
-        if key in important:
+        if key in important or key in aliases.values():
             # Reserve even the gate ids we have yet to migrate.
-            suffix = "-review"
-            number = 1
-            while True:
-                target = key[:90 - len(suffix)] + suffix
-                if target not in important and target not in gates:
-                    break
-                number += 1
-                suffix = f"-review-{number}"
+            target = free_gate_id(key, important, aliases, gates)
             aliases[key] = target
         important[target] = text
     return {"important": important,
@@ -1357,9 +1361,19 @@ def main() -> int:
                 group = "needs_you" if args.kind == "needs-you" else (
                     args.kind if args.kind in ("keep", "done") else "important")
                 key = clean(args.id)
+                aliases = data.get("review_gate_aliases", {})
                 if args.kind == "review-gate":
                     # Keep the alias after clear so a retry cannot delete the original Important note.
-                    key = data.get("review_gate_aliases", {}).get(key, key)
+                    key = aliases.get(key, key)
+                elif args.kind == "important" and args.operation == "set":
+                    important = data["important"]
+                    for gate, target in aliases.items():
+                        if target == key:
+                            replacement = free_gate_id(gate, important, aliases, {})
+                            aliases[gate] = replacement
+                            if key in important:
+                                important[replacement] = important.pop(key)
+                            break
                 if args.operation == "set":
                     if group in ("keep", "done"):
                         rows = read_json(state_dir / "field-status-rows.json", {"rows": []}).get("rows", [])

@@ -703,7 +703,8 @@ class FieldStatusTests(unittest.TestCase):
             self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["important"],
                              {"release": "Build is ready", "release-review": "Check docs",
                               "release-review-2": "Wait for owner approval"})
-            legacy = [sys.executable, str(BIN / "field_status.py"), "--state-dir", root, "note", "review-gate"]
+            note = [sys.executable, str(BIN / "field_status.py"), "--state-dir", root, "note"]
+            legacy = [*note, "review-gate"]
             subprocess.run([*legacy, "set", "release", "Await signoff"], check=True)
             self.assertEqual(status.notes(Path(root))["important"],
                              {"release": "Build is ready", "release-review": "Check docs",
@@ -711,6 +712,21 @@ class FieldStatusTests(unittest.TestCase):
             subprocess.run([*legacy, "clear", "release"], check=True)
             self.assertEqual(status.notes(Path(root))["important"],
                              {"release": "Build is ready", "release-review": "Check docs"})
+            subprocess.run([*note, "important", "set", "release-review-2", "Deploy today"], check=True)
+            subprocess.run([*legacy, "clear", "release"], check=True)
+            independent = {"release": "Build is ready", "release-review": "Check docs",
+                           "release-review-2": "Deploy today"}
+            self.assertEqual(status.notes(Path(root))["important"], independent)
+            subprocess.run([*legacy, "set", "release", "Retry review"], check=True)
+            self.assertEqual(status.notes(Path(root))["important"],
+                             {**independent, "release-review-3": "Retry review"})
+
+            status.write_json(path, {"important": {"release": "Build is ready"},
+                                     "review_gates": {"release": "Wait for owner approval"}})
+            subprocess.run([*note, "important", "set", "release-review", "Deploy today"], check=True)
+            self.assertEqual(status.notes(Path(root))["important"],
+                             {"release": "Build is ready", "release-review": "Deploy today",
+                              "release-review-2": "Wait for owner approval"})
 
     def test_legacy_review_gate_command_updates_important(self):
         with tempfile.TemporaryDirectory() as root:
