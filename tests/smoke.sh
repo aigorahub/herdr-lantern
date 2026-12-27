@@ -2247,8 +2247,8 @@ run_launch() {
     fi
     mkdir -p "$argv_dir/state"
     env -i \
-        HOME="$argv_home" \
         USERPROFILE="$(helper_native_path "$argv_home")" \
+        HOME="$argv_home" \
         PATH="/usr/bin:/bin" \
         LANTERN_UPDATE_URL="file:///nonexistent-lantern-update" \
         HERDR_PLUGIN_ROOT="$root" \
