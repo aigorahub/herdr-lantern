@@ -1413,10 +1413,21 @@ bad process information
             row = system_resources.Consumer(55, "start", 80000, "node", False)
             for arguments, expected in (
                 (["--require", "loader.js", str(script), "--token=private"], "jest-worker · bookstore (55)"),
+                (["--no-warnings", str(script)], "jest-worker · bookstore (55)"),
+                (["--enable-source-maps", str(script)], "jest-worker · bookstore (55)"),
                 (["--eval=private", str(script)], "node · bookstore (55)"),
             ):
                 with patch.object(desktop, "process_argv", return_value=["node", *arguments]):
                     self.assertEqual(system_resources.consumer_label(row, {55: project}), expected)
+
+    def test_isolated_python_worker_shows_the_relative_script(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / "bookstore"
+            project.mkdir()
+            (project / "worker.py").touch()
+            row = system_resources.Consumer(55, "start", 80000, "python3", False)
+            with patch.object(desktop, "process_argv", return_value=["python3", "-I", "worker.py"]):
+                self.assertEqual(system_resources.consumer_label(row, {55: project}), "worker.py · bookstore (55)")
 
     def test_memory_history_ages_out_old_samples_and_ignores_reused_pids(self):
         history = system_resources.MemoryHistory()
