@@ -1,6 +1,7 @@
 """Serialize edits across all state roots that share one config."""
 from __future__ import annotations
 
+from codecs import BOM_UTF8
 import subprocess
 import sys
 import tempfile
@@ -40,6 +41,8 @@ def edit_config(conf: Path, pairs: dict[str, str], guard=None, *, shell="sh", re
         with tempfile.TemporaryDirectory(dir=conf.parent) as directory:
             draft = Path(directory) / "helper.conf"
             source = original if original is not None else (ROOT / "helper.conf.example").read_bytes()
+            # Key replacement and removal match at byte zero.
+            source = source.removeprefix(BOM_UTF8)
             if remove:
                 keys = tuple(key.encode() + b"=" for key in remove)
                 source = b"\n".join(line for line in source.split(b"\n") if not line.startswith(keys))

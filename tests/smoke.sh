@@ -44,6 +44,15 @@ update_dir=
 model_dir=
 trap 'rm -f "$tmp" "$err"; [ -n "$onboard_cli" ] && rm -rf "$onboard_cli"; [ -n "$fake" ] && rm -rf "$fake"; [ -n "$fake_prompt" ] && rm -rf "$fake_prompt"; [ -n "$fake_start" ] && rm -rf "$fake_start"; [ -n "$fake_ws" ] && rm -rf "$fake_ws"; [ -n "$fake_cmd" ] && rm -rf "$fake_cmd"; [ -n "$fake_py" ] && rm -rf "$fake_py"; [ -n "$fake_agents" ] && rm -rf "$fake_agents"; [ -n "$argv_dir" ] && rm -rf "$argv_dir"; [ -n "$open_dir" ] && rm -rf "$open_dir"; [ -n "$elves_tmp" ] && rm -rf "$elves_tmp"; [ -n "$update_dir" ] && rm -rf "$update_dir"; [ -n "$model_dir" ] && rm -rf "$model_dir"' EXIT
 
+printf '\357\273\277# settings\r\nHELPER_AGENT="claude"\r\n' >"$tmp"
+helper_parse_conf "$tmp" && [ "$HELPER_AGENT" = claude ] || fail "UTF-8 BOM before a comment"
+printf '\357\273\277HELPER_AGENT="codex"\n' >"$tmp"
+helper_parse_conf "$tmp" && [ "$HELPER_AGENT" = codex ] || fail "UTF-8 BOM before a setting"
+printf '# settings\n\357\273\277HELPER_AGENT="codex"\n' >"$tmp"
+if helper_parse_conf "$tmp" 2>/dev/null; then
+    fail "only the first line may start with a BOM"
+fi
+
 printf '%s\n' 'HELPER_AGENT="devin"' 'HELPER_SPAWN_KIND="claude"' \
     'HELPER_SPAWN_MODEL="cursor grok 4.6 high fast"' \
     'HELPER_SPAWN_EFFORT="high"' >"$tmp"
