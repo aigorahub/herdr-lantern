@@ -1026,15 +1026,20 @@ class DesktopTests(unittest.TestCase):
                                                      {"HELPER_AGENT": "claude"}))
 
     def test_desktop_cursor_agent_without_agent(self):
+        def assert_helper(config, expected_kind, expected_binary):
+            kind, command = desktop.helper_command(config)
+            self.assertEqual(kind, expected_kind)
+            self.assertTrue(os.path.samefile(command, expected_binary), (command, expected_binary))
+
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, PATH=tmp):
             binary = Path(tmp) / ("cursor-agent.exe" if os.name == "nt" else "cursor-agent")
             binary.touch(mode=0o755)
             for config in ({}, {"HELPER_AGENT": "cursor"}):
-                self.assertEqual(desktop.helper_command(config), ("agent", str(binary)))
+                assert_helper(config, "agent", binary)
             claude = binary.with_name("claude" + binary.suffix)
             claude.touch(mode=0o755)
-            self.assertEqual(desktop.helper_command({}), ("claude", str(claude)))
-            self.assertEqual(desktop.helper_command({"HELPER_AGENT": "cursor"}), ("agent", str(binary)))
+            assert_helper({}, "claude", claude)
+            assert_helper({"HELPER_AGENT": "cursor"}, "agent", binary)
 
     def test_claude_hooks_preserve_local_settings_and_explicit_settings_argument(self):
         with patch.object(desktop, "helper_command", return_value=("claude", "/bin/claude")):
