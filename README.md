@@ -1094,7 +1094,9 @@ access; native CLI remapping remains explicit. See [Gemini routing](docs/gemini-
   high, xhigh, and max. It keeps the Fable quota check and substitute consent.
 - Cursor: `fable 5.1 high` and `fable 5.1 thinking high` select the exact
   `claude-fable-5-1-*` entries. Cursor Astra remains unavailable unless
-  `agent --list-models` adds it. The Cursor default remains live Sol high Fast.
+  `agent --list-models` adds it. The Cursor default is Sol high Fast
+  when it is listed, otherwise the first high and fast entry that is not
+  Composer or Grok.
 
 The 2026-09-05 check differs from the kickoff catalog. Codex now lists Astra
 Fast with tier ID `priority`. The default keeps it off. A Fast request needs
