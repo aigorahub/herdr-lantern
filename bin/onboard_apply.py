@@ -23,18 +23,18 @@ def apply(conf: Path, kind: str, model: str, effort: str) -> None:
 
 @contextmanager
 def config_lock(conf: Path):
-    conf = conf.resolve()
     lock = FileLock(conf.parent / ".lantern" / "apply.lock")
     try:
         if not lock.acquire():
             raise RuntimeError("another apply is already running")
-        yield conf
+        yield
     finally:
         lock.close()
 
 
 def edit_config(conf: Path, pairs: dict[str, str], guard=None, *, shell="sh", remove=()) -> None:
-    with config_lock(conf) as conf:
+    with config_lock(conf):
+        conf = conf.resolve()
         original = conf.read_bytes() if conf.exists() else None
         # Only the lock owner can publish. A shell that outlives this process
         # can finish editing its private copy without changing the live file.

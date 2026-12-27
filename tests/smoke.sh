@@ -140,6 +140,8 @@ if ln -s ../settings "$onboard_cli/linked/helper.conf" 2>/dev/null && [ -L "$onb
         fail "onboard apply through a symlink"
     [ -L "$onboard_cli/linked/helper.conf" ] && grep -q '^HELPER_SPAWN_KIND="codex"' "$onboard_cli/settings" ||
         fail "onboard apply should update the target and preserve the link"
+    [ ! -e "$onboard_cli/.lantern/apply.lock" ] ||
+        fail "onboard apply should keep the lock in the Lantern config directory"
 fi
 
 sh "$root/bin/onboard" --config-dir "$onboard_cli" --state-dir "$onboard_cli/state" \
