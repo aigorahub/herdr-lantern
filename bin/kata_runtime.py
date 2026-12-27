@@ -568,7 +568,7 @@ def recover(conf, state):
         elif retry:
             step = "check the previous agent has stopped"
         elif signal == "needs-human":
-            step = "this needs your decision" if parent else "this needs your decision before anyone takes it"
+            step = "this needs your decision"
         elif signal == "stuck" or gated:
             step = "clear what blocks it first"
         elif progress:
