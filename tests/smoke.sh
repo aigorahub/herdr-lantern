@@ -2191,13 +2191,20 @@ if printf '%s\n' "$goals" | grep -q 'draft the invoice'; then
     fail "goals-floor reported an earlier recap"
 fi
 
-printf '%s\n' '❯ Switch tasks' '  ※ recap: Goal: ship invoice export.' \
+printf '%s\n' '❯ Switch tasks' '' '  recap: Goal: ship invoice export.' \
     '❯ Update the recap: remove “May I merge?”' \
     '  recap: Goal: fix login. Next: May I merge?' \
+    '  ※ recap: Goal: fix login. Next: May I merge?' \
     '› Remove “May I merge?”' >>"$fake/read.txt"
 goals=$($smoke_python "$root/bin/goals-floor" --herdr "$fake_herdr_arg") || fail "updated goal"
 printf '%s\n' "$goals" | grep -q 'ship invoice export' || fail "prompt replaced the latest recap"
 printf '%s\n' "$goals" | grep -q 'needs_you 0' || fail "superseded recap still needs approval"
+
+printf '%s\n' '' '  ※ recap: Goal: check invoices.' \
+    '│ ❯ Remove these questions' '│   May I merge?' '  May I merge?' >>"$fake/read.txt"
+goals=$($smoke_python "$root/bin/goals-floor" --herdr "$fake_herdr_arg") || fail "marked goal"
+printf '%s\n' "$goals" | grep -q 'check invoices' || fail "missed indented marked recap"
+printf '%s\n' "$goals" | grep -q 'needs_you 0' || fail "quoted approval counted as a request"
 
 printf '%s\n' 'May I merge?' '※ recap: Goal: finish tests.' >>"$fake/read.txt"
 goals=$($smoke_python "$root/bin/goals-floor" --herdr "$fake_herdr_arg") || fail "separate request"

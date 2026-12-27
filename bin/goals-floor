@@ -12,7 +12,7 @@ import sys
 from pathlib import Path
 
 GOAL_ACTIVE_RE = re.compile(r"/goal\s+active(?:\s*\(([^)]+)\))?", re.I)
-RECAP_RE = re.compile(r"^(?:\s*※\s*)?recap:\s*(.*)", re.I)
+RECAP_RE = re.compile(r"^\s*(?:※\s*)?recap:\s*(.*)", re.I)
 PROMPT_RE = re.compile(r"^[ \t│]*[>❯›❱](?:[ \t]|$)")
 GOAL_INLINE_RE = re.compile(r"\bGoal:\s*(.+?)(?:\.\s+|\s+Next\b|$)", re.I | re.S)
 NEXT_INLINE_RE = re.compile(
@@ -92,19 +92,19 @@ def collect_recap(lines: list[str]) -> tuple[str, bool]:
     in_prompt = False
     outside_request = False
     for line in lines:
-        match = RECAP_RE.match(line)
-        if match:
-            buf = [clean_line(match.group(1))]
-            in_recap = True
-            in_prompt = False
-            continue
         if PROMPT_RE.match(line):
             in_recap = False
             in_prompt = True
             continue
-        if in_prompt and line[:1].isspace():
+        # A prompt can quote a whole recap, including its marker.
+        if in_prompt and re.match(r"^[│┃]?[ \t]+\S", line):
             continue
         in_prompt = False
+        match = RECAP_RE.match(line)
+        if match:
+            buf = [clean_line(match.group(1))]
+            in_recap = True
+            continue
         stripped = line.strip()
         if (
             not stripped
@@ -240,7 +240,7 @@ def main() -> int:
                         "read",
                         pane,
                         "--source",
-                        "recent",
+                        "recent-unwrapped",
                         "--lines",
                         str(args.lines),
                         "--format",
