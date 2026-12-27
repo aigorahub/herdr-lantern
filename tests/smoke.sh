@@ -2329,13 +2329,16 @@ if grep -qF 'capture --path' "$argv_dir/state/workdir/CLAUDE.md"; then
 fi
 
 # Runtime instructions follow the saved prompt, past Codex's default 32 KiB.
+mkdir -p "$argv_dir/.git"
+printf '%1048576s' 'Parent guidance' >"$argv_dir/AGENTS.md"
 cp "$root/prompt.md" "$argv_dir/config/prompt.md"
 argv_is "Codex Astra coordinator" 'HELPER_AGENT="codex"
 HELPER_MODEL="gpt-6.3-astra"
 HELPER_EFFORT="medium"
 HELPER_SPAWN_KIND="claude"' ' [--model] [gpt-6.3-astra] [--config] [model_reasoning_effort="medium"]'
 doc_limit=$(printf '%s\n' "$_argv_got" | sed -n 's/.*\[--config\] \[project_doc_max_bytes=\([0-9][0-9]*\)\].*/\1/p')
-[ "${doc_limit:-32768}" -ge "$(wc -c <"$argv_dir/state/workdir/AGENTS.md")" ] ||
+doc_bytes=$(cat "$argv_dir/AGENTS.md" "$argv_dir/state/workdir/AGENTS.md" | wc -c)
+[ "${doc_limit:-32768}" -ge "$doc_bytes" ] ||
     fail "Codex would truncate the coordinator instructions"
 
 argv_is "codex" 'HELPER_AGENT="codex"
