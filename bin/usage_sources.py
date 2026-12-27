@@ -1269,11 +1269,15 @@ def parse_claude(payload: object, observed: float, auth: dict) -> dict:
                 zone = ZoneInfo(dated[6])
                 current = datetime.fromtimestamp(observed, zone)
                 hour = int(dated[3]) % 12 + (12 if dated[5] == "pm" else 0)
-                reset = datetime.strptime(f"{current.year} {dated[1]} {dated[2]}", "%Y %b %d").replace(
-                    hour=hour, minute=int(dated[4] or 0), tzinfo=zone)
-                if (current - reset).days > 180:
-                    reset = reset.replace(year=current.year + 1)
-                reset_at = reset.timestamp()
+                candidates = []
+                for year in (current.year, current.year - 1, current.year + 1):
+                    try:
+                        reset = datetime.strptime(f"{year} {dated[1]} {dated[2]}", "%Y %b %d").replace(
+                            hour=hour, minute=int(dated[4] or 0), tzinfo=zone)
+                    except ValueError:
+                        continue
+                    candidates.append(reset.timestamp())
+                reset_at = min(candidates, key=lambda stamp: abs(stamp - observed), default=None)
             except (ValueError, KeyError):
                 pass
         key = "primary" if session else "secondary" if model is None else "claude-weekly-scoped-" + model.lower()

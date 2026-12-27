@@ -1962,6 +1962,10 @@ class UsageTests(unittest.TestCase):
         dated = dict(payload, result="Current week (all models): 68% used · day 1 of 7 · resets Nov 22 at 4am (America/New_York)")
         week = sources.parse_claude(dated, now, auth)["windows"][0]
         self.assertEqual((week["id"], week["remaining"], week["reset_at"]), ("secondary", 32, 1795338000))
+        december = dict(payload, result="Current week (all models): 67% used · resets Dec 31 at 9am (UTC)")
+        january = dict(payload, result="Current week (all models): 67% used · resets Jan 1 at 9am (UTC)")
+        self.assertEqual(sources.parse_claude(december, 1798761600, auth)["windows"][0]["reset_at"], 1798707600)
+        self.assertEqual(sources.parse_claude(january, 1798707600, auth)["windows"][0]["reset_at"], 1798794000)
         for mutation in ({"is_error": True}, {"num_turns": 1}, {"num_turns": False}, {"subtype": "error"},
                          {"result": "Current week (all models): 101% used"}, {"result": "Total cost: $0.00"}):
             with self.subTest(mutation=mutation), self.assertRaises(sources.SourceError):
