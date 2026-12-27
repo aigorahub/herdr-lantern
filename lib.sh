@@ -738,6 +738,13 @@ helper_relay_agent_prompt() {
         printf '%s\n' "lantern: $_helper_target is not ready; observe with agent get/read/wait" >&2
         return 2
     }
+    # A failed read or an old match leaves no evidence that this attempt
+    # put the text there. Still allow the normal prompt, but never Enter.
+    _helper_can_retry=0
+    if _helper_initial=$("$_helper_real" agent read "$_helper_target" --lines 60 2>/dev/null) &&
+        ! helper_pane_holds_text "$_helper_text" "$_helper_initial"; then
+        _helper_can_retry=1
+    fi
     _helper_extra=
     if ! helper_argv_has_flag --wait "$@"; then
         _helper_extra="--wait --timeout 120000"
@@ -750,6 +757,7 @@ helper_relay_agent_prompt() {
     "$_helper_real" agent prompt "$_helper_target" "$_helper_text" "$@" $_helper_extra &&
         return 0
     _helper_status=$?
+    [ "$_helper_can_retry" = 1 ] || return "$_helper_status"
     _helper_before=$("$_helper_real" agent read "$_helper_target" --lines 60 2>/dev/null) ||
         _helper_before=
     helper_pane_holds_text "$_helper_text" "$_helper_before" ||

@@ -1417,6 +1417,7 @@ case "$1 $2" in
         printf 'no such agent: %s\n' "$3" >&2
         exit 3
     fi
+    [ "$5" != --queue ] || exit 1
     if [ "$5" = --wait ]; then
         printf '> %s\n' "$4" >>"$FAKE_PANE"
         exit 1
@@ -1469,6 +1470,14 @@ if out=$(sh "$root/bin/herdr" agent prompt gone "unrelated failure" 2>"$err"); t
 fi
 if printf '%s\n' "$out" | grep -q 'agent send-keys'; then
     fail "a prompt failure that is not a stall must not press Enter"
+fi
+
+printf '%s\n' '> continue' '> unsent draft' >"$FAKE_PANE"
+if out=$(sh "$root/bin/herdr" agent prompt w1:p1 continue --queue 2>"$err"); then
+    fail "old pane text counted as delivery after a rejected flag"
+fi
+if printf '%s\n' "$out" | grep -q 'agent send-keys'; then
+    fail "rejected prompt submitted an unrelated draft"
 fi
 
 # The stall path, with a pane that swallows the Enter. `agent wait` answers
