@@ -4,14 +4,6 @@ All notable changes to Lantern, by Elves are documented here.
 
 ## [Unreleased]
 
-### Added
-
-- Plan Usage can show today's estimated spend per agent, and limits for services
-  Lantern doesn't read itself, from VibePulse on macOS (#159). Set
-  `vibepulse_export` in `usage-preferences.json` to the absolute path of
-  VibePulse's `vibepulse-export` helper. It is off by default and needs a
-  VibePulse build that includes the helper.
-
 ## [0.23.0] - 2026-12-16
 
 ### Added
