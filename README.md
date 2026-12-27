@@ -547,8 +547,7 @@ On macOS, Plan Usage can also show today's estimated spend per agent and limits
 for services Lantern doesn't read itself, both from
 [VibePulse](https://github.com/kenn-io/vibepulse). This is off by default. It
 needs a VibePulse build that includes the `vibepulse-export` helper, and that
-build must have refreshed at least once. If your copy doesn't have the helper,
-VibePulse's README explains how to build it.
+build must have refreshed at least once.
 
 Add the helper's absolute path to `usage-preferences.json`, next to any
 settings already there:
