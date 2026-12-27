@@ -2,7 +2,7 @@
 type: Explanation
 title: Plan – Agent teams and reliable coordination
 description: Describe the design for Lantern agent teams and coordination.
-generated: { by: human:john-aigora, at: "2026-11-22T16:57:49Z" }
+generated: { by: antigravity/gemini-4-neon-high, at: "2026-11-22T16:57:49Z" }
 ---
 
 # Plan: Agent teams and reliable coordination

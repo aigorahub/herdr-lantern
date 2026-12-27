@@ -2,7 +2,7 @@
 type: Reference
 title: Lantern 0.19.0 run – staging and ledger
 description: Record staging and review of Lantern team preferences.
-generated: { by: human:john-aigora, at: "2026-11-22T18:30:56Z" }
+generated: { by: claude-code/claude-opus-5.5, at: "2026-11-22T18:30:56Z" }
 ---
 
 # Lantern 0.19.0 run: staging and ledger

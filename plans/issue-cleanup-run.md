@@ -2,7 +2,7 @@
 type: Reference
 title: Lantern 0.20.0 issue cleanup run – staging and ledger
 description: Record staging and review of the Lantern issue cleanup.
-generated: { by: human:john-aigora, at: "2026-11-28T15:16:09Z" }
+generated: { by: claude-code/claude-opus-5.5, at: "2026-11-28T15:16:09Z" }
 ---
 
 # Lantern 0.20.0 issue cleanup run: staging and ledger
