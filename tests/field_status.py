@@ -1341,7 +1341,8 @@ class MonitorTests(unittest.TestCase):
                 dict(uid="d", short_id="gh78", title="Later", blocked=True,
                      blocked_by=[dict(short_id="ab12", status="open"), dict(short_id="zz99", status="closed")]),
                 *ready[:-1]]
-        ready[3]["metadata"] = {"work.attention": "ok", "work.attention_msg": "run tests"}
+        ready[3]["metadata"] = {"work.attention": "ok", "work.attention_msg": "run tests",
+                                "work.pr_url": "https://example.org/pull/7", "work.pr_state": "merged"}
         ready[7] = dict(ready[7], owner="Lee", metadata={"checklist": [
             dict(id="1", text="Write", done=True), dict(id="2", text="Verify", done=False)]})
 
@@ -1369,11 +1370,11 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual([row.split()[0] for row in rows if not row.startswith("   ")],
                          ["ef56", "ab12", "cd34", "ref3", "ref7", "ref4", "ref2", "ref5"])
         # What remains survives a title that fills the pane.
-        self.assertEqual(rows[:9], [
+        self.assertEqual(rows[:10], [
             "  ef56  Pay", "        needs you: approve",
             "  ab12  Fix checkout", "        blocked: confirm tax",
             "  cd34  Ship · 3/5 · Pat",
-            "  ref3  " + "界" * 28, "        ready: run tests",
+            "  ref3  " + "界" * 28, "        ready: run tests", "        PR state: merged",
             "  ref7  Task · Lee", "        ready: 1/2 steps, next Verify"])
         with patch.object(subprocess, "run", run):
             page.insert(4, dict(uid="f", short_id="plan", title="Plan", priority=4,

@@ -848,7 +848,7 @@ class DesktopTests(unittest.TestCase):
             dict(uid="1", short_id="mine", title="Mine", owner="bot", assignment_expires_on=live),
             dict(uid="2", short_id="kept", title="Kept", owner="bot"),
             dict(uid="3", short_id="gone", title="Fix\x1b\u202e parser", owner="bot", assignment_expires_on=past,
-                 metadata={"work.attention_msg": "run tests", "work.pr_url": url}),
+                 metadata={"work.attention_msg": "run tests", "work.pr_state": "merged"}),
             dict(uid="4", short_id="wait", title="Wait", blocked=True, blocked_by=[dict(short_id="mine", qualified_id="tools#mine", status="open")]),
             dict(uid="5", short_id="head", title="Parent", owner="bot", assignment_expires_on=live,
                  child_counts=dict(open=1, total=3)),
@@ -857,6 +857,9 @@ class DesktopTests(unittest.TestCase):
             dict(uid="8", short_id="late", title="Retry", metadata={
                 "work.attention": "needs-human", "work.attention_msg": "claim expired without hand-off"}),
         ]
+        for issue in issues:
+            issue.setdefault("metadata", {})["work.pr_url"] = url
+        issues.append(dict(uid="9", short_id="free", title="Free"))
         page = dict(issues=issues, complete=True)
         replies = {
             "health --json": dict(ok=True, selected=dict(kind="local", state="ready")),
@@ -886,7 +889,10 @@ class DesktopTests(unittest.TestCase):
             steps = [line.split("next: ")[1] for line in output.splitlines() if "next: " in line]
             self.assertEqual(len(steps), len(issues))
             self.assertEqual([issue["short_id"] for issue, step in zip(issues, steps)
-                              if step == "ask Lantern to take it"], ["gone"])
+                              if step == "ask Lantern to take it"], ["free"])
+            self.assertIn("check the PR", steps[2])
+            self.assertIn("PR state: merged", output)
+            self.assertIn("clear what blocks", steps[3])
             self.assertIn("leave it", steps[4])
             self.assertIn("needs your decision", steps[5])
             self.assertIn("check the previous agent", steps[7])
@@ -895,7 +901,10 @@ class DesktopTests(unittest.TestCase):
                          "PR: " + url, "blocked by tools#mine", "2/3 children closed", "needs your decision"):
                 self.assertIn(part, output)
             page["total"] = 40
-            self.assertIn("8 open assignments shown, more in Kata", self.kata("recover"))
+            del issues[2]["metadata"]["work.pr_state"]
+            output = self.kata("recover")
+            self.assertIn("9 open assignments shown, more in Kata", output)
+            self.assertIn("check the PR", output.split("gone  Fix parser")[1].split("wait  Wait")[0])
             desktop.field.write_json(Path(tmp) / "chat-start.json", dict(project="acme", project_uid="original"))
             calls.clear()
             with self.subTest("project name reused"):
@@ -903,7 +912,7 @@ class DesktopTests(unittest.TestCase):
                 self.assertFalse(any("list" in argv for argv in calls))
             desktop.field.write_json(Path(tmp) / "chat-start.json", dict(project="other", project_uid="elsewhere"))
             page["issues"] = [dict(uid="9", short_id="plan", title="Ship", labels=["lantern-task", "lantern-parent"],
-                                   child_counts=dict(open=0, total=0))]
+                                   child_counts=dict(open=0, total=0), metadata={"work.pr_url": url})]
             output = self.kata("recover")
             self.assertIn("planned assignments", output)
             self.assertNotIn("ask Lantern to take it", output)

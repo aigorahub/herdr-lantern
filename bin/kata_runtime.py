@@ -474,7 +474,8 @@ def project_rows(project, timeout, uid=None):
     rows = []
     for uid in uids:
         issue = ready.get(uid, {}) | opened.get(uid, {})
-        signal = (issue.get("metadata") or {}).get("work.attention")
+        meta = issue.get("metadata") or {}
+        signal = meta.get("work.attention")
         needs, stuck, gated = signal == "needs-human", signal == "stuck", issue.get("blocked") is True
         blocked += stuck or gated
         attention += needs
@@ -506,6 +507,9 @@ def project_rows(project, timeout, uid=None):
         if remains:
             # A long title would push this past the edge of a narrow pane.
             lines.append(f"        {state or 'remains'}: {remains}")
+        pr_state = field.kata_text(meta.get("work.pr_state"))
+        if pr_state:
+            lines.append(f"        PR state: {pr_state}")
         rows.append((group, priority if group == 3 else 0, uid, lines))
     header = (f"PROJECT {field.kata_text(project)} · {count} open · {ready_count} ready · "
               f"{blocked}{plus} blocked · {attention}{plus} needs you")
@@ -542,6 +546,7 @@ def recover(conf, state):
                 "until " + field.schedule_time(expires) + " ET" if live else "without expiry")
         gated = issue.get("blocked") is True
         parent = "lantern-parent" in (issue.get("labels") or ())
+        pr_url = field.kata_text(meta.get("work.pr_url"), None)
         if claimed:
             # Claims carry an actor, not a session (kenn-io/kata#2638), so a matching name proves nothing.
             step = "leave it until the claim is released or expires, even if the name is yours"
@@ -557,6 +562,8 @@ def recover(conf, state):
                     else "verify every child closed as done before closing the parent")
         elif parent:
             step = "check the planned assignments and link the missing children"
+        elif pr_url:
+            step = "check the PR before asking Lantern to take it"
         else:
             step = "ask Lantern to take it"
         parts = [f"{field.kata_text(issue['short_id'])}  {field.kata_text(issue['title'])}",
@@ -564,8 +571,8 @@ def recover(conf, state):
                  uid in panes and "registered to " + ", ".join(map(field.kata_text, panes[uid]))]
         rows.append(" · ".join(filter(None, parts)))
         label = {"needs-human": "needs you", "stuck": "blocked"}.get(signal, "remains")
-        details = ((label, remaining_work(issue, None)), ("PR", field.kata_text(meta.get("work.pr_url"), None)),
-                   ("next", step))
+        details = ((label, remaining_work(issue, None)), ("PR", pr_url),
+                   ("PR state", field.kata_text(meta.get("work.pr_state"))), ("next", step))
         rows.extend(f"  {name}: {text}" for name, text in details if text)
     return rows
 
