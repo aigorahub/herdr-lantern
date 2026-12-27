@@ -17,7 +17,7 @@ import tempfile
 import textwrap
 import threading
 import time
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple, Optional
@@ -1237,27 +1237,27 @@ def reap(state_dir: Path, binary: str, timeout: float, panes: list[str], yes: bo
     with state_lock(state_dir):
         field = live_field(state_dir, binary, timeout, datetime.now(timezone.utc))
         plan = reap_plan(field, notes(state_dir)["keep"])
-    with state_lock(state_dir) if yes else nullcontext():
-        warning = machine_warning(field.rows)
-        if warning:
-            print(warning)
-        finished = sum(row["has_agent"] and row["raw_status"] == "done" for row in field.rows)
-        print(f"finished agents open: {finished}")
+    warning = machine_warning(field.rows)
+    if warning:
+        print(warning)
+    finished = sum(row["has_agent"] and row["raw_status"] == "done" for row in field.rows)
+    print(f"finished agents open: {finished}")
 
-        requested = dict.fromkeys(panes)
-        hints = {}
-        listed_panes = set()
-        failed = False
-        for row, verdict, reason in plan:
-            pane = row["pane_id"]
-            listed_panes.add(pane)
-            label = f'{pane} {row["agent"]}'
-            if verdict == "skip":
-                print(f"skipped {pane if pane in requested else label}: {reason}")
-            elif not yes or (requested and pane not in requested):
-                hint = checkout_hint(row["cwd"], timeout, hints) if not yes else ""
-                print(f"would close {label}{hint}")
-            else:
+    requested = dict.fromkeys(panes)
+    hints = {}
+    listed_panes = set()
+    failed = False
+    for row, verdict, reason in plan:
+        pane = row["pane_id"]
+        listed_panes.add(pane)
+        label = f'{pane} {row["agent"]}'
+        if verdict == "skip":
+            print(f"skipped {pane if pane in requested else label}: {reason}")
+        elif not yes or (requested and pane not in requested):
+            hint = checkout_hint(row["cwd"], timeout, hints)
+            print(f"would close {label}{hint}")
+        else:
+            with state_lock(state_dir):
                 try:
                     reason = reap_candidate(state_dir, binary, timeout, row)
                 except (RuntimeError, OSError, ValueError, KeyError, TypeError, IndexError,
@@ -1266,12 +1266,12 @@ def reap(state_dir: Path, binary: str, timeout: float, panes: list[str], yes: bo
                     failed = True
                 else:
                     print(f"skipped {label}: {reason}" if reason else f"closed {label}")
-        for pane in requested:
-            if pane not in listed_panes:
-                print(f"skipped {pane}: not found")
-        if not any(verdict == "close" for _, verdict, _ in plan):
-            print("nothing to close")
-        return int(failed)
+    for pane in requested:
+        if pane not in listed_panes:
+            print(f"skipped {pane}: not found")
+    if not any(verdict == "close" for _, verdict, _ in plan):
+        print("nothing to close")
+    return int(failed)
 
 
 def main() -> int:

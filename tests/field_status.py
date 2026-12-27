@@ -2903,15 +2903,17 @@ class ReapTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
             checkouts = {name: root / name for name in ("clean", "staged", "unstaged", "untracked")}
+            env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+            env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
             for directory in checkouts.values():
-                subprocess.run(["git", "init", "-q", str(directory)], check=True)
+                subprocess.run(["git", "init", "-q", str(directory)], env=env, check=True)
             (checkouts["staged"] / "new").touch()
-            subprocess.run(["git", "add", "new"], cwd=checkouts["staged"], check=True)
+            subprocess.run(["git", "add", "new"], cwd=checkouts["staged"], env=env, check=True)
             tracked = checkouts["unstaged"] / "tracked"
             tracked.touch()
-            subprocess.run(["git", "add", "tracked"], cwd=tracked.parent, check=True)
+            subprocess.run(["git", "add", "tracked"], cwd=tracked.parent, env=env, check=True)
             subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.org",
-                            "commit", "--no-gpg-sign", "-qm", "fixture"], cwd=tracked.parent, check=True)
+                            "commit", "--no-gpg-sign", "-qm", "fixture"], cwd=tracked.parent, env=env, check=True)
             tracked.write_text("edited", encoding="utf-8")
             (checkouts["untracked"] / "new").touch()
             checkouts["shared"] = tracked.parent / "subdir"
@@ -2930,6 +2932,14 @@ class ReapTests(unittest.TestCase):
             self.assertTrue(any(line.startswith("would close target codex")
                                 and "could not check for uncommitted changes" in line for line in lines), lines)
             self.assertEqual(sum("status" in call.args[0] for call in calls.call_args_list), 4)
+
+            with patch.object(subprocess, "run", wraps=subprocess.run) as calls:
+                reply, closes = self.desktop_reap("preview", ("reap", "--pane", "clean", "--yes"), checkouts)
+            self.assertEqual(reply.returncode, 0, reply.stderr)
+            self.assertEqual(closes, ["clean"])
+            self.assertIn("would close staged codex: uncommitted changes in checkout", reply.stdout)
+            self.assertIn("would close target codex: could not check for uncommitted changes", reply.stdout)
+            self.assertEqual(sum("status" in call.args[0] for call in calls.call_args_list), 3)
 
     def test_reap_desktop_closes_with_pane_close_and_protects_home_children_and_bridges(self):
         cases = (
