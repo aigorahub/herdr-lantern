@@ -676,6 +676,25 @@ def helper_argv(config: dict[str, str], prompt: str) -> list[str]:
     return args
 
 
+def claude_status_entry(entry: dict, matcher: str, states: set[str]) -> bool:
+    # Only replace the standalone command groups Lantern writes. A user hook
+    # may mention the same script or share its event.
+    commands = entry.get("hooks", [])
+    if len(commands) != 1 or entry != {"matcher": matcher, "hooks": commands}:
+        return False
+    command = commands[0].get("command", "")
+    if not isinstance(command, str) or commands[0] != {"type": "command", "command": command}:
+        return False
+    try:
+        python, script, state = shlex.split(command, posix=os.name != "nt")
+    except ValueError:
+        return False
+    script_path = Path(script.strip('"'))
+    interpreter = Path(python.strip('"'))
+    return (state in states and script_path.is_absolute() and script_path.parts[-2:] == ("bin", "agent_status.py")
+            and (interpreter == Path(sys.executable) or interpreter.name.lower().startswith("python")))
+
+
 def install_claude_hooks(work: Path, monitor: bool = False) -> None:
     folder = runtime.private_dir(work / ".claude")
     path = folder / "settings.local.json"
@@ -688,13 +707,11 @@ def install_claude_hooks(work: Path, monitor: bool = False) -> None:
     for event, state in events.items():
         entries = hooks.setdefault(event, [])
         report = {"type": "command", "command": command + " " + state}
-        if event == "Stop":
-            old = command + (" done" if monitor else " idle")
-            entries[:] = [entry for entry in entries if entry != {
-                "matcher": "", "hooks": [{"type": "command", "command": old}]}]
+        matcher = "permission_prompt|elicitation_dialog" if event == "Notification" else ""
+        states = {"idle", "done"} if event == "Stop" else {state}
+        entries[:] = [entry for entry in entries if not claude_status_entry(entry, matcher, states)]
         if not any(report in entry.get("hooks", []) for entry in entries):
-            entries.append({"matcher": "permission_prompt|elicitation_dialog" if event == "Notification" else "",
-                            "hooks": [report]})
+            entries.append({"matcher": matcher, "hooks": [report]})
     field.write_json(path, settings)
 
 

@@ -1018,10 +1018,16 @@ class DesktopTests(unittest.TestCase):
             (work / ".claude").mkdir()
             path = work / ".claude/settings.local.json"
             original = {"permissions": {"defaultMode": "plan"}, "hooks": {
-                "Stop": [{"hooks": [{"type": "command", "command": "echo preserved"}]}]}}
+                "Stop": [{"matcher": "", "hooks": [{"type": "command", "command": "echo /bin/agent_status.py done"}]}]}}
             path.write_text(json.dumps(original))
+            with patch.object(desktop, "ROOT", work / "old lantern"):
+                desktop.install_claude_hooks(work)
             desktop.install_claude_hooks(work)
             first = json.loads(path.read_text())
+            self.assertNotIn("old lantern", path.read_text())
+            for event, entries in first["hooks"].items():
+                self.assertEqual(len(entries), 2 if event == "Stop" else 1)
+                self.assertIn("agent_status.py", entries[-1]["hooks"][0]["command"])
             desktop.install_claude_hooks(work)
             self.assertEqual(json.loads(path.read_text()), first)
             self.assertEqual(first["permissions"], original["permissions"])
