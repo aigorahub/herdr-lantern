@@ -737,14 +737,9 @@ def vibepulse_view(snapshot: dict, now: float, width: int, zone: tzinfo | None,
                 rows.append((label, value, code, old))
                 if old:
                     stale[label] = read_time(seen, where, suffix)
-            try:
-                day = datetime.strptime(spend["day"], "%Y-%m-%d")
-                day_text = f"{day:%b} {day.day}"
-            except ValueError:
-                day_text = field.clean(spend["day"])
-            footer = f"{day_text}, {field.clean(spend['timeZone'])}."
-            if spend.get("observedAt") is not None:
-                footer += f" Read {read_time(spend['observedAt'], where, suffix)}."
+            day = datetime.strptime(spend["day"], "%Y-%m-%d")
+            footer = f"{day:%b} {day.day}, {field.clean(spend['timeZone'])}."
+            footer += f" Read {read_time(spend['observedAt'], where, suffix)}."
             footer += f" Automated sessions {'on' if spend['includeAutomated'] else 'off'}."
             notes = [(footer, ""), *stale_note(stale)]
         sections.append((title, rows, notes))
