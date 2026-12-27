@@ -1294,8 +1294,8 @@ def parse_claude(payload: object, observed: float, auth: dict) -> dict:
                         "minutes": 300 if session else 10080, "remaining": round(100 - used, 6),
                         "reset_at": reset_at, "reset_text": reset_text,
                         "scope": "model" if model else "service"})
-        if needs_tzdata:
-            windows[-1]["reset_note"] = RESET_NEEDS_TZDATA
+        if needs_tzdata and not session:
+            windows[-1]["reset_needs_tzdata"] = True
     if not windows:
         raise SourceError("Limits unavailable")
     return {"account": runtime.digest(["claude", auth["email"].lower(), auth.get("orgId") or ""]),
