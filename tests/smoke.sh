@@ -103,6 +103,8 @@ fi
     fail "a Cursor model phrase should stay a phrase"
 helper_plugin_id_listed '{"id":"aigora.lantern"}' aigora.lantern ||
     fail "plugin list JSON should match aigora.lantern"
+helper_plugin_id_listed "$(printf 'aigora.lantern\tenabled')" aigora.lantern ||
+    fail "plugin list should recognize a tab after the id"
 if helper_plugin_id_listed 'aigora.lantern-preview' aigora.lantern; then
     fail "a longer plugin id should not match aigora.lantern"
 fi

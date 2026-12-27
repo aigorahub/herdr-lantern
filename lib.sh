@@ -269,7 +269,7 @@ helper_plugin_id_listed() {
     # wildcard must not count.
     _helper_pl_id=$2
     [ -n "$_helper_pl_id" ] || return 1
-    printf '%s\n' "$1" | tr ',:"[]{}' ' ' | tr ' ' '\n' | grep -Fx "$_helper_pl_id" >/dev/null
+    printf '%s\n' "$1" | tr ',:"[]{}' ' ' | tr '[:space:]' '\n' | grep -Fx "$_helper_pl_id" >/dev/null
 }
 
 helper_prepend_path() {
