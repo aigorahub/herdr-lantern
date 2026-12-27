@@ -181,7 +181,7 @@ def current_spend_zone(spend: dict) -> bool:
         zone = str(Path("/etc/localtime").readlink()).partition("/zoneinfo/")[2]
     except OSError:
         return False
-    return zone == spend["timeZone"]
+    return zone == spend["timeZone"] or (zone == "UTC" and spend["timeZone"] == "GMT")
 
 
 class VibePulse:

@@ -1434,6 +1434,11 @@ print(data)
             self.assertNotIn("vibepulse_spend", snapshot)
             self.assertNotIn("Estimated spend", usage.render(snapshot, now=self.now))
 
+        self.localtime.return_value = Path("/var/db/timezone/zoneinfo/UTC")
+        field.write_json(self.root / "spend", dict(self.spend, timeZone="GMT", dayEnd=1798329600))
+        with patch.object(usage.time, "time", return_value=time.time() + 61):
+            self.assertIn("vibepulse_spend", self.collect())
+
     def test_spend_without_tabs_distinguishes_zero_unknown_and_midnight(self):
         self.spend["agents"].append(dict(id="tiny", label="Small amount", cost=.004, observedAt=self.now))
         field.write_json(self.root / "spend", self.spend)
