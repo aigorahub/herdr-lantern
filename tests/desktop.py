@@ -1797,6 +1797,10 @@ export default class TerminalsBar extends View {
                         state, fake_app, layout_name="terminals", run_fn=fake_run, app_bin=desktop.APP, home=home)
                     retry = desktop.tab_copy.revert_tab_copy(state, self.fail, run_fn=fake_run, app_bin=desktop.APP, home=home)
                     self.assertEqual(retry["active_layout"], "terminals")
+                    with self.subTest(retry="original"):
+                        active["layout"] = "main"
+                        retry = desktop.tab_copy.revert_tab_copy(state, self.fail, run_fn=fake_run, app_bin=desktop.APP, home=home)
+                        self.assertEqual(retry["active_layout"], "main")
                     active["layout"] = "classic"
                     with self.assertRaisesRegex(RuntimeError, "No matching active copy"):
                         desktop.tab_copy.revert_tab_copy(state, self.fail, run_fn=fake_run, app_bin=desktop.APP, home=home)
@@ -1845,6 +1849,14 @@ export default class TerminalsBar extends View {
                     active["layout"] = latest["active_layout"]
                     desktop.tab_copy.revert_tab_copy(state, fake_app, home=home, run_fn=fake_run, app_bin=desktop.APP)
                     self.assertEqual(active["layout"], "terminals")
+
+                    with self.subTest(retry="managed"):
+                        desktop.tab_copy.revert_tab_copy(
+                            state, fake_app, layout_name=upgraded["active_layout"], run_fn=fake_run, app_bin=desktop.APP, home=home)
+                        before_calls = len(calls)
+                        retry = desktop.tab_copy.revert_tab_copy(state, fake_app, run_fn=fake_run, app_bin=desktop.APP, home=home)
+                        self.assertEqual(retry["active_layout"], upgraded["active_layout"])
+                        self.assertEqual(len(calls), before_calls)
 
                     # Older Lantern retained only the last install, even when the first still existed.
                     menu.write_text(old.replace("p?.target ?? {}", "p.target || {}"), encoding="utf-8")

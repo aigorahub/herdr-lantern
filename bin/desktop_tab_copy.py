@@ -924,8 +924,8 @@ def revert_tab_copy(state: Path, app_fn: Callable[..., dict],
         else:
             current = tab_copy_status(state, run_fn, app_bin, home)
             target = current["original_layout"]
-            reverted = record.get("reverted_layout", record.get("original_layout"))
-            if not target and current["disabled"] and current["active_layout"] == reverted:
+            if current["disabled"] and current["active_layout"] in (
+                    record.get("original_layout"), record.get("reverted_layout")):
                 return {"status": "reverted", "active_layout": current["active_layout"], "disabled": True}
     if not target:
         raise RuntimeError("No matching active copy. Pass --layout <name> to select a layout")
