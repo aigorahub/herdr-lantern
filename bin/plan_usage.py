@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import os
 import shutil
@@ -205,6 +206,7 @@ class Collector:
         self.configured_keys = set()
         self.notices = {}
         self.scan_error = False
+        self.preferences_error = None
         self.validated = False
         self.cancel = threading.Event()
         self.pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="usage")
@@ -235,7 +237,13 @@ class Collector:
         associations = {}
         confirmation_failed = confirmation_timed_out = False
         sub_agent_notices = []
-        preferences = field.read_json(self.shared / "usage-preferences.json", {})
+        try:
+            preferences = field.read_json(self.shared / "usage-preferences.json", {})
+            self.preferences_error = None
+        except json.JSONDecodeError as exc:
+            preferences = {}
+            self.preferences_error = (f"usage-preferences.json is not valid JSON (line {exc.lineno}, "
+                                      f"column {exc.colno}). Using default preferences.")
         def providers(key: str) -> set[str]:
             values = preferences.get(key, []) if isinstance(preferences, dict) else []
             return {v for v in values if isinstance(v, str)} if isinstance(values, list) else set()
@@ -538,6 +546,8 @@ class Collector:
             membership = self.prior_membership
         snapshot = {"schema": 1, "server": self.server, "observed_at": time.time(), "scan_failed": self.scan_error,
                     "rows": rows, "bindings": self.cache, "membership": membership}
+        if self.preferences_error:
+            snapshot["preferences_error"] = self.preferences_error
         field.write_json(self.shared / "snapshot.json", snapshot)
         return snapshot
 
@@ -585,6 +595,8 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
     lines = ["Local agents only."] if os.environ.get("LANTERN_VIEW_SCOPE") == "local" else []
     if snapshot.get("scan_failed"):
         lines += [style(line, "33") for line in textwrap.wrap("Herdr scan failed. Plan data is not current.", width)]
+    if snapshot.get("preferences_error"):
+        lines += [style(line, "33") for line in textwrap.wrap(snapshot["preferences_error"], width)]
     services = {}
     for row in snapshot.get("rows", []):
         name = NAMES.get(row["provider"], field.clean(row["provider"]))

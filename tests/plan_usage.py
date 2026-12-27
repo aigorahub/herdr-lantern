@@ -2525,6 +2525,30 @@ with Readout(horizontal=True) as r:
                 self.assertEqual(output.splitlines()[2].split()[1:3], ["--", week])
                 self.assertNotIn("Limits unavailable", output)
 
+    def test_invalid_usage_preferences_keep_the_table_and_name_the_file(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary); server = {"key": "server", "lifetime": "one"}
+            collector = usage.Collector(root / "state", root / "shared", "herdr", server)
+            preferences = root / "shared/usage-preferences.json"
+            preferences.write_text('{"excluded_providers": ["codex"],}', encoding="utf-8")
+            try:
+                with patch.object(runtime, "server_identity", return_value=server), \
+                        patch.object(field, "snapshot", return_value=([{"tab_id": "a"}], [
+                            {"agent": "codex", "tab_id": "a", "pane_id": "p"}], [])), \
+                        patch.object(usage, "verified_scope", return_value={"key": "k", "provider": "codex"}):
+                    collector.scan()
+                    collector.cache["k"] = {"state": "Measured", "result": measured()}
+                    output = usage.render(collector.write(), now=1800000030, width=120)
+                    self.assertIn("79%", output)
+                    self.assertIn("usage-preferences.json is not valid JSON (line 1, column ", output)
+                    self.assertIn("Using default preferences.", output)
+                    self.assertNotIn("Herdr scan failed", output)
+                    field.write_json(preferences, {})
+                    collector.scan()
+                    self.assertNotIn("usage-preferences.json", usage.render(collector.write(), now=1800000030))
+            finally:
+                collector.close()
+
     def test_refresh_server_status_timeout_returns_clean_failure(self):
         with tempfile.TemporaryDirectory() as temporary, \
                 patch.object(sys, "argv", ["plan-usage", "--state-dir", temporary, "refresh"]), \
