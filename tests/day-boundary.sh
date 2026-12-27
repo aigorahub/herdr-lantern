@@ -50,8 +50,10 @@ case "${1:-} ${2:-}" in
         printf 'handoff-id: %s\n' "$LANTERN_EVENING_ID" >"$LANTERN_EVENING_HANDOFF"
     elif [ "${FAKE_SKIP_HANDOFF:-}" != 1 ]; then
         {
-            printf 'handoff-id: %s\n' "$LANTERN_EVENING_ID"
-            printf '%s\n' \
+            cr=
+            if [ "${FAKE_CRLF:-}" = 1 ]; then cr=$(printf '\r'); fi
+            printf "%s$cr\n" \
+                "handoff-id: $LANTERN_EVENING_ID" \
                 'utc: 2026-09-25T00:00:00Z' \
                 'active: preserved w2' \
                 'closed-temporary: w3' \
@@ -206,7 +208,7 @@ printf '%s\n' w9 >"$state_claude/workspace.id"
 printf '%s\n' w9:p9 >"$state_claude/pane.id"
 before_delete=$(wc -l <"$codex_log")
 rm -f "$closed"
-FAKE_HELPER_KIND=claude FAKE_HERDR_LOG=$log FAKE_PANE_CLOSED=$closed \
+FAKE_CRLF=1 FAKE_HELPER_KIND=claude FAKE_HERDR_LOG=$log FAKE_PANE_CLOSED=$closed \
     HERDR_PLUGIN_ROOT=$root HERDR_PLUGIN_STATE_DIR=$state_claude \
     HERDR_BIN_PATH=$fake sh "$root/evening.sh" >"$tmp/claude.out" ||
     fail "non-Codex evening cleanup"

@@ -88,6 +88,8 @@ EOF
     die "Lantern did not complete the evening audit; home remains open"
 [ -s "$handoff" ] || die "handoff was not written; home remains open"
 first_line=$(sed -n '1p' "$handoff")
+cr=$(printf '\r')
+first_line=${first_line%"$cr"}
 [ "$first_line" = "handoff-id: $handoff_id" ] ||
     die "handoff verification failed; home remains open"
 for handoff_label in utc: active: closed-temporary: failed-gates: \
