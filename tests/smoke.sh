@@ -2192,7 +2192,7 @@ if printf '%s\n' "$goals" | grep -q 'draft the invoice'; then
 fi
 
 printf '%s\n' '❯ Switch tasks' '  recap: Goal: ship invoice export.' \
-    '❯ Update the recap: mention tests' >>"$fake/read.txt"
+    '❯ Update the recap: remove “May I merge?”' >>"$fake/read.txt"
 goals=$($smoke_python "$root/bin/goals-floor" --herdr "$fake_herdr_arg") || fail "updated goal"
 printf '%s\n' "$goals" | grep -q 'ship invoice export' || fail "prompt replaced the latest recap"
 printf '%s\n' "$goals" | grep -q 'needs_you 0' || fail "superseded recap still needs approval"

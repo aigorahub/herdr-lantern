@@ -96,11 +96,14 @@ def collect_recap(lines: list[str]) -> tuple[str, bool]:
             in_recap = True
             continue
         stripped = line.strip()
+        if stripped.startswith("❯"):
+            in_recap = False
+            continue
         if (
             not stripped
             or BOX_RE.search(line)
             or GOAL_ACTIVE_RE.search(stripped)
-            or stripped.startswith(("❯", "✻", "* Cooked"))
+            or stripped.startswith(("✻", "* Cooked"))
         ):
             in_recap = False
         if in_recap:
