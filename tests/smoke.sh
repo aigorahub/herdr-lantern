@@ -2145,6 +2145,8 @@ printf '%s\n' \
 # Non-ASCII on purpose. goals-floor reads real pane text, which carries box
 # drawing, arrows, and emoji, and it must not decode that with a code page.
 printf '%s\n' \
+    '※ recap: Goal: draft the invoice.' \
+    '❯ Switch tasks' \
     '※ recap: Goal: fix login. Next: your go-ahead to merge #12.' \
     '◎ /goal active (2h)' \
     >"$fake/read.txt"
@@ -2189,6 +2191,10 @@ goals=$($smoke_python "$root/bin/goals-floor" --herdr "$fake_herdr_arg") || fail
 printf '%s\n' "$goals" | grep -q 'herd_detected 1' || fail "goals-floor herd_detected"
 printf '%s\n' "$goals" | grep -q 'NEEDS YOU' || fail "goals-floor needs you"
 printf '%s\n' "$goals" | grep -q '/goal 2h' || fail "goals-floor goal age"
+printf '%s\n' "$goals" | grep -q 'go-ahead to merge #12' || fail "goals-floor missed the latest recap"
+if printf '%s\n' "$goals" | grep -q 'draft the invoice'; then
+    fail "goals-floor reported an earlier recap"
+fi
 
 printf '%s\n' '{"result":{"agents":[null]}}' >"$fake/list.json"
 if goals=$($smoke_python "$root/bin/goals-floor" --herdr "$fake_herdr_arg"); then

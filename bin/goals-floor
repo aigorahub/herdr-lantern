@@ -87,18 +87,15 @@ def clean_line(line: str) -> str:
 
 def collect_recap(lines: list[str]) -> str:
     buf: list[str] = []
-    grabbing = False
-    for line in lines:
+    for index in range(len(lines) - 1, -1, -1):
+        match = RECAP_RE.search(lines[index])
+        if match:
+            buf.append(clean_line(match.group(1)))
+            break
+    else:
+        return ""
+    for line in lines[index + 1:]:
         stripped = line.strip()
-        if not grabbing:
-            match = RECAP_RE.search(stripped)
-            if not match:
-                continue
-            grabbing = True
-            first = clean_line(match.group(1) or "")
-            if first:
-                buf.append(first)
-            continue
         if not stripped or BOX_RE.search(line) or stripped.startswith("❯"):
             break
         if GOAL_ACTIVE_RE.search(stripped):
