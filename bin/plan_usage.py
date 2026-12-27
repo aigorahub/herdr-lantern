@@ -571,6 +571,114 @@ def saved_resets(rows: list[dict], now: float) -> dict | None:
             "expires_at": min(dated) if known and dated else None}
 
 
+def vibepulse_view(snapshot: dict, now: float, width: int, zone: tzinfo | None,
+                   style) -> tuple[list[str], bool]:
+    """VibePulse's limits, spend and export note, and whether there are figures among them."""
+    import textwrap
+    from zoneinfo import ZoneInfo
+
+    def read_time(value: float, where: tzinfo | None, suffix: str) -> str:
+        try:
+            local = datetime.fromtimestamp(value, timezone.utc).astimezone(where)
+            today = datetime.fromtimestamp(now, timezone.utc).astimezone(where).date()
+        except (ValueError, OverflowError, OSError):
+            return "--"
+        date = "" if local.date() == today else f"{local:%b} {local.day} "
+        return date + local.strftime("%H:%M" + suffix)
+
+    def stale_note(stale: dict) -> list[tuple[str, str]]:
+        times = {}
+        for name, when in stale.items():
+            times.setdefault(when, []).append(name)
+        groups = "; ".join(f"read {when}: {', '.join(names)}" for when, names in times.items())
+        return [(f"* Stale, {groups}.", "33")] if groups else []
+
+    # Each section is a title, (label, value, color, stale) rows, and (text, color) footnotes.
+    sections = []
+    limits = snapshot.get("vibepulse_limits") or {}
+    rows, stale, accounts = [], {}, {}
+    # The opaque account key only keeps the numbering stable; it is never shown.
+    for reading in sorted(limits.get("readings", []), key=lambda item: (item["provider"], item["accountKey"])):
+        provider = reading["provider"]
+        accounts[provider] = accounts.get(provider, 0) + 1
+        name = f"{NAMES.get(provider, field.clean(provider))} {accounts[provider]}"
+        old = reading["stale"] or now - reading["observedAt"] > 2 * limits["refreshSeconds"]
+        for window in reading["windows"]:
+            if window.get("resetsAt") is not None and now >= window["resetsAt"]:
+                value, code = "reset passed", "2"
+            else:
+                left = round(100 - window["usedPercent"], 1)
+                value, code = f"{left:g}% left", "1;31" if left <= 10 else "1;33" if left <= 25 else "1"
+            rows.append((f"{name} · {field.clean(window['name'])}", value, code, old))
+            if old:
+                stale[name] = read_time(reading["observedAt"], zone, " %Z")
+    if rows:
+        sections.append(("VibePulse limits", rows, stale_note(stale)))
+
+    spend = snapshot.get("vibepulse_spend") or {}
+    if spend.get("agents"):
+        title = f"Estimated spend · {field.clean(spend['scope'])} · all accounts"
+        rows, stale, notes = [], {}, []
+        if now >= spend["dayEnd"]:
+            notes = [("Waiting for VibePulse to read the new day.", "33")]
+        else:
+            try:
+                where, suffix = ZoneInfo(spend["timeZone"]), ""
+            except (KeyError, ValueError, OSError):
+                # No time zone database: show local time and say which zone it is.
+                where, suffix = zone, " %Z"
+            currency = field.clean(spend["currency"])
+            for agent in spend["agents"]:
+                label, cost, seen = field.clean(agent["label"]), agent.get("cost"), agent.get("observedAt")
+                old = seen is not None and now - seen > 2 * spend["refreshSeconds"]
+                if cost is None:
+                    value, code = "Unknown", "2"
+                else:
+                    value, code = f"< {currency} 0.01" if 0 < cost < .01 else f"{currency} {cost:.2f}", ""
+                rows.append((label, value, code, old))
+                if old:
+                    stale[label] = read_time(seen, where, suffix)
+            try:
+                day = datetime.strptime(spend["day"], "%Y-%m-%d")
+                day_text = f"{day:%b} {day.day}"
+            except ValueError:
+                day_text = field.clean(spend["day"])
+            footer = f"{day_text}, {field.clean(spend['timeZone'])}."
+            if spend.get("observedAt") is not None:
+                footer += f" Read {read_time(spend['observedAt'], where, suffix)}."
+            footer += f" Automated sessions {'on' if spend['includeAutomated'] else 'off'}."
+            notes = [(footer, ""), *stale_note(stale)]
+        sections.append((title, rows, notes))
+
+    # Both sections share one right edge for their values.
+    needed = [len(label) + len(value) + 2 + old for _, rows, _ in sections for label, value, _, old in rows]
+    right = min(width, max([32, *needed]))
+    lines = []
+
+    def wrapped(text: str, code: str):
+        lines.extend(style(line, code) if code else line for line in textwrap.wrap(text, width))
+
+    for title, rows, notes in sections:
+        if lines:
+            lines.append("")
+        wrapped(title, "1")
+        # Unmarked values keep a blank where a stale one has its asterisk.
+        marked = any(old for *_, old in rows)
+        for label, value, code, old in rows:
+            value += "*" if old else ""
+            end = right - (marked and not old)
+            parts = textwrap.wrap(label, max(1, end - len(value) - 2)) or [""]
+            lines.append(parts[0].ljust(end - len(value)) + (style(value, code) if code else value))
+            lines.extend(parts[1:])
+        for text, code in notes:
+            wrapped(text, code)
+    if snapshot.get("vibepulse_error"):
+        if lines:
+            lines.append("")
+        wrapped("VibePulse: " + field.clean(snapshot["vibepulse_error"], 500), "33")
+    return lines, bool(sections)
+
+
 def render(snapshot: dict, now: float | None = None, width: int | None = None,
            color: bool = False, zone: tzinfo | None = None) -> str:
     """Show percentages left and weekly resets, one row per service."""
@@ -589,8 +697,13 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
     for row in snapshot.get("rows", []):
         name = NAMES.get(row["provider"], field.clean(row["provider"]))
         services.setdefault(name, []).append(row)
+    extra, has_extra = vibepulse_view(snapshot, now, width, zone, style)
     if not services:
-        return "\n".join(lines + ["No open service plans."]) + "\n"
+        if not has_extra:
+            lines.append("No open service plans.")
+        if extra:
+            lines += [""] * bool(lines) + extra
+        return "\n".join(lines) + "\n"
     saved_by_service = {name: saved_resets(rows, now) for name, rows in services.items()}
     if snapshot.get("scan_failed"):
         for saved in saved_by_service.values():
@@ -804,6 +917,8 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
             lines.extend(textwrap.wrap(info, width))
         for note in dict.fromkeys(notes):
             lines.extend(style(line, "33") for line in textwrap.wrap(note, width))
+    if extra:
+        lines += ["", *extra]
     return "\n".join(lines).rstrip() + "\n"
 
 
