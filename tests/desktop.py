@@ -1772,6 +1772,16 @@ export default class TerminalsBar extends View {
                 self.assertEqual(again["status"], "already_enabled")
                 self.assertEqual(len(calls), before_calls)
 
+                if start_layout == "main":
+                    desktop.tab_copy.revert_tab_copy(
+                        state, fake_app, layout_name="terminals", run_fn=fake_run, app_bin=desktop.APP, home=home)
+                    retry = desktop.tab_copy.revert_tab_copy(state, self.fail, run_fn=fake_run, app_bin=desktop.APP, home=home)
+                    self.assertEqual(retry["active_layout"], "terminals")
+                    active["layout"] = "classic"
+                    with self.assertRaisesRegex(RuntimeError, "No matching active copy"):
+                        desktop.tab_copy.revert_tab_copy(state, self.fail, run_fn=fake_run, app_bin=desktop.APP, home=home)
+                    active["layout"] = result["active_layout"]
+
                 reverted = desktop.tab_copy.revert_tab_copy(
                     state, fake_app, home=home, run_fn=fake_run, app_bin=desktop.APP)
                 for rel, before in shipped_snapshots.items():
