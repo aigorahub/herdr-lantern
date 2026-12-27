@@ -28,7 +28,7 @@ USAGE_TIMEOUT = 10
 @dataclass(frozen=True)
 class UsageBucket:
     label: str
-    percent: int
+    percent: float
     reset: str
 
 
@@ -169,7 +169,7 @@ def cursor_sol_substitute() -> dict[str, object] | None:
 
 
 def exhausted_reason(bucket: UsageBucket) -> str:
-    reason = f"{bucket.label} is {bucket.percent}% used"
+    reason = f"{bucket.label} is {bucket.percent:g}% used"
     if bucket.reset:
         reason += f"; resets {bucket.reset}"
     return reason
@@ -210,21 +210,13 @@ def read_claude_usage() -> ClaudeUsage:
         return ClaudeUsage([], "usage read reported an error")
     if "subtype" in payload and payload["subtype"] != "success":
         return ClaudeUsage([], "usage read returned an unsuccessful result")
-    result = result.replace("\r\n", "\n")
     buckets = []
     limit = re.search(r"hit your\s+(.+?)\s+limit(?:[^\n]*?resets\s+([^\n]+))?", result, re.IGNORECASE)
     if limit:
         reset = limit.group(2).strip() if limit.group(2) else ""
         buckets.append(UsageBucket(f"Limit: {limit.group(1).strip()}", 100, reset))
-    pattern = re.compile(
-        r"^(Current session|Current week \([^)]+\)):\s*(\d+)% used"
-        r"(?:[ \t]*[·•][ \t]*day \d+ of \d+\b)?"
-        r"(?:\s*[·•\-]\s*resets\s+(.+))?$",
-        re.IGNORECASE | re.MULTILINE,
-    )
-    for match in pattern.finditer(result):
-        reset = match.group(3).strip() if match.group(3) else ""
-        buckets.append(UsageBucket(match.group(1), int(match.group(2)), reset))
+    for match in model_catalog.claude_usage_matches(result):
+        buckets.append(UsageBucket(match[1], float(match[3]), (match[4] or "").strip()))
     if not buckets and not claude_cost_usage(result):
         return ClaudeUsage([], "usage read returned unrecognized text")
     return ClaudeUsage(buckets)

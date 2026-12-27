@@ -1441,6 +1441,15 @@ class OldPythonTests(unittest.TestCase):
 
 
 class UsageTests(unittest.TestCase):
+    def test_claude_exhausted_session_without_reset_on_crlf(self):
+        payload = {"is_error": False, "num_turns": 0, "subtype": "success", "result":
+                   "Current session: 100% used\r\nCurrent week (all models): 20% used\r\n"
+                   "Current week (Fable): 10% used"}
+        auth = {"loggedIn": True, "email": "test@example.invalid"}
+        windows = sources.parse_claude(payload, 1794869400, auth)["windows"]
+        self.assertEqual([(w["id"], w["remaining"]) for w in windows],
+                         [("primary", 0), ("secondary", 80), ("claude-weekly-scoped-fable", 90)])
+
     def test_excluded_fugu_is_not_probed_and_pinned_services_need_no_agent(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
