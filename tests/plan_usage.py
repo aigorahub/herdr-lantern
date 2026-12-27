@@ -227,16 +227,35 @@ for line in sys.stdin:
         pool["primary"]["usedPercent"] = 99.91
         self.assertIsNotNone(resets.limiting_window(pool, "low", 0.1, time.time()))
 
-    def test_new_team_can_register_only_after_last_terminal_closes(self):
-        self.register()
+        pool["primary"]["usedPercent"] = 99.8999996
+        self.assertIsNone(resets.limiting_window(pool, "low", 0.1000002, time.time()))
+        pool["primary"]["usedPercent"] = 99.9000004
+        self.assertIsNotNone(resets.limiting_window(pool, "low", 0.0999998, time.time()))
+
+    def test_unchanged_fractional_usage_does_not_recover_a_saved_low_reset(self):
+        intent = {"stage": "low", "status": "pending", "window": "primary", "remaining": 100 - 99.9}
+        pool = {"primary": {"usedPercent": 99.9}}
+        self.assertFalse(resets.recovered(intent, {"ordinaryUsageAllowed": True}, pool))
+
+    def successor(self):
         self.settings.with_name("beta.json").write_text("{}")
         self.seat("nextlead", "space1", "claude", os.getppid())
         self.seat("nextseat", "space1", "codex", os.getpid())
-        args = ("register", "--team", "beta", "--space", "space1", "--lead", "nextlead", "--seat", "nextseat")
+        return ("register", "--team", "beta", "--space", "space1", "--lead", "nextlead", "--seat", "nextseat")
+
+    def retire(self, address, *, closed):
+        self.world.view["panes"] = [row for row in self.world.view["panes"] if row["terminal_id"] != address]
+        if closed:
+            del self.world.terminals[address]
+        else:
+            self.world.terminals[address]["state"] = "finished"
+
+    def test_new_team_can_register_only_after_last_live_terminal_finishes(self):
+        self.register()
+        args = self.successor()
         for address in ("lead1", "seat1"):
             self.assertEqual(self.run_cli(*args)["outcome"], "refused")
-            del self.world.terminals[address]
-            self.world.view["panes"] = [row for row in self.world.view["panes"] if row["terminal_id"] != address]
+            self.retire(address, closed=False)
         result = self.run_cli(*args)
         self.assertEqual(result["outcome"], "registered", result)
 
@@ -253,18 +272,26 @@ for line in sys.stdin:
         self.assertEqual(self.attempt()["outcome"], "reset")
         self.assertEqual(len(self.calls()), 2)
 
-    def test_reused_terminal_addresses_cannot_retry_a_finished_runs_pending_reset(self):
+    def test_closed_teams_lost_reply_is_void_before_successor_spends_a_new_key(self):
         self.register()
         self.mode.write_text('{"drop":true}')
         self.assertEqual(self.attempt()["outcome"], "pending")
+        args = self.successor()
         for address in ("lead1", "seat1"):
-            self.world.terminals[address]["created_ms"] += 1
-        self.register()
+            self.assertEqual(self.run_cli(*args)["outcome"], "refused")
+            self.retire(address, closed=True)
+        self.assertEqual(self.run_cli(*args)["outcome"], "registered")
         self.mode.write_text("{}")
-        result = self.attempt()
-        self.assertEqual(result["outcome"], "pending")
+        self.turn(spent=True, turn_id="next-turn")
+        consume = ("consume", "--seat", "nextseat", "--stage", "spent")
+        result = self.run_cli(*consume)
+        self.assertEqual(result["outcome"], "void")
+        self.assertTrue(result["reservation_kept"])
         self.assertFalse(result["resume"])
         self.assertEqual(len(self.calls()), 1)
+        self.assertEqual(self.run_cli(*consume)["outcome"], "reset")
+        self.assertEqual(len(self.calls()), 2)
+        self.assertNotEqual(*self.calls())
 
     def test_team_without_reset_settings_grants_one_reset_below_one_percent(self):
         self.settings.write_text("{}")
@@ -583,6 +610,18 @@ for line in sys.stdin:
         self.assertTrue(result["resume"])
         self.assertEqual(len(self.calls()), 2)
         self.assertNotEqual(*self.calls())
+
+    def test_fractional_recovery_to_threshold_allows_a_new_drop(self):
+        self.settings.write_text('{"switch_below":0.1,"usage_resets":{"max_per_run":2}}')
+        self.register()
+        self.clean_pushed_boundary()
+        self.turn(spent=False)
+        self.write_limits(used=99.91, ordinary=True)
+        self.mode.write_text('{"after_reset":99.9}')
+        self.assertTrue(self.early_attempt()["resume"])
+        self.write_limits(used=99.9000004, ordinary=True)
+        self.assertEqual(self.early_attempt()["outcome"], "reset")
+        self.assertEqual(len(self.calls()), 2)
 
     def test_spent_reset_cannot_resume_while_backend_still_reports_limit(self):
         self.register()
@@ -2007,14 +2046,19 @@ class UsageTests(unittest.TestCase):
         dated = dict(payload, result="Current week (all models): 68% used · day 1 of 7 · resets Nov 22 at 4am (America/New_York)")
         week = sources.parse_claude(dated, now, auth)["windows"][0]
         self.assertEqual((week["id"], week["remaining"], week["reset_at"]), ("secondary", 32, 1795338000))
-        december = dict(payload, result="Current week (all models): 67% used · resets Dec 31 at 9am (UTC)")
-        january = dict(payload, result="Current week (all models): 67% used · resets Jan 1 at 9am (UTC)")
-        self.assertEqual(sources.parse_claude(december, 1798761600, auth)["windows"][0]["reset_at"], 1798707600)
-        self.assertEqual(sources.parse_claude(january, 1798707600, auth)["windows"][0]["reset_at"], 1798794000)
         for mutation in ({"is_error": True}, {"num_turns": 1}, {"num_turns": False}, {"subtype": "error"},
                          {"result": "Current week (all models): 101% used"}, {"result": "Total cost: $0.00"}):
             with self.subTest(mutation=mutation), self.assertRaises(sources.SourceError):
                 sources.parse_claude(dict(payload, **mutation), now, auth)
+
+    @patch("zoneinfo.ZoneInfo", return_value=timezone.utc)
+    def test_claude_reset_uses_nearest_year_across_new_year(self, _zone):
+        auth = {"loggedIn": True, "email": "test@example.invalid"}
+        payload = {"is_error": False, "num_turns": 0, "subtype": "success"}
+        december = dict(payload, result="Current week (all models): 67% used · resets Dec 31 at 9am (UTC)")
+        january = dict(payload, result="Current week (all models): 67% used · resets Jan 1 at 9am (UTC)")
+        self.assertEqual(sources.parse_claude(december, 1798761600, auth)["windows"][0]["reset_at"], 1798707600)
+        self.assertEqual(sources.parse_claude(january, 1798707600, auth)["windows"][0]["reset_at"], 1798794000)
 
     def test_claude_reads_its_own_usage_on_every_system(self):
         # Claude doesn't need CodexBar, so Windows reads it the same way: npm's claude.cmd launcher, a home from

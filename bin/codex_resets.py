@@ -14,6 +14,7 @@ import threading
 import time
 import uuid
 from contextlib import contextmanager
+from decimal import Decimal
 from pathlib import Path
 
 import desktop
@@ -161,8 +162,9 @@ def register(args, world: desktop.World, root: Path) -> dict:
                 raise Refusal("Team seats must be in the same Herdr space")
             seats[address] = seat_identity(current)
         # A foreground process can change while the registered terminal still exists.
-        if run and run["seats"] and not any(
-                address in world.terminals and world.terminals[address]["created_ms"] == identity[0]
+        if run and not any(
+                world.terminals.get(address, {}).get("state") == "live"
+                and world.terminals[address]["created_ms"] == identity[0]
                 for address, identity in run["seats"].items()):
             run = {"generation": str(uuid.uuid4())}
         elif run and run.get("team") != str(team):
@@ -356,8 +358,15 @@ def trigger(limits: dict, pool: dict, stage: str) -> str:
 
 
 def limiting_window(pool: dict, stage: str, threshold: float, now: float) -> dict | None:
-    candidates = [item for item in windows(pool)
-                  if (item["remaining"] < threshold if stage == "low" else item["remaining"] <= 1)]
+    # Keep the raw remaining value comparable with saved intents. Subtract in
+    # decimal only for the switch decision, where 99.9% used leaves exactly 0.1%.
+    def limiting(item: dict) -> bool:
+        if stage != "low":
+            return item["remaining"] <= 1
+        used = pool[item["id"]]["usedPercent"]
+        return 100 - Decimal(str(float(used))) < Decimal(str(threshold))
+
+    candidates = [item for item in windows(pool) if limiting(item)]
     if not candidates:
         return None
     if any(item["minutes"] not in (300, 10080) or not item["reset_at"] or item["reset_at"] <= now
@@ -465,8 +474,14 @@ def attempted_this_episode(ledger: dict, pool: str, window: dict, stage: str, ex
                 # A confirmed debit is enough to block a low attempt until
                 # the account proves recovery and a new drop.
                 remaining_after = sources.number(entry.get("remaining_after"))
-                return not (entry.get("recovery_confirmed") and remaining_after is not None
-                            and window["remaining"] < threshold <= remaining_after)
+                if not entry.get("recovery_confirmed") or remaining_after is None:
+                    return True
+                # limiting_window already checked the new drop. For low balances
+                # the raw subtraction is reversible, so recover the original used
+                # percentage before comparing the previous balance to the switch.
+                if remaining_after <= 50:
+                    return 100 - Decimal(str(100 - remaining_after)) < Decimal(str(threshold))
+                return remaining_after < threshold
             if entry.get("recovery_confirmed"):
                 return entry["stage"] == stage and entry["evidence"] == expected
         if entry["stage"] == stage:
@@ -487,10 +502,10 @@ def settle_pending(world: desktop.World, original: Path, path: Path, ledger: dic
     if time.time() >= intent["resets_at"]:
         return close("expired", {})
     run = read_record(original, {})
-    if run and (run["server"]["key"] != world.server["key"] or not same_run(intent, original, run)):
-        # Neither another server nor a replacement run can verify the original assignment.
+    if run and run["server"]["key"] != world.server["key"]:
+        # Another server cannot verify the original assignment.
         return dict(summary(reading, limits), outcome="pending", resume=False)
-    if not run:
+    if not run or not same_run(intent, original, run):
         return close("void", {})
     try:
         grant = team_grant(Path(run["team"]))

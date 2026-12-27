@@ -1108,7 +1108,7 @@ def window(data: object, label: str, key: str) -> dict | None:
     if used is None or not 0 <= used <= 100:
         return None
     minutes = number(data.get("windowMinutes", data.get("windowDurationMins")))
-    return {"id": field.clean(key), "label": field.clean(label), "remaining": round(100 - used, 6),
+    return {"id": field.clean(key), "label": field.clean(label), "remaining": 100 - used,
             "minutes": minutes, "reset_at": epoch(data.get("resetsAt")),
             "reset_text": field.clean(data.get("resetDescription"), 180)}
 
@@ -1276,8 +1276,9 @@ def parse_claude(payload: object, observed: float, auth: dict) -> dict:
                             hour=hour, minute=int(dated[4] or 0), tzinfo=zone)
                     except ValueError:
                         continue
-                    candidates.append(reset.timestamp())
-                reset_at = min(candidates, key=lambda stamp: abs(stamp - observed), default=None)
+                    candidates.append(reset)
+                reset = min(candidates, key=lambda date: abs(date.timestamp() - observed))
+                reset_at = reset.timestamp()
             except (ValueError, KeyError):
                 pass
         key = "primary" if session else "secondary" if model is None else "claude-weekly-scoped-" + model.lower()
