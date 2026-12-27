@@ -722,12 +722,9 @@ def vibepulse_view(snapshot: dict, now: float, width: int, zone: tzinfo | None,
         except (KeyError, ValueError, OSError):
             # No time zone database: show local time and say which zone it is.
             where, suffix = zone, " %Z"
-        here = datetime.fromtimestamp(now, timezone.utc).astimezone(zone)
-        # A cached total outlives a system zone change, but its day bounds belong to the old zone.
-        if now >= spend["dayEnd"] or here.date().isoformat() != spend["day"]:
+        # current_spend_zone guards system zone changes; a shell's TZ does not move the reporting day.
+        if now >= spend["dayEnd"]:
             notes = [("Waiting for VibePulse to read the new day.", "33")]
-        elif here.utcoffset() != here.astimezone(where).utcoffset():
-            notes = [("Waiting for VibePulse to read the new time zone.", "33")]
         else:
             currency = field.clean(spend["currency"])
             for agent in spend["agents"]:

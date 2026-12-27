@@ -1378,7 +1378,7 @@ print(data)
                             windows=[dict(name="5-hour", usedPercent=28, windowMinutes=300, resetsAt=self.now + 600)])
         self.limits = dict(schemaVersion=1, refreshSeconds=300, readings=[self.reading])
         field.write_json(self.prefs, {"vibepulse_export": str(self.helper)})
-        # Spend shows only in its reporting zone, so renders name one instead of using the machine's.
+        # Renders name a zone so reset times don't depend on the machine's.
         self.zone = ZoneInfo(self.spend["timeZone"])
         self.localtime = stack.enter_context(patch.object(Path, "readlink",
             return_value=Path("/var/db/timezone/zoneinfo/America/New_York")))
@@ -1544,15 +1544,32 @@ print(data)
             self.collect()
         cached = usage.cached_snapshot(self.shared, self.server)
         self.assertEqual(cached["vibepulse_spend"], self.spend)
-        # Tokyo is already on Dec 27; Chicago is still on Dec 26 but its day has other bounds.
-        for name, note in (("Asia/Tokyo", "new day"), ("America/Chicago", "new time zone")):
-            with self.subTest(zone=name):
-                output = usage.render(cached, now=self.now, zone=ZoneInfo(name))
-                self.assertNotIn("USD", output)
-                self.assertIn(note, output)
-                self.assertIn("Spend unavailable.", output)
-        # Another name for the same clock keeps the same day, so the figures still hold.
+        # The display zone is not the system zone, so it cannot hide figures.
         self.assertIn("USD 3.10", usage.render(cached, now=self.now, zone=ZoneInfo("America/Toronto")))
+        # Tokyo is already on Dec 27; Chicago is still on Dec 26 but its day has other bounds.
+        for name in ("Asia/Tokyo", "America/Chicago"):
+            with self.subTest(zone=name):
+                self.localtime.return_value = Path(f"/var/db/timezone/zoneinfo/{name}")
+                output = usage.render(usage.cached_snapshot(self.shared, self.server), now=self.now,
+                                      zone=ZoneInfo(name))
+                self.assertNotIn("USD", output)
+                self.assertNotIn("Estimated spend", output)
+                self.assertIn("Spend unavailable.", output)
+
+    @unittest.skipUnless(hasattr(time, "tzset"), "A process cannot change its own time zone here")
+    def test_shell_time_zone_override_keeps_todays_spend(self):
+        field.write_json(self.root / "spend", self.spend)
+        snapshot = self.collect()
+        # Against New York's Dec 26, UTC differs only in offset and Japan is already on Dec 27.
+        for override in ("UTC0", "JST-9"):
+            with self.subTest(TZ=override):
+                try:
+                    with patch.dict(os.environ, {"TZ": override}):
+                        time.tzset()
+                        output = usage.render(snapshot, now=self.now)
+                finally:
+                    time.tzset()
+                self.assertIn("USD 3.10", output)
 
     def test_spend_heading_names_every_account_and_machine_of_its_source(self):
         for tick, (scope, automated) in enumerate((("local", True), ("server", False)), 1):
