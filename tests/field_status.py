@@ -2737,6 +2737,15 @@ class ReapTests(unittest.TestCase):
                     "--evidence", "Reviewed the commit and checks", "--summary", "Verified result")
         self.assertEqual(reply.returncode, 0, reply.stderr)
 
+    def run_cli(self, argv):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch.object(sys, "argv", argv), redirect_stdout(stdout), redirect_stderr(stderr):
+            try:
+                result = status.main()
+            except SystemExit as exc:
+                result = exc.code
+        return subprocess.CompletedProcess(argv, result, stdout.getvalue(), stderr.getvalue())
+
     def legacy(self, *cases):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -2792,7 +2801,9 @@ class ReapTests(unittest.TestCase):
         env = os.environ.copy()
         env.pop("HERDR_HELPER_OK", None)
 
-        def run(*args):
+        def run(*args, in_process=False):
+            if in_process:
+                return self.run_cli([*base[1:], *args])
             return subprocess.run([*base, *args], capture_output=True, text=True, encoding="utf-8",
                                   timeout=15, env=env)
 
@@ -2870,16 +2881,26 @@ class ReapTests(unittest.TestCase):
                 self.assertEqual(closed.read_text(encoding="utf-8"), "")
 
     def test_reap_only_accepts_node_launching_codex_alongside_native_codex(self):
+        import desktop
+
         run, data, update, closed = self.legacy(self.eligible)
         processes = data["foreground"]["w1:p1"]
-        launcher = {"pid": 12, "name": "node", "argv": ["node", "worker.js", "/bin/codex"]}
+        launcher = {"pid": 12, "name": "node"}
         processes.insert(0, launcher)
-        update()
-        self.assertIn("foreground is not the agent", run("reap", "--yes").stdout)
-        self.assertEqual(closed.read_text(encoding="utf-8"), "")
-        launcher["argv"] = ["node", "/opt/bin/codex"]
-        update()
-        reply = run("reap", "--yes")
+        with patch.object(desktop.runtime, "child_pids", side_effect=lambda pid: {11} if pid == 12 else set()), \
+                patch.object(desktop.runtime, "process_start", return_value="live-child"), \
+                patch.object(desktop, "process_argv", return_value=["/opt/vendor/codex"]):
+            for argv, pid in ((["node", "worker.js", "/bin/codex"], 11), (["node", "/repo/codex.js"], 13)):
+                launcher["argv"] = argv
+                processes[1]["pid"] = pid
+                update()
+                reply = run("reap", "--yes", in_process=True)
+                self.assertIn("foreground is not the agent", reply.stdout)
+                self.assertEqual(closed.read_text(encoding="utf-8"), "")
+            launcher["argv"] = ["node", "/opt/bin/codex"]
+            processes[1]["pid"] = 11
+            update()
+            reply = run("reap", "--yes", in_process=True)
         self.assertEqual(reply.returncode, 0, reply.stderr)
         self.assertEqual(closed.read_text(encoding="utf-8").splitlines(), ["w1:p1"])
 
@@ -2912,6 +2933,8 @@ class ReapTests(unittest.TestCase):
             if scenario == "wrapper":
                 terminals["t1"]["foreground"].update(
                     name="zsh", argv=["/bin/zsh", "-ic", '"$@"; exec "$0" -i', "/bin/zsh", "codex", "--no-daemon"])
+            if scenario.startswith("npm"):
+                terminals["t1"]["foreground"].update(name="node", argv=["node", "/opt/bin/codex", "--no-daemon"])
             if scenario == "cursor":
                 terminals["t1"]["status"]["app"] = "cursor"
                 terminals["t1"]["foreground"].update(
@@ -2957,24 +2980,20 @@ class ReapTests(unittest.TestCase):
             def run(*args):
                 argv = [str(BIN / "field_status.py"), "--state-dir", str(state), "--herdr", str(desktop.READER),
                         "--plain", *args]
-                stdout, stderr = io.StringIO(), io.StringIO()
-                with patch.object(sys, "argv", argv), redirect_stdout(stdout), redirect_stderr(stderr):
-                    try:
-                        result = status.main()
-                    except SystemExit as exc:
-                        result = exc.code
-                return subprocess.CompletedProcess(argv, result, stdout.getvalue(), stderr.getvalue())
+                return self.run_cli(argv)
 
             with patch.object(desktop, "reads", return_value=True), patch.object(desktop, "read_world", snapshot), \
                     patch.object(desktop, "run", external), ExitStack() as processes:
-                if scenario == "wrapper":
+                if scenario == "wrapper" or scenario.startswith("npm"):
+                    child = {"wrapper": "codex", "npm-other": "worker"}.get(scenario, "/opt/vendor/codex")
                     parent = terminals["t1"]["foreground"]["pid"]
+                    children = set() if scenario == "npm-alone" else {200}
                     processes.enter_context(patch.object(
-                        desktop.runtime, "child_pids", side_effect=lambda pid: {200} if pid == parent else set()))
+                        desktop.runtime, "child_pids", side_effect=lambda pid: children if pid == parent else set()))
                     processes.enter_context(patch.object(
                         desktop.runtime, "process_start", side_effect=lambda pid: "live-child" if pid == 200 else ""))
                     processes.enter_context(patch.object(
-                        desktop, "process_argv", side_effect=lambda pid: ["codex", "--no-daemon"] if pid == 200 else None))
+                        desktop, "process_argv", side_effect=lambda pid: [child, "--no-daemon"] if pid == 200 else None))
                 for pane in panes:
                     self.reviewed(run, state, pane, "complete")
                 if scenario == "pending":
@@ -2989,6 +3008,9 @@ class ReapTests(unittest.TestCase):
         cases = (
             ("direct", 0, ["target"], "closed target "),
             ("wrapper", 0, ["target"], "closed target "),
+            ("npm", 0, ["target"], "closed target "),
+            ("npm-alone", 0, [], "foreground is not the agent"),
+            ("npm-other", 0, [], "foreground is not the agent"),
             ("cursor", 0, ["target"], "closed target "),
             ("moved", 0, [], "changed since listing"),
             ("missing-spaces", 1, ["next"], "failed target "),

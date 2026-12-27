@@ -1163,6 +1163,24 @@ def identities(process: dict) -> set[str]:
             if isinstance(value, str) and value}
 
 
+def codex_launcher_matches(process: dict, processes: list[dict], desktop_pane: bool) -> bool:
+    import desktop
+
+    argv = process.get("argv")
+    if (not isinstance(argv, list) or len(argv) < 2 or not all(isinstance(arg, str) for arg in argv)
+            or Path(argv[0]).name != "node" or Path(argv[1]).name not in {"codex", "codex.js"}):
+        return False
+
+    def native_codex(args: list[str]) -> bool:
+        return Path(args[0]).name == "codex" and args[1:] == argv[2:]
+
+    # Desktop reports only the launcher. Legacy must report the same child we verify.
+    if desktop_pane:
+        return desktop.matching_child(process.get("pid"), native_codex) is not None
+    listed = {p["pid"] for p in processes if type(p.get("pid")) is int and identities(p) == {"codex"}}
+    return bool(listed) and desktop.matching_child(process.get("pid"), native_codex) in listed
+
+
 def foreground_matches(field: Field, binary: str, pane: str, timeout: float) -> bool:
     agent = next((agent for agent in field.agents if clean(agent.get("pane_id")) == pane), {})
     provider = agent.get("agent")
@@ -1188,11 +1206,9 @@ def foreground_matches(field: Field, binary: str, pane: str, timeout: float) -> 
     for process in processes:
         names = identities(process)
         if provider.casefold() == "codex" and "node" in names:
-            # The npm launcher may accompany native Codex, never stand in for it.
-            argv = process.get("argv")
-            if (not isinstance(argv, list) or len(argv) < 2 or not isinstance(argv[1], str)
-                    or Path(argv[1]).name not in {"codex", "codex.js"}):
+            if not codex_launcher_matches(process, processes, field.world is not None):
                 return False
+            found_agent = True
             continue
         if names & programs:
             found_agent = True

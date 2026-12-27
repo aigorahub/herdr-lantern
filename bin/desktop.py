@@ -391,14 +391,14 @@ def wrapped_argv(argv: object) -> list[str] | None:
     return None
 
 
-def wrapped_child(parent: object, argv: list[str]) -> int | None:
+def matching_child(parent: object, matches_argv: Callable[[list[str]], bool]) -> int | None:
     if type(parent) is not int or parent <= 0:
         return None
     try:
         matches = []
         for pid in runtime.child_pids(parent):
             start = runtime.process_start(pid)
-            if start and process_argv(pid) == argv and runtime.process_start(pid) == start:
+            if start and (argv := process_argv(pid)) and matches_argv(argv) and runtime.process_start(pid) == start:
                 matches.append(pid)
         if len(matches) == 1:
             return matches[0]
@@ -412,7 +412,7 @@ def native_process(terminal: dict) -> dict:
     if not fg:
         return fg
     argv = wrapped_argv(fg.get("argv"))
-    if argv and (pid := wrapped_child(fg.get("pid"), argv)) is not None:
+    if argv and (pid := matching_child(fg.get("pid"), lambda child: child == argv)) is not None:
         fg.update(pid=pid, argv=argv, name=Path(argv[0]).name)
     cwd = fg.get("cwd") or terminal.get("cwd")
     if not isinstance(cwd, str) or not Path(cwd).is_absolute():
