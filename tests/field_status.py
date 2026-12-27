@@ -691,6 +691,14 @@ class FieldStatusTests(unittest.TestCase):
             self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["important"],
                              {"release": "Build is ready", "release-review": "Check docs",
                               "release-review-2": "Wait for owner approval"})
+            legacy = [sys.executable, str(BIN / "field_status.py"), "--state-dir", root, "note", "review-gate"]
+            subprocess.run([*legacy, "set", "release", "Await signoff"], check=True)
+            self.assertEqual(status.notes(Path(root))["important"],
+                             {"release": "Build is ready", "release-review": "Check docs",
+                              "release-review-2": "Await signoff"})
+            subprocess.run([*legacy, "clear", "release"], check=True)
+            self.assertEqual(status.notes(Path(root))["important"],
+                             {"release": "Build is ready", "release-review": "Check docs"})
 
     def test_legacy_review_gate_command_updates_important(self):
         with tempfile.TemporaryDirectory() as root:

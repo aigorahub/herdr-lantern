@@ -394,7 +394,7 @@ def record_outcome(row: dict, data: dict, task_id: str, token: str,
 
 def notes(state_dir: Path) -> dict:
     data = read_json(state_dir / "field-status-notes.json", {"important": {}, "needs_you": {}, "keep": {}, "done": {}})
-    for key in ("important", "needs_you", "review_gates", "keep", "done"):
+    for key in ("important", "needs_you", "review_gates", "review_gate_aliases", "keep", "done"):
         if key not in data:
             continue
         if not isinstance(data.get(key), dict):
@@ -404,6 +404,9 @@ def notes(state_dir: Path) -> dict:
     # The next note write persists the migration.
     important = data.get("important", {}).copy()
     gates = data.get("review_gates", {})
+    aliases = data.get("review_gate_aliases", {})
+    if any(not isinstance(target, str) for target in aliases.values()):
+        raise ValueError("invalid review gate alias")
     for key, text in gates.items():
         target = key
         if key in important:
@@ -416,8 +419,10 @@ def notes(state_dir: Path) -> dict:
                     break
                 number += 1
                 suffix = f"-review-{number}"
+            aliases[key] = target
         important[target] = text
     return {"important": important,
+            **({"review_gate_aliases": aliases} if aliases else {}),
             "needs_you": data.get("needs_you", {}), "keep": data.get("keep", {}),
             "done": data.get("done", {})}
 
@@ -1326,6 +1331,9 @@ def main() -> int:
                 group = "needs_you" if args.kind == "needs-you" else (
                     args.kind if args.kind in ("keep", "done") else "important")
                 key = clean(args.id)
+                if args.kind == "review-gate":
+                    # Keep the alias after clear so a retry cannot delete the original Important note.
+                    key = data.get("review_gate_aliases", {}).get(key, key)
                 if args.operation == "set":
                     if group in ("keep", "done"):
                         rows = read_json(state_dir / "field-status-rows.json", {"rows": []}).get("rows", [])
