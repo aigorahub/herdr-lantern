@@ -175,6 +175,64 @@ def desktop_confirmation_timeout(error: field.HerdrTimeout, checked: dict) -> fi
     return result
 
 
+class VibePulse:
+    """Exports belong to the configured source, never to a tab or quota binding."""
+
+    errors = {("spend",): "Spend unavailable.", ("limits",): "Limits unavailable.",
+              ("limits", "spend"): "Spend and limits unavailable."}
+
+    def __init__(self, path=None, cached=None):
+        self.path = path
+        self.pending = {}
+        self.next_at = {}
+        self.results = {}
+        self.failed = set()
+        if path is not None and cached and cached.get("vibepulse_source") == runtime.digest(path):
+            for kinds, note in self.errors.items():
+                if cached.get("vibepulse_error") == note:
+                    self.failed.update(kinds)
+            for kind in ("spend", "limits"):
+                key = "vibepulse_" + kind
+                if key in cached:
+                    try:
+                        self.results[kind] = sources.vibepulse_document(kind, cached[key])
+                    except (ValueError, KeyError, TypeError, OverflowError):
+                        self.failed.add(kind)
+
+    def schedule(self, pool, cancel, owner_fd, force):
+        if self.path is None:
+            return
+        for kind in ("spend", "limits"):
+            if kind not in self.pending and (force or time.time() >= self.next_at.get(kind, 0)):
+                self.pending[kind] = pool.submit(sources.vibepulse_read, self.path, kind, cancel, owner_fd)
+
+    def drain(self):
+        for kind, future in list(self.pending.items()):
+            if future.done():
+                del self.pending[kind]
+                self.next_at[kind] = time.time() + 60
+                try:
+                    self.results[kind] = future.result()
+                    self.failed.discard(kind)
+                except sources.SourceError:
+                    self.failed.add(kind)
+
+    def snapshot(self, excluded):
+        if self.path is None:
+            return {}
+        result = {"vibepulse_source": runtime.digest(self.path)}
+        if self.results.get("spend"):
+            result["vibepulse_spend"] = self.results["spend"]
+        limits = self.results.get("limits")
+        if limits:
+            skip = sources.SUPPORTED | set(TEAMCLAUDE) | {"antigravity"} | excluded
+            readings = [r for r in limits["readings"] if r["provider"].lower() not in skip]
+            result["vibepulse_limits"] = dict(limits, readings=readings)
+        if self.failed:
+            result["vibepulse_error"] = self.errors[tuple(sorted(self.failed))]
+        return result
+
+
 class Collector:
     def __init__(self, state: Path, shared: Path, binary: str, server: dict, owner_fd: int | None = None):
         self.state, self.shared, self.binary, self.server = state, shared, binary, server
@@ -207,7 +265,10 @@ class Collector:
         self.scan_error = False
         self.validated = False
         self.cancel = threading.Event()
-        self.pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="usage")
+        self.vibepulse = VibePulse()
+        self.export_cache = cached
+        self.excluded = set()
+        self.pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="usage")
         self.pending = {}
         field.write_json(shared / "owner.json", {"pid": os.getpid(), "start": runtime.process_start(os.getpid()),
                                                   "server": server, "observed_at": time.time()})
@@ -241,6 +302,11 @@ class Collector:
             return {v for v in values if isinstance(v, str)} if isinstance(values, list) else set()
         excluded = providers("excluded_providers")
         pinned = providers("pinned_providers") - excluded
+        path = preferences.get("vibepulse_export")
+        if path != self.vibepulse.path:
+            self.vibepulse = VibePulse(path, self.export_cache)
+        self.export_cache = None
+        self.excluded = excluded
         pool, pool_scopes, pool_notices = None, [], {}
         pool_rows = [row for row, provider in zip(TEAMCLAUDE, ("claude", "codex")) if provider not in excluded]
         if "teamclaude" not in excluded and pool_rows:
@@ -441,6 +507,7 @@ class Collector:
         self.server = current
 
     def drain(self) -> None:
+        self.vibepulse.drain()
         for key, item in list(self.pending.items()):
             future, generation = item
             if not future.done():
@@ -476,6 +543,7 @@ class Collector:
     def schedule(self, force: bool = False) -> None:
         if not self.validated or self.scan_error:
             return
+        self.vibepulse.schedule(self.pool, self.cancel, self.owner_fd, force)
         busy = {self.cache.get(key, {}).get("result", {}).get("account") or key for key in self.pending}
         provider_busy = {}
         for key in self.pending:
@@ -508,6 +576,9 @@ class Collector:
             busy.add(account)
             provider_busy.setdefault(provider, set()).add(identity)
 
+    def in_flight(self):
+        return list(self.vibepulse.pending.values()) + [future for future, _ in self.pending.values()]
+
     def write(self) -> dict:
         grouped = {}
         for key, entry in self.bindings.items():
@@ -536,7 +607,8 @@ class Collector:
                       + [{"provider": provider, "tabs": sorted(tabs)} for (provider, _), tabs in self.notices.items()])
         if not self.validated:
             membership = self.prior_membership
-        snapshot = {"schema": 1, "server": self.server, "observed_at": time.time(), "scan_failed": self.scan_error,
+        snapshot = {**self.vibepulse.snapshot(self.excluded),
+                    "schema": 1, "server": self.server, "observed_at": time.time(), "scan_failed": self.scan_error,
                     "rows": rows, "bindings": self.cache, "membership": membership}
         field.write_json(self.shared / "snapshot.json", snapshot)
         return snapshot
@@ -548,6 +620,15 @@ class Collector:
 
 def cached_snapshot(shared: Path, server: dict) -> dict:
     value = field.read_json(shared / "snapshot.json", {})
+    if any(key.startswith("vibepulse_") for key in value):
+        try:
+            preferences = field.read_json(shared / "usage-preferences.json", {})
+        except (OSError, ValueError):
+            preferences = {}
+        source = VibePulse(preferences.get("vibepulse_export"), value)
+        excluded = preferences.get("excluded_providers")
+        value = {k: v for k, v in value.items() if not k.startswith("vibepulse_")}
+        value.update(source.snapshot({v for v in excluded if isinstance(v, str)} if isinstance(excluded, list) else set()))
     if value.get("server") != server:
         return {"rows": [], "scan_failed": True}
     return value
@@ -954,9 +1035,9 @@ def run(state: Path, binary: str, watch: bool, stop: threading.Event, interval: 
                     if not watch:
                         deadline = time.monotonic() + 102
                         next_scan = time.monotonic() + 5
-                        while collector.pending and time.monotonic() < deadline and not stop.is_set():
+                        while collector.in_flight() and time.monotonic() < deadline and not stop.is_set():
                             stop.wait(0.1)
-                            if time.monotonic() >= next_scan or any(future.done() for future, _ in collector.pending.values()):
+                            if time.monotonic() >= next_scan or any(future.done() for future in collector.in_flight()):
                                 collector.scan()
                                 next_scan = time.monotonic() + 5
                             collector.drain()

@@ -25,7 +25,7 @@ import urllib.error
 import urllib.request
 import urllib.parse
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import field_status as field
@@ -1099,6 +1099,85 @@ def epoch(value: object) -> float | None:
         except ValueError:
             pass
     return None
+
+
+def vibepulse_document(kind: str, data: dict) -> dict:
+    def require(condition):
+        if not condition:
+            raise ValueError("Invalid VibePulse export")
+
+    def text(value):
+        return isinstance(value, str) and value.isprintable() and value.strip()
+
+    def timestamp(value):
+        return type(value) is int and epoch(value) is not None
+
+    def amount(value):
+        return type(value) in (int, float) and number(value) is not None and value >= 0
+
+    require(isinstance(data, dict) and type(data["schemaVersion"]) is int and data["schemaVersion"] == 1)
+    require(type(data["refreshSeconds"]) is int and data["refreshSeconds"] > 0)
+    # Only contract fields may reach the shared snapshot.
+    common = {"schemaVersion", "refreshSeconds"}
+    if kind == "spend":
+        require(data.keys() <= common | {"day", "timeZone", "dayEnd", "currency", "scope",
+                                         "includeAutomated", "observedAt", "agents"})
+        require(data["currency"] == "USD" and data["scope"] in ("local", "server"))
+        require(type(data["includeAutomated"]) is bool and text(data["timeZone"]))
+        require(date.fromisoformat(data["day"]).isoformat() == data["day"] and timestamp(data["dayEnd"]))
+        require(isinstance(data["agents"], list))
+        seen = set()
+        newest = None
+        for agent in data["agents"]:
+            require(isinstance(agent, dict) and text(agent["id"]) and text(agent["label"]) and agent["id"] not in seen)
+            require(agent.keys() <= {"id", "label", "cost", "observedAt"})
+            seen.add(agent["id"])
+            observed, cost = agent.get("observedAt"), agent.get("cost")
+            if observed is not None:
+                require(timestamp(observed) and observed < data["dayEnd"])
+                newest = max(newest or 0, observed)
+            require(cost is None or (observed is not None and amount(cost)))
+        require(data.get("observedAt") == newest and (newest is None or timestamp(data["observedAt"])))
+        return data
+
+    require(data.keys() <= common | {"readings"} and isinstance(data["readings"], list))
+    latest = {}
+    for reading in data["readings"]:
+        require(isinstance(reading, dict) and text(reading["provider"]) and text(reading["accountKey"]))
+        require(reading.keys() <= {"provider", "accountKey", "observedAt", "stale", "windows"})
+        require(timestamp(reading["observedAt"]) and type(reading["stale"]) is bool)
+        require(isinstance(reading["windows"], list) and reading["windows"])
+        for item in reading["windows"]:
+            require(isinstance(item, dict) and text(item["name"]))
+            require(item.keys() <= {"name", "usedPercent", "windowMinutes", "resetsAt"})
+            require(amount(item["usedPercent"]) and item["usedPercent"] <= 100)
+            minutes, reset = item.get("windowMinutes"), item.get("resetsAt")
+            require(minutes is None or (type(minutes) is int and minutes > 0))
+            require(reset is None or timestamp(reset))
+        key = reading["provider"], reading["accountKey"]
+        if key not in latest or latest[key]["observedAt"] < reading["observedAt"]:
+            latest[key] = reading
+    return dict(data, readings=list(latest.values()))
+
+
+def vibepulse_read(path: str, kind: str, cancel: threading.Event, owner_fd: int | None) -> dict | None:
+    try:
+        if not isinstance(path, str) or not Path(path).is_absolute():
+            raise ValueError
+        helper = Path(path).resolve(strict=True)
+        if helper.name != "vibepulse-export" or not helper.is_file() or not os.access(helper, os.X_OK):
+            raise ValueError
+        env = {key: os.environ[key] for key in ("HOME", "PATH") if key in os.environ}
+        if owner_fd is not None:
+            env["LANTERN_USAGE_LOCK_FD"] = str(owner_fd)
+        code, output = runtime.capture([str(helper), kind, "--json"], env, time.monotonic() + 3, cancel)
+        if code == 3 and not output:
+            return None
+        if code:
+            raise ValueError
+        return vibepulse_document(kind, json.loads(output))
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, OverflowError):
+        raise SourceError(f"{kind.capitalize()} unavailable") from None
 
 
 def window(data: object, label: str, key: str) -> dict | None:
