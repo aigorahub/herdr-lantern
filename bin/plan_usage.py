@@ -18,7 +18,7 @@ import desktop
 import field_status as field
 import usage_runtime as runtime
 import usage_sources as sources
-from terminal_readout import Readout
+from terminal_readout import TOKENS, Readout, cell_width
 
 NAMES = {"codex": "OpenAI", "claude": "Claude", "grok": "Grok", "agy": "Google", "gemini": "Google", "fugu": "Fugu",
          "teamclaude": "TC pool", "teamclaude_codex": "TC Codex"}
@@ -664,10 +664,13 @@ def saved_resets(rows: list[dict], now: float) -> dict | None:
             "expires_at": min(dated) if known and dated else None}
 
 
+def cells(text: str) -> int:
+    return sum(map(cell_width, TOKENS.findall(text)))
+
+
 def vibepulse_view(snapshot: dict, now: float, width: int, zone: tzinfo | None,
                    style) -> tuple[list[str], bool]:
     """VibePulse's limits, spend and export note, and whether there are figures among them."""
-    import textwrap
     from zoneinfo import ZoneInfo
 
     def read_time(value: float, where: tzinfo | None, suffix: str) -> str:
@@ -697,12 +700,14 @@ def vibepulse_view(snapshot: dict, now: float, width: int, zone: tzinfo | None,
         name = f"{NAMES.get(provider, field.clean(provider))} {accounts[provider]}"
         old = reading["stale"] or now - reading["observedAt"] > 2 * limits["refreshSeconds"]
         for window in reading["windows"]:
-            if window.get("resetsAt") is not None and now >= window["resetsAt"]:
+            reset, label = window.get("resetsAt"), f"{name} · {field.clean(window['name'])}"
+            if reset is not None and now >= reset:
                 value, code = "reset passed", "2"
             else:
+                label += "" if reset is None else f" · resets {read_time(reset, zone, ' %Z')}"
                 left = 100 - window["usedPercent"]
                 value, code = f"{left:g}% left", "1;31" if left <= 10 else "1;33" if left <= 25 else "1"
-            rows.append((f"{name} · {field.clean(window['name'])}", value, code, old))
+            rows.append((label, value, code, old))
             if old:
                 stale[name] = read_time(reading["observedAt"], zone, " %Z")
     if rows:
@@ -748,12 +753,12 @@ def vibepulse_view(snapshot: dict, now: float, width: int, zone: tzinfo | None,
         sections.append((title, rows, notes))
 
     # Both sections share one right edge for their values.
-    needed = [len(label) + len(value) + 2 + old for _, rows, _ in sections for label, value, _, old in rows]
+    needed = [cells(label) + len(value) + 2 + old for _, rows, _ in sections for label, value, _, old in rows]
     right = min(width, max([32, *needed]))
     lines = []
 
     def wrapped(text: str, code: str):
-        lines.extend(style(line, code) if code else line for line in textwrap.wrap(text, width))
+        lines.extend(style(line, code) if code else line for line in field.wrap_cells(text, width))
 
     for title, rows, notes in sections:
         if lines:
@@ -764,9 +769,8 @@ def vibepulse_view(snapshot: dict, now: float, width: int, zone: tzinfo | None,
         for label, value, code, old in rows:
             value += "*" if old else ""
             end = right - (marked and not old)
-            parts = textwrap.wrap(label, max(1, end - len(value) - 2)) or [""]
-            lines.append(parts[0].ljust(end - len(value)) + (style(value, code) if code else value))
-            lines.extend(parts[1:])
+            first, *rest = list(field.wrap_cells(label, max(2, end - len(value) - 2))) or [""]
+            lines.extend([first + " " * (end - len(value) - cells(first)) + (style(value, code) if code else value), *rest])
         for text, code in notes:
             wrapped(text, code)
     if snapshot.get("vibepulse_error"):

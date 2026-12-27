@@ -1441,6 +1441,16 @@ print(data)
         narrow = usage.render(snapshot, now=self.now, width=20, zone=self.zone)
         self.assertIn("< USD 0.01", narrow)
         self.assertLessEqual(max(map(len, narrow.splitlines())), 20)
+        # Wide characters take two cells each, and the pane clips by cell, in rows and in the stale note.
+        for label in ("助手", "助手" * 8):
+            wide = dict(self.spend["agents"][0], label=label, cost=12.39, observedAt=self.now - 601)
+            agents = [*self.spend["agents"], dict(wide, id="wide")]
+            shown = usage.render(dict(snapshot, vibepulse_spend=dict(self.spend, agents=agents)),
+                                 now=self.now, width=20, zone=self.zone).splitlines()
+            with self.subTest(label=label):
+                self.assertEqual([fit(line, 20) for line in shown], shown)
+                self.assertIn("USD 12.39*", "\n".join(shown))
+                self.assertEqual("".join(shown).count("助"), 2 * label.count("助"))
         midnight = usage.render(snapshot, now=self.spend["dayEnd"], zone=self.zone)
         self.assertIn("new day", midnight)
         self.assertNotIn("USD", midnight)
@@ -1458,12 +1468,17 @@ print(data)
         snapshot = self.collect()
         self.assertEqual(snapshot["vibepulse_limits"]["readings"],
                          [self.reading, dict(self.reading, provider="gemini"), dict(self.reading, accountKey="second", stale=True)])
-        output = usage.render(snapshot, now=self.now)
+        output = usage.render(snapshot, now=self.now, zone=self.zone)
         self.assertIn("72% left*", output)
+        self.assertIn("5-hour · resets 11:10 EST", output)
+        narrow = [fit(line, 20) for line in usage.render(snapshot, now=self.now, width=20, zone=self.zone).splitlines()]
+        self.assertIn("72% left*", "\n".join(narrow))
+        self.assertIn("5-hour · resets 11:10 EST", " ".join(" ".join(narrow).replace("72% left*", "").split()))
         self.assertNotIn("opaque", output)
         self.assertNotIn("Estimated spend", output)
         expired = usage.render(snapshot, now=self.now + 600)
         self.assertIn("reset passed", expired)
+        self.assertNotIn("resets", expired)
         self.assertNotIn("72%", expired)
 
     def test_bad_halves_keep_direct_rows_and_last_good_export(self):
