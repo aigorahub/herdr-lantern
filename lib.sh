@@ -229,7 +229,6 @@ helper_list_helpers() {
         if ! command -v "$_helper_cand" >/dev/null 2>&1; then
             [ "${1:-no}" = yes ] && [ "$_helper_cand" = agent ] &&
                 command -v cursor-agent >/dev/null 2>&1 || continue
-            _helper_cand=cursor-agent
         fi
         _helper_list="${_helper_list:+$_helper_list }$_helper_cand"
     done

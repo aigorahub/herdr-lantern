@@ -184,6 +184,7 @@ grep -q '^python:' "$onboard_out" || fail "onboard doctor should report python"
         printf '%s\n' '#!/bin/sh' 'exit 0' > "$onboard_cli/bin/$tool"
         chmod +x "$onboard_cli/bin/$tool"
     done
+    export desktop_path="$PATH"
     export PATH="$onboard_cli/bin:$PATH"
     sh "$root/bin/onboard" apply --kind codex --model gpt-6.2-sol >"$onboard_out" ||
         fail "desktop onboard apply"
@@ -202,16 +203,24 @@ grep -q '^python:' "$onboard_out" || fail "onboard doctor should report python"
     fi
 
     # Keep installed helpers off PATH so each stand-in is the only candidate.
+    desktop_python=$(helper_detect_python) || fail "desktop onboarding needs Python 3"
+    export desktop_python
+    printf '%s\n' '#!/bin/sh' 'PATH="$desktop_path" exec $desktop_python "$@"' >"$onboard_cli/bin/python3"
+    chmod +x "$onboard_cli/bin/python3"
     export PATH="$onboard_cli/bin:/usr/bin:/bin"
     mv "$onboard_cli/bin/codex" "$onboard_cli/bin/gemini"
-    cp "$onboard_cli/bin/hc" "$onboard_cli/bin/python3"
     if sh "$root/bin/onboard" doctor >"$onboard_out"; then
         fail "Gemini alone cannot launch desktop chat"
     fi
     grep -qi 'gemini.*desktop' "$onboard_out" || fail "doctor should explain the Gemini desktop limit"
     mv "$onboard_cli/bin/gemini" "$onboard_cli/bin/cursor-agent"
+    sh "$root/bin/onboard" plan >"$onboard_out" || fail "desktop Cursor plan"
+    listed_helper=$(sed -n 's/^helpers: //p' "$onboard_out")
+    sh "$root/bin/onboard" apply --kind "$listed_helper" >"$onboard_out" ||
+        fail "desktop apply with planned helper $listed_helper"
+    grep -q '^kind: cursor$' "$onboard_out" || fail "planned helper $listed_helper should store cursor"
     sh "$root/bin/onboard" doctor >"$onboard_out" || fail "desktop doctor missed cursor-agent"
-    grep -q '^helpers: cursor-agent$' "$onboard_out" || fail "doctor should list cursor-agent"
+    grep -q '^helpers: agent$' "$onboard_out" || fail "doctor should list cursor-agent as agent"
 )
 
 rm -f "$onboard_out"
