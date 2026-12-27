@@ -692,6 +692,7 @@ def claude_status_entry(entry: dict, matcher: str, states: set[str]) -> bool:
     script_path = Path(script.strip('"'))
     interpreter = Path(python.strip('"'))
     return (state in states and script_path.is_absolute() and script_path.parts[-2:] == ("bin", "agent_status.py")
+            and (script_path == ROOT / "bin/agent_status.py" or not script_path.exists())
             and (interpreter == Path(sys.executable) or interpreter.name.lower().startswith("python")))
 
 

@@ -1021,6 +1021,11 @@ class DesktopTests(unittest.TestCase):
             path = work / ".claude/settings.local.json"
             original = {"permissions": {"defaultMode": "plan"}, "hooks": {
                 "Stop": [{"matcher": "", "hooks": [{"type": "command", "command": "echo /bin/agent_status.py done"}]}]}}
+            personal = work / "personal/bin/agent_status.py"
+            personal.parent.mkdir(parents=True)
+            personal.touch()
+            original["hooks"]["Stop"].append({"matcher": "", "hooks": [
+                {"type": "command", "command": f'python3 "{personal}" done'}]})
             path.write_text(json.dumps(original))
             with patch.object(desktop, "ROOT", work / "old lantern"):
                 desktop.install_claude_hooks(work)
@@ -1028,7 +1033,7 @@ class DesktopTests(unittest.TestCase):
             first = json.loads(path.read_text())
             self.assertNotIn("old lantern", path.read_text())
             for event, entries in first["hooks"].items():
-                self.assertEqual(len(entries), 2 if event == "Stop" else 1)
+                self.assertEqual(len(entries), 3 if event == "Stop" else 1)
                 self.assertIn("agent_status.py", entries[-1]["hooks"][0]["command"])
             desktop.install_claude_hooks(work)
             self.assertEqual(json.loads(path.read_text()), first)
@@ -1036,14 +1041,14 @@ class DesktopTests(unittest.TestCase):
             hooks = first["hooks"]
             self.assertEqual(set(hooks), {"SessionStart", "UserPromptSubmit", "PreToolUse", "Notification", "Stop"})
             self.assertEqual(hooks["Notification"][0]["matcher"], "permission_prompt|elicitation_dialog")
-            self.assertEqual(hooks["Stop"][0], original["hooks"]["Stop"][0])
-            self.assertTrue(hooks["Stop"][1]["hooks"][0]["command"].endswith(" done"))
+            self.assertEqual(hooks["Stop"][:-1], original["hooks"]["Stop"])
+            self.assertTrue(hooks["Stop"][-1]["hooks"][0]["command"].endswith(" done"))
             for monitor in (True, True, False):
                 desktop.install_claude_hooks(work, monitor=monitor)
                 stops = json.loads(path.read_text())["hooks"]["Stop"]
-                self.assertEqual(len(stops), 2)
-                self.assertEqual(stops[0], original["hooks"]["Stop"][0])
-                self.assertTrue(stops[1]["hooks"][0]["command"].endswith(" idle" if monitor else " done"))
+                self.assertEqual(len(stops), 3)
+                self.assertEqual(stops[:-1], original["hooks"]["Stop"])
+                self.assertTrue(stops[-1]["hooks"][0]["command"].endswith(" idle" if monitor else " done"))
 
     def test_windows_install_adds_the_batch_launcher(self):
         with tempfile.TemporaryDirectory() as tmp, desktop_platform("nt"), \
