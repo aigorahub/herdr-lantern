@@ -918,6 +918,10 @@ class DesktopTests(unittest.TestCase):
             retry = output.split("late  Retry")[1].split("free  Free")[0]
             self.assertIn("check the previous agent", retry)
             self.assertNotIn("check the PR", retry)
+            for issue, label in zip(issues[5:7], ("needs you", "blocked")):
+                with self.subTest(checklist=label), patch.dict(issue["metadata"], {
+                        "work.attention_msg": "\x1b ", "checklist": [dict(done=True), dict(done=True)]}):
+                    self.assertIn(f"{label}: no reason recorded · 2/2 steps", self.kata("recover"))
             desktop.field.write_json(Path(tmp) / "chat-start.json", dict(project="acme", project_uid="original"))
             calls.clear()
             with self.subTest("project name reused"):
@@ -935,6 +939,7 @@ class DesktopTests(unittest.TestCase):
                     output = self.kata("recover")
                     self.assertIn(action, output)
                     self.assertIn("check the PR", output)
+                    self.assertNotIn("taking it", output)
             for attention in ("stuck", "needs-human"):
                 parent["metadata"] = {"work.attention": attention}
                 output = self.kata("recover")

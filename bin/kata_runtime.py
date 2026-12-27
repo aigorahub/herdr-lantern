@@ -416,9 +416,9 @@ class Kata:
         return reply["run"]
 
 
-def remaining_work(issue, limit=90):
+def remaining_work(issue, limit=90, fallback=""):
     meta = issue.get("metadata") or {}
-    parts = [field.kata_text(meta.get("work.attention_msg"), limit)]
+    parts = [field.kata_text(meta.get("work.attention_msg"), limit) or fallback]
     steps = meta.get("checklist")
     if isinstance(steps, list) and steps and all(isinstance(step, dict) for step in steps):
         left = [step for step in steps if step.get("done") is not True]
@@ -431,7 +431,7 @@ def blocked_text(issue):
     refs = [field.kata_text(link.get("qualified_id") or link.get("short_id")) for link in issue.get("blocked_by") or ()
             if isinstance(link, dict) and link.get("status") == "open"]
     if len(refs) > 1:
-        return f"blocked (open blocker links: {', '.join(refs)})"
+        return f"blocked (open links: {', '.join(refs)})"
     return "blocked by " + refs[0] if refs else "blocked"
 
 
@@ -500,9 +500,9 @@ def project_rows(project, timeout, uid=None):
         remains = remaining_work(issue)
         parts = [f"  {field.kata_text(issue['short_id'])}  {field.kata_text(issue['title'])}", progress,
                  "" if remains else state]
-        owner = claim_owner(issue)
+        owner = field.kata_text(claim_owner(issue))
         if owner:
-            parts.append(field.kata_text(owner))
+            parts.append(owner)
         priority = issue.get("priority")
         if type(priority) is not int or priority not in range(5):
             priority = 5
@@ -515,7 +515,10 @@ def project_rows(project, timeout, uid=None):
         lines = [" · ".join(filter(None, parts))]
         if remains:
             # A long title would push this past the edge of a narrow pane.
-            lines.append(f"        {state or 'remains'}: {remains}")
+            label = "needs you" if needs else state or "remains"
+            lines.append(f"        {label}: {remains}")
+            if needs and blocker:
+                lines.append(f"        {blocker}")
         pr_state = field.kata_text(meta.get("work.pr_state"))
         pr_url = field.kata_text(meta.get("work.pr_url"), None)
         if pr_state or pr_url:
@@ -565,7 +568,7 @@ def recover(conf, state):
         elif retry:
             step = "check the previous agent has stopped"
         elif signal == "needs-human":
-            step = "this needs your decision before anyone takes it"
+            step = "this needs your decision" if parent else "this needs your decision before anyone takes it"
         elif signal == "stuck" or gated:
             step = "clear what blocks it first"
         elif progress:
@@ -579,6 +582,8 @@ def recover(conf, state):
             check = "check the PR for finished work"
             if retry:
                 step += " and " + check
+            elif parent:
+                step += f". Also {check} before closing the parent"
             elif step:
                 step += f". Also {check} before taking it"
             else:
@@ -592,7 +597,7 @@ def recover(conf, state):
                  uid in panes and "registered to " + ", ".join(map(field.kata_text, panes[uid]))]
         rows.append(" · ".join(filter(None, parts)))
         label = {"needs-human": "needs you", "stuck": "blocked"}.get(signal, "remains")
-        reason = remaining_work(issue, None) or ("no reason recorded" if label != "remains" else "")
+        reason = remaining_work(issue, None, fallback="no reason recorded" if label != "remains" else "")
         details = ((label, reason), ("PR", pr_url),
                    ("PR state", field.kata_text(meta.get("work.pr_state"))), ("next", step))
         rows.extend(f"  {name}: {text}" for name, text in details if text)

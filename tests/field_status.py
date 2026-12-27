@@ -1396,8 +1396,12 @@ class MonitorTests(unittest.TestCase):
             page[1]["metadata"] = {"work.pr_url": "https://example.org/pull/8", "work.pr_state": "open"}
             entries = feed.read(("sample", "p"))
             with self.subTest("expired owner and multiple open links"):
-                self.assertEqual(entries[1:4], ["  ef56  Pay", "        needs you · blocked (open blocker links: ab12, cd34): approve",
-                                                "        PR state: unknown · check first"])
+                output = status.render([], {}, NOW, False, width=40, project=entries)
+                self.assertIn("  ef56  Pay", output.splitlines())
+                pay = output.split("ef56  Pay")[1].split("ab12  Fix")[0]
+                self.assertIn("needs you: approve", pay)
+                self.assertIn("blocked (open links: ab12, cd34)", pay)
+                self.assertIn("PR state: unknown · check first", pay)
             with self.subTest("stuck with inactive link"):
                 self.assertIn("        blocked: confirm tax", entries)
             self.assertIn("        PR state: open", entries)
