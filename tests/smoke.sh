@@ -2091,7 +2091,12 @@ if grep -q 'outside' "$tmp"; then
 fi
 grep -q 'elves_detected 0' "$tmp" ||
     fail "elves-floor --root should scan only the roots it was given"
-rm -rf "$elves_tmp/home"
+cp "$elves_tmp/home/aigora/outside/.elves-session.json" "$elves_tmp/scan/.elves-session.json"
+# shellcheck disable=SC2086
+HOME="$elves_tmp/home" USERPROFILE="$elves_tmp/home" LANTERN_ELVES_ROOT="$(helper_native_path "$elves_tmp/scan")" \
+    $smoke_python "$root/bin/elves-floor" >"$tmp" || fail "elves-floor refresh"
+grep -q 'outside' "$tmp" && grep -q 'scan' "$tmp" || fail "refresh omitted the configured or usual project root"
+rm -rf "$elves_tmp/home" "$elves_tmp/scan"
 
 # One session file with one byte that is not UTF-8 used to end the whole
 # scan: load_session caught OSError and JSONDecodeError, and read_text raises

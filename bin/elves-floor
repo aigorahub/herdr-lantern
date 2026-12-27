@@ -204,7 +204,7 @@ def row(path: Path, data: dict, activity: float) -> str:
 
 def main() -> int:
     parser = argparse.ArgumentParser(description="Read-only Elves floor snapshot for Lantern.")
-    parser.add_argument("--root", action="append", default=[], help="Extra search root (repeatable)")
+    parser.add_argument("--root", action="append", default=[], help="Search only these roots (repeatable)")
     parser.add_argument("--max-depth", type=int, default=6)
     parser.add_argument("--stale-days", type=int, default=14)
     args = parser.parse_args()
@@ -214,6 +214,9 @@ def main() -> int:
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     roots = [Path(r) for r in args.root] if args.root else list(DEFAULT_ROOTS)
+    extra = os.environ.get("LANTERN_ELVES_ROOT")
+    if not args.root and extra and Path(extra) not in roots:
+        roots.append(Path(extra))
 
     buckets = {"in_progress": [], "waiting": [], "stale": []}
     seen: set[str] = set()
