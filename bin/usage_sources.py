@@ -1262,31 +1262,40 @@ def parse_claude(payload: object, observed: float, auth: dict) -> dict:
         session = match[1].lower() == "current session"
         model = None if session or match[2].lower() == "all models" else match[2]
         reset_text = (match[4] or "").strip()
-        key = "primary" if session else "secondary" if model is None else "claude-weekly-scoped-" + model.lower()
-        window = {"id": key, "label": "Session" if session else model + " only" if model else "Weekly",
-                  "minutes": 300 if session else 10080, "remaining": round(100 - used, 6),
-                  "reset_at": None, "reset_text": reset_text, "scope": "model" if model else "service"}
+        reset_at = None
+        zone = None
+        needs_tzdata = False
         dated = re.fullmatch(r"([A-Za-z]{3}) (\d{1,2}) at (\d{1,2})(?::(\d{2}))?(am|pm) \(([^)]+)\)", reset_text)
         if dated and 1 <= int(dated[3]) <= 12:
+            from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
             try:
-                from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
                 zone = ZoneInfo(dated[6])
+            except ZoneInfoNotFoundError:
+                # An unknown zone name raises the same error as a missing database.
+                try:
+                    ZoneInfo("America/New_York")
+                except ZoneInfoNotFoundError:
+                    needs_tzdata = True
+            except ValueError:
+                pass
+        if zone is not None:
+            try:
                 current = datetime.fromtimestamp(observed, zone)
                 hour = int(dated[3]) % 12 + (12 if dated[5] == "pm" else 0)
                 reset = datetime.strptime(f"{current.year} {dated[1]} {dated[2]}", "%Y %b %d").replace(
                     hour=hour, minute=int(dated[4] or 0), tzinfo=zone)
                 if (current - reset).days > 180:
                     reset = reset.replace(year=current.year + 1)
-                window["reset_at"] = reset.timestamp()
-            except ZoneInfoNotFoundError:
-                # An unknown zone name raises the same error as a missing database.
-                try:
-                    ZoneInfo("America/New_York")
-                except ZoneInfoNotFoundError:
-                    window["reset_note"] = RESET_NEEDS_TZDATA
-            except ValueError:
+                reset_at = reset.timestamp()
+            except (ValueError, KeyError):
                 pass
-        windows.append(window)
+        key = "primary" if session else "secondary" if model is None else "claude-weekly-scoped-" + model.lower()
+        windows.append({"id": key, "label": "Session" if session else model + " only" if model else "Weekly",
+                        "minutes": 300 if session else 10080, "remaining": round(100 - used, 6),
+                        "reset_at": reset_at, "reset_text": reset_text,
+                        "scope": "model" if model else "service"})
+        if needs_tzdata:
+            windows[-1]["reset_note"] = RESET_NEEDS_TZDATA
     if not windows:
         raise SourceError("Limits unavailable")
     return {"account": runtime.digest(["claude", auth["email"].lower(), auth.get("orgId") or ""]),
