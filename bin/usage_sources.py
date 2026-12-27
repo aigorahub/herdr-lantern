@@ -1137,7 +1137,8 @@ def vibepulse_document(kind: str, data: dict) -> dict:
                 require(timestamp(observed) and observed < data["dayEnd"])
                 newest = max(newest or 0, observed)
             require(cost is None or (observed is not None and amount(cost)))
-        require(data.get("observedAt") == newest and (newest is None or timestamp(data["observedAt"])))
+        require(timestamp(data.get("observedAt")) and data["observedAt"] < data["dayEnd"])
+        require(newest is None or data["observedAt"] == newest)
         return data
 
     require(data.keys() <= common | {"readings"} and isinstance(data["readings"], list))

@@ -1458,11 +1458,29 @@ print(data)
         self.assertEqual(second["vibepulse_spend"], self.spend)
         self.assertEqual(second["vibepulse_limits"], self.limits)
         self.assertIn("vibepulse_error", second)
+        self.assertEqual(usage.cached_snapshot(self.shared, self.server)["vibepulse_error"], "Spend unavailable.")
         field.write_json(self.shared / "snapshot.json", dict(second, vibepulse_spend={"agents": [None]}))
         cached = usage.cached_snapshot(self.shared, self.server)
         self.assertEqual(cached["rows"], first["rows"])
         self.assertNotIn("vibepulse_spend", cached)
         self.assertIn("72% left", usage.render(cached, now=self.now))
+
+    def test_no_agent_readings_replace_previous_prices_even_when_limits_fail(self):
+        field.write_json(self.root / "spend", self.spend)
+        self.assertIn("USD 3.10", usage.render(self.collect(), now=self.now))
+        (self.root / "limits").write_text("{")
+        for tick, agents in enumerate(([self.spend["agents"][1]], []), 1):
+            with self.subTest(agents=agents), patch.object(usage.time, "time", return_value=time.time() + 61 * tick):
+                field.write_json(self.root / "spend", dict(self.spend, agents=agents))
+                self.collect()
+                cached = usage.cached_snapshot(self.shared, self.server)
+                self.assertEqual(cached["vibepulse_error"], "Limits unavailable.")
+                self.assertEqual(cached["vibepulse_spend"]["agents"], agents)
+
+    def test_spend_requires_valid_document_time_even_without_agent_readings(self):
+        for observed in (None, True, self.spend["dayEnd"]):
+            with self.subTest(observed=observed), self.assertRaises(ValueError):
+                sources.vibepulse_document("spend", dict(self.spend, agents=[], observedAt=observed))
 
     def test_no_published_result_clears_previous_zone_spend(self):
         field.write_json(self.root / "spend", self.spend)
