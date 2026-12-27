@@ -122,6 +122,15 @@ rm -rf "$onboard_dir"
 
 onboard_cli=$(mktemp -d)
 onboard_out=$(mktemp)
+mkdir "$onboard_cli/linked"
+printf '%s\n' 'HELPER_SPAWN_KIND="grok"' >"$onboard_cli/settings"
+if ln -s ../settings "$onboard_cli/linked/helper.conf" 2>/dev/null && [ -L "$onboard_cli/linked/helper.conf" ]; then
+    sh "$root/bin/onboard" --config-dir "$onboard_cli/linked" apply --kind codex >"$onboard_out" ||
+        fail "onboard apply through a symlink"
+    [ -L "$onboard_cli/linked/helper.conf" ] && grep -q '^HELPER_SPAWN_KIND="codex"' "$onboard_cli/settings" ||
+        fail "onboard apply should update the target and preserve the link"
+fi
+
 sh "$root/bin/onboard" --config-dir "$onboard_cli" --state-dir "$onboard_cli/state" \
     apply --kind agent --model "cursor grok 4.6 high fast" >"$onboard_out" ||
     fail "onboard apply"
