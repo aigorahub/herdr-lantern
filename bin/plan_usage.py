@@ -248,8 +248,9 @@ class Collector:
         except ValueError:
             self.preferences_error = ("usage-preferences.json must be a JSON object in valid UTF-8. "
                                       "Usage requests are paused until you fix it.")
+        preferences = self.preferences
         def providers(key: str) -> set[str]:
-            values = self.preferences.get(key, [])
+            values = preferences.get(key, [])
             return {v for v in values if isinstance(v, str)} if isinstance(values, list) else set()
         excluded = providers("excluded_providers")
         pinned = providers("pinned_providers") - excluded
