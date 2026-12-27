@@ -679,24 +679,26 @@ def helper_argv(config: dict[str, str], prompt: str) -> list[str]:
     return args
 
 
-def claude_status_entry(entry: dict, matcher: str, states: set[str]) -> bool:
+def claude_status_entry(entry: dict, matcher: str, states: set[str]) -> tuple[Path, Path] | None:
     # Only replace the standalone command groups Lantern writes. A user hook
     # may mention the same script or share its event.
     commands = entry.get("hooks", [])
     if len(commands) != 1 or entry != {"matcher": matcher, "hooks": commands}:
-        return False
+        return None
     command = commands[0].get("command", "")
     if not isinstance(command, str) or commands[0] != {"type": "command", "command": command}:
-        return False
+        return None
     try:
         python, script, state = shlex.split(command, posix=os.name != "nt")
     except ValueError:
-        return False
+        return None
     script_path = Path(script.strip('"'))
     interpreter = Path(python.strip('"'))
-    return (state in states and script_path.is_absolute() and script_path.parts[-2:] == ("bin", "agent_status.py")
-            and (script_path == ROOT / "bin/agent_status.py" or not script_path.exists())
-            and (interpreter == Path(sys.executable) or interpreter.name.lower().startswith("python")))
+    if (state in states and script_path.is_absolute() and script_path.parts[-2:] == ("bin", "agent_status.py")
+            and interpreter.is_absolute()
+            and (interpreter == Path(sys.executable) or interpreter.name.lower().startswith("python"))):
+        return interpreter, script_path
+    return None
 
 
 def install_claude_hooks(work: Path, monitor: bool = False) -> None:
@@ -706,14 +708,32 @@ def install_claude_hooks(work: Path, monitor: bool = False) -> None:
     hooks = settings.setdefault("hooks", {})
     argv = [sys.executable, str(ROOT / "bin/agent_status.py")]
     command = cmd_command_line(argv) if os.name == "nt" else shlex.join(argv)
-    events = {"SessionStart": "idle", "UserPromptSubmit": "working",
-              "PreToolUse": "working", "Notification": "blocked", "Stop": "idle" if monitor else "done"}
-    for event, state in events.items():
+    events = {
+        "SessionStart": ("", "idle"),
+        "UserPromptSubmit": ("", "working"),
+        "PreToolUse": ("", "working"),
+        "Notification": ("permission_prompt|elicitation_dialog", "blocked"),
+        "Stop": ("", "idle" if monitor else "done"),
+    }
+    candidates = {}
+    for event, (matcher, state) in events.items():
+        states = {"idle", "done"} if event == "Stop" else {state}
+        for entry in hooks.get(event, []):
+            key = claude_status_entry(entry, matcher, states)
+            if key:
+                candidates.setdefault(key, []).append((event, entry))
+
+    # A missing script may belong to a user. Only retire a moved installation
+    # when the same interpreter and script cover every Lantern event.
+    for (_, script), matches in candidates.items():
+        if script == ROOT / "bin/agent_status.py" or (
+                {event for event, _ in matches} == events.keys() and not script.exists()):
+            for event, entry in matches:
+                hooks[event].remove(entry)
+
+    for event, (matcher, state) in events.items():
         entries = hooks.setdefault(event, [])
         report = {"type": "command", "command": command + " " + state}
-        matcher = "permission_prompt|elicitation_dialog" if event == "Notification" else ""
-        states = {"idle", "done"} if event == "Stop" else {state}
-        entries[:] = [entry for entry in entries if not claude_status_entry(entry, matcher, states)]
         if not any(report in entry.get("hooks", []) for entry in entries):
             entries.append({"matcher": matcher, "hooks": [report]})
     field.write_json(path, settings)

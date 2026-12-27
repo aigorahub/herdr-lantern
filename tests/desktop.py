@@ -446,6 +446,28 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(result, code, output.getvalue())
         return output.getvalue()
 
+    @unittest.skipIf(os.name == "nt", "Creating symlinks can require Windows privileges")
+    def test_edit_config_rejects_retargeted_link_with_identical_contents(self):
+        from onboard_apply import edit_config
+
+        with tempfile.TemporaryDirectory() as tmp:
+            conf = Path(tmp) / "helper.conf"
+            first, second = Path(tmp) / "first", Path(tmp) / "second"
+            original = b'HELPER_MODEL="one"\n'
+            first.write_bytes(original)
+            second.write_bytes(original)
+            conf.symlink_to(first)
+
+            def retarget(draft):
+                conf.unlink()
+                conf.symlink_to(second)
+
+            with self.assertRaisesRegex(RuntimeError, "helper.conf changed"):
+                edit_config(conf, {"HELPER_MODEL": "two"}, guard=retarget)
+            self.assertEqual(conf.resolve(), second.resolve())
+            self.assertEqual(first.read_bytes(), original)
+            self.assertEqual(second.read_bytes(), original)
+
     @patch("kata_runtime.windows_tool", lambda name: name)
     def test_kata_switch(self):
         from onboard_apply import apply
@@ -1030,6 +1052,10 @@ class DesktopTests(unittest.TestCase):
             personal.touch()
             original["hooks"]["Stop"].append({"matcher": "", "hooks": [
                 {"type": "command", "command": f'python3 "{personal}" done'}]})
+            offline = work / "offline/bin/agent_status.py"
+            for python in ("python3", sys.executable):
+                original["hooks"]["Stop"].append({"matcher": "", "hooks": [
+                    {"type": "command", "command": f'"{python}" "{offline}" done'}]})
             path.write_text(json.dumps(original))
             with patch.object(desktop, "ROOT", work / "old lantern"):
                 desktop.install_claude_hooks(work)
@@ -1037,7 +1063,7 @@ class DesktopTests(unittest.TestCase):
             first = json.loads(path.read_text())
             self.assertNotIn("old lantern", path.read_text())
             for event, entries in first["hooks"].items():
-                self.assertEqual(len(entries), 3 if event == "Stop" else 1)
+                self.assertEqual(len(entries), 5 if event == "Stop" else 1)
                 self.assertIn("agent_status.py", entries[-1]["hooks"][0]["command"])
             desktop.install_claude_hooks(work)
             self.assertEqual(json.loads(path.read_text()), first)
@@ -1050,7 +1076,7 @@ class DesktopTests(unittest.TestCase):
             for monitor in (True, True, False):
                 desktop.install_claude_hooks(work, monitor=monitor)
                 stops = json.loads(path.read_text())["hooks"]["Stop"]
-                self.assertEqual(len(stops), 3)
+                self.assertEqual(len(stops), 5)
                 self.assertEqual(stops[:-1], original["hooks"]["Stop"])
                 self.assertTrue(stops[-1]["hooks"][0]["command"].endswith(" idle" if monitor else " done"))
 
