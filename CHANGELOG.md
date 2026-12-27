@@ -4,6 +4,11 @@ All notable changes to Lantern, by Elves are documented here.
 
 ## [Unreleased]
 
+### Fixed
+
+- When Python's time zone data is missing on Windows, Plan Usage now says
+  Claude's reset time needs the `tzdata` Python package (#128).
+
 ## [0.23.0] - 2026-12-16
 
 ### Added

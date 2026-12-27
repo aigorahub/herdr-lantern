@@ -40,6 +40,7 @@ CODEXBAR_PLATFORM = "CodexBar has no build for this system"
 DEPENDENCY_STATES = (CODEXBAR_MISSING, CODEXBAR_SETTING, CODEXBAR_WINDOWS, CODEXBAR_PLATFORM)
 FUGU_KEY_MISSING = "Sakana API key missing"
 NEEDS_PYTHON = "Needs Python 3.11 or newer"
+RESET_NEEDS_TZDATA = "Reset time needs the tzdata Python package"
 NPM_CMD_PATH = "npm's claude.cmd can't run from a path with & ^ % or !; pin claude.exe or move npm"
 AUTO_INSTALL_LOCK = threading.Lock()
 AUTO_INSTALL_TRIED: set[str] = set()
@@ -1261,11 +1262,14 @@ def parse_claude(payload: object, observed: float, auth: dict) -> dict:
         session = match[1].lower() == "current session"
         model = None if session or match[2].lower() == "all models" else match[2]
         reset_text = (match[4] or "").strip()
-        reset_at = None
+        key = "primary" if session else "secondary" if model is None else "claude-weekly-scoped-" + model.lower()
+        window = {"id": key, "label": "Session" if session else model + " only" if model else "Weekly",
+                  "minutes": 300 if session else 10080, "remaining": round(100 - used, 6),
+                  "reset_at": None, "reset_text": reset_text, "scope": "model" if model else "service"}
         dated = re.fullmatch(r"([A-Za-z]{3}) (\d{1,2}) at (\d{1,2})(?::(\d{2}))?(am|pm) \(([^)]+)\)", reset_text)
         if dated and 1 <= int(dated[3]) <= 12:
             try:
-                from zoneinfo import ZoneInfo
+                from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
                 zone = ZoneInfo(dated[6])
                 current = datetime.fromtimestamp(observed, zone)
                 hour = int(dated[3]) % 12 + (12 if dated[5] == "pm" else 0)
@@ -1273,14 +1277,16 @@ def parse_claude(payload: object, observed: float, auth: dict) -> dict:
                     hour=hour, minute=int(dated[4] or 0), tzinfo=zone)
                 if (current - reset).days > 180:
                     reset = reset.replace(year=current.year + 1)
-                reset_at = reset.timestamp()
-            except (ValueError, KeyError):
+                window["reset_at"] = reset.timestamp()
+            except ZoneInfoNotFoundError:
+                # An unknown zone name raises the same error as a missing database.
+                try:
+                    ZoneInfo("America/New_York")
+                except ZoneInfoNotFoundError:
+                    window["reset_note"] = RESET_NEEDS_TZDATA
+            except ValueError:
                 pass
-        key = "primary" if session else "secondary" if model is None else "claude-weekly-scoped-" + model.lower()
-        windows.append({"id": key, "label": "Session" if session else model + " only" if model else "Weekly",
-                        "minutes": 300 if session else 10080, "remaining": round(100 - used, 6),
-                        "reset_at": reset_at, "reset_text": reset_text,
-                        "scope": "model" if model else "service"})
+        windows.append(window)
     if not windows:
         raise SourceError("Limits unavailable")
     return {"account": runtime.digest(["claude", auth["email"].lower(), auth.get("orgId") or ""]),

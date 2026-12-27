@@ -705,6 +705,8 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
         selected = {}
         stale = False
         notices = set()
+        # (model label, or None for the Week column; remaining) of weekly resets that need tzdata.
+        needs_tzdata = set()
         pooled = any(row["provider"] in TEAMCLAUDE for row in accounts)
         for row in accounts:
             if not row.get("windows"):
@@ -720,6 +722,8 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
                     candidates = [value for value in candidates
                                   if value.get("scope") == "service" or value.get("id") in ("primary", "secondary")]
                 for value in candidates:
+                    if label == "week" and value.get("reset_note"):
+                        needs_tzdata.add((None, value["remaining"]))
                     reset = value.get("reset_at")
                     outdated = row_stale or bool(reset and reset <= now)
                     previous = selected.get(label)
@@ -738,7 +742,11 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
             values.append(left)
             codes.append(code)
         if show_resets:
-            values.append("--" if pooled else reset_time(selected.get("week", (None, False, set()))[2]))
+            week, _, resets = selected.get("week", (None, False, set()))
+            reset = "--" if pooled else reset_time(resets)
+            if week and (None, week["remaining"]) in needs_tzdata:
+                reset = sources.RESET_NEEDS_TZDATA
+            values.append(reset)
             codes.append("" if values[-1] not in ("--", "Varies") else "2")
         if name == "Claude":
             model_windows = {}
@@ -749,6 +757,8 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
                     if period(value) != "week":
                         continue
                     label = str(value.get("label", "Model")).removesuffix(" only")
+                    if value.get("reset_note"):
+                        needs_tzdata.add((label, value["remaining"]))
                     old = model_windows.get(label)
                     reset = value.get("reset_at")
                     outdated = (now - row.get("observed_at", 0) >= 120 or row.get("state") != "Measured"
@@ -760,8 +770,9 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
             for label, (value, outdated, resets) in sorted(model_windows.items()):
                 stale = stale or outdated
                 left, _ = allowance(value, outdated)
-                reset = reset_time(resets)
-                infos.append(f"Claude {label}: {left} week left; resets {reset}.")
+                reset = (sources.RESET_NEEDS_TZDATA if (label, value["remaining"]) in needs_tzdata
+                         else f"resets {reset_time(resets)}")
+                infos.append(f"Claude {label}: {left} week left; {reset}.")
         saved = saved_by_service[name]
         stale = stale or bool(saved and saved["stale"])
         if reset_columns:
