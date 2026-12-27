@@ -11,7 +11,8 @@ All notable changes to Lantern, by Elves are documented here.
   it. Existing copies stay active, but `open` no longer upgrades older ones. If
   `lantern-app tab-copy status` shows `"needs_update": true`, run
   `lantern-app tab-copy enable` to update. `lantern-app tab-copy revert`
-  restores the original layout (#129).
+  restores the original layout. `lantern-app tab-copy` with no action now shows
+  the status instead of enabling the copy (#129).
 
 ## [0.23.0] - 2026-12-16
 
