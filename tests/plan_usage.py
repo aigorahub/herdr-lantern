@@ -4461,6 +4461,37 @@ class DesktopScanTests(unittest.TestCase):
         self.assertEqual(collector.notices, {})
 
 
+    def test_invalid_preferences_keep_the_last_good_selection(self):
+        collector = self.collector()
+        world = desktop_world()
+        preferences = collector.shared / "usage-preferences.json"
+        field.write_json(preferences, {"excluded_providers": ["codex"], "pinned_providers": ["agy"]})
+        agy = {"key": "agy-pin", "provider": "agy", "stamp": "stamp"}
+        with logins(), patch.object(usage, "pinned_scope", return_value=agy), \
+                patch.object(collector.pool, "submit") as submit:
+            self.scan_desktop_pair(collector, world, world)
+            collector.cache["agy-pin"] = {"state": "Measured", "result": measured("agy")}
+            preferences.write_text('{"pinned_providers": ["agy"],}')
+            self.scan_desktop_pair(collector, world, world)
+            collector.schedule(force=True)
+            submit.assert_not_called()
+            self.assertEqual(set(collector.bindings), {"agy-pin"})
+            self.assertIn("agy-pin", collector.cache)
+            collector.write()
+
+            # A new view knows no selection, but must not discard the saved reading.
+            fresh = self.collector()
+            self.scan_desktop_pair(fresh, world, world)
+            snapshot = fresh.write()
+            self.assertIn("agy-pin", snapshot["bindings"])
+            self.assertEqual([(row["provider"], row["state"]) for row in snapshot["rows"]],
+                             [("codex", "Limits unavailable")])
+
+            # A selection does not carry over to another Herdr lifetime.
+            restarted = desktop_world(server={"key": "core", "lifetime": "two"})
+            self.scan_desktop_pair(collector, restarted, restarted)
+            self.assertEqual(set(collector.bindings), {"codex-100"})
+
     def scan_outside_tab_worlds(self, collector, first, second):
         with logins(), patch.object(usage.desktop, "read_world", side_effect=[first, second]):
             collector.scan()

@@ -206,6 +206,7 @@ class Collector:
         self.configured_keys = set()
         self.notices = {}
         self.scan_error = False
+        self.preferences = {}  # The last readable selection applies while the file is broken.
         self.preferences_error = None
         self.validated = False
         self.cancel = threading.Event()
@@ -238,19 +239,17 @@ class Collector:
         confirmation_failed = confirmation_timed_out = False
         sub_agent_notices = []
         try:
-            preferences = field.read_json(self.shared / "usage-preferences.json", {})
+            self.preferences = field.read_json(self.shared / "usage-preferences.json", {})
             self.preferences_error = None
         # The stored warning must not quote the file or its path, so no exception text goes in it.
         except json.JSONDecodeError as exc:
-            preferences = {}
             self.preferences_error = (f"usage-preferences.json is invalid at line {exc.lineno}, column {exc.colno}. "
                                       "Usage requests are paused until you fix it.")
         except ValueError:
-            preferences = {}
             self.preferences_error = ("usage-preferences.json must be a JSON object in valid UTF-8. "
                                       "Usage requests are paused until you fix it.")
         def providers(key: str) -> set[str]:
-            values = preferences.get(key, []) if isinstance(preferences, dict) else []
+            values = self.preferences.get(key, [])
             return {v for v in values if isinstance(v, str)} if isinstance(values, list) else set()
         excluded = providers("excluded_providers")
         pinned = providers("pinned_providers") - excluded
@@ -428,7 +427,9 @@ class Collector:
         self.configured_keys = configured_keys
         self.replace_bindings(bindings)
         self.notices = notices
-        self.cache = {key: self.cache[key] for key in bindings if key in self.cache}
+        # A broken file may hide a pin, so its saved reading is not pruned.
+        if not self.preferences_error:
+            self.cache = {key: self.cache[key] for key in bindings if key in self.cache}
         self.validated, self.scan_error = True, False
         self.prior_rows, self.prior_membership = [], []
 
@@ -447,6 +448,7 @@ class Collector:
         self.replace_bindings({})
         self.associations, self.notices, self.cache = {}, {}, {}
         self.configured_keys.clear()
+        self.preferences = {}
         self.prior_rows, self.prior_membership = [], []
         self.validated = False
         if current["key"] != self.server["key"]:
@@ -529,7 +531,10 @@ class Collector:
             result = cached.get("result")
             provider = entry["scope"].get("row", entry["scope"]["provider"])
             if not result:
-                state = cached.get("state", "Reading usage")
+                # Nothing is being read while requests are paused. Pool rows keep the
+                # default because render reports other pool states as failures.
+                paused = self.preferences_error and provider not in TEAMCLAUDE
+                state = cached.get("state", "Limits unavailable" if paused else "Reading usage")
                 group = grouped.setdefault((provider, state), {"provider": provider, "state": state, "tabs": set()})
             else:
                 group_key = (provider, result["account"])
