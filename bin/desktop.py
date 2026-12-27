@@ -1246,7 +1246,7 @@ def install_launchers() -> None:
 
 def tab_copy_command(args: list[str]) -> dict:
     usage = "Usage: lantern-app tab-copy [enable|revert|status] [--layout <name>]"
-    action = "enable"
+    action = "status"
     index = 0
     if args and not args[0].startswith("-"):
         action = args[0]

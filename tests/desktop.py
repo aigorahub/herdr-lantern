@@ -1757,7 +1757,10 @@ export default class TerminalsBar extends View {
                     raise AssertionError(command)
 
                 if start_layout == "main":
-                    status = desktop.tab_copy.tab_copy_status(state, fake_run, desktop.APP, home=home)
+                    with patch.dict(os.environ, HERDR_APP_HOME=str(home), LANTERN_DESKTOP_STATE_DIR=str(state)), \
+                            patch.multiple(desktop, run=fake_run, app=fake_app):
+                        status = desktop.tab_copy_command([])
+                    self.assertEqual(calls, [])
                     self.assertFalse(status["enabled"])
                 result = desktop.tab_copy.enable_tab_copy(state, fake_run, fake_app, desktop.APP, home=home)
                 self.assertEqual(result["status"], "enabled")
