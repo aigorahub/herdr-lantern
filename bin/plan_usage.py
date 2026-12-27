@@ -630,8 +630,7 @@ class Collector:
         self.pool.shutdown(wait=True, cancel_futures=True)
 
 
-def cached_snapshot(shared: Path, server: dict) -> dict:
-    value = field.read_json(shared / "snapshot.json", {})
+def recheck_vibepulse(shared: Path, value: dict) -> dict:
     if any(key.startswith("vibepulse_") for key in value):
         try:
             preferences = field.read_json(shared / "usage-preferences.json", {})
@@ -641,9 +640,14 @@ def cached_snapshot(shared: Path, server: dict) -> dict:
         excluded = preferences.get("excluded_providers")
         value = {k: v for k, v in value.items() if not k.startswith("vibepulse_")}
         value.update(source.snapshot({v for v in excluded if isinstance(v, str)} if isinstance(excluded, list) else set()))
+    return value
+
+
+def cached_snapshot(shared: Path, server: dict) -> dict:
+    value = field.read_json(shared / "snapshot.json", {})
     if value.get("server") != server:
         return {"rows": [], "scan_failed": True}
-    return value
+    return recheck_vibepulse(shared, value)
 
 
 def saved_resets(rows: list[dict], now: float) -> dict | None:
@@ -1068,9 +1072,8 @@ def run(state: Path, binary: str, watch: bool, stop: threading.Event, interval: 
                 # A slow Herdr keeps the last validated table, marked out of date. Values this
                 # watcher never validated, such as another watcher's snapshot, stay hidden.
                 if shown:
-                    if "vibepulse_spend" in shown and not current_spend_zone(shown["vibepulse_spend"]):
-                        del shown["vibepulse_spend"]
-                    output = render(dict(shown, scan_failed=True), color=watch and os.isatty(1))
+                    snapshot = recheck_vibepulse(shared, dict(shown, scan_failed=True))
+                    output = render(snapshot, color=watch and os.isatty(1))
                 else:
                     output = "Plan Usage\n" + field.clean(exc, 180) + "\n"
             if screen:

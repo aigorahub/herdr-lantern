@@ -1643,15 +1643,21 @@ print(data)
 
             def draw(text):
                 self.assertLess(screen.return_value.draw.call_count, 600, "Watch never reported the timeout")
-                if "VibePulse:" in text:
+                if "Herdr scan failed" in text:
                     stop.set()
+                elif "VibePulse:" in text:
+                    self.prefs.unlink()
+                    runtime.server_identity.side_effect = RuntimeError("Herdr server status timed out")
                 elif "VibePulse limits" in text:
                     limits_drawn.set()
 
             screen.return_value.draw.side_effect = draw
             usage.run(self.root / "state", "herdr", True, stop, .1)
             frames = [call.args[0] for call in screen.return_value.draw.call_args_list]
-        self.assertIn("VibePulse:", frames[-1])
+        self.assertIn("VibePulse:", frames[-2])
+        self.assertIn("VibePulse limits", frames[-2])
+        self.assertIn("Herdr scan failed", frames[-1])
+        self.assertNotIn("VibePulse", frames[-1])
         self.assertTrue(any("VibePulse limits" in frame and "VibePulse:" not in frame for frame in frames))
 
 
