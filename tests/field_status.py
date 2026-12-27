@@ -2816,6 +2816,20 @@ class ReapTests(unittest.TestCase):
                 self.assertIn("foreground is not the agent", reply.stdout)
                 self.assertEqual(closed.read_text(encoding="utf-8"), "")
 
+    def test_reap_only_accepts_node_launching_codex_alongside_native_codex(self):
+        run, data, update, closed = self.legacy(self.eligible)
+        processes = data["foreground"]["w1:p1"]
+        launcher = {"pid": 12, "name": "node", "argv": ["node", "worker.js", "/bin/codex"]}
+        processes.insert(0, launcher)
+        update()
+        self.assertIn("foreground is not the agent", run("reap", "--yes").stdout)
+        self.assertEqual(closed.read_text(encoding="utf-8"), "")
+        launcher["argv"] = ["node", "/opt/bin/codex"]
+        update()
+        reply = run("reap", "--yes")
+        self.assertEqual(reply.returncode, 0, reply.stderr)
+        self.assertEqual(closed.read_text(encoding="utf-8").splitlines(), ["w1:p1"])
+
     def test_reap_yes_skips_a_pane_that_changed_since_listing(self):
         run, data, update, closed = self.legacy(self.eligible)
         data["changed"] = True

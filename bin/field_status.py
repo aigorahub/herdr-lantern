@@ -1172,6 +1172,13 @@ def foreground_matches(field: Field, binary: str, pane: str, timeout: float) -> 
     found_agent = False
     for process in processes:
         names = identities(process)
+        if provider.casefold() == "codex" and "node" in names:
+            # The npm launcher may accompany native Codex, never stand in for it.
+            argv = process.get("argv")
+            if (not isinstance(argv, list) or len(argv) < 2 or not isinstance(argv[1], str)
+                    or Path(argv[1]).name not in {"codex", "codex.js"}):
+                return False
+            continue
         if names & programs:
             found_agent = True
         elif not (type(shell_pid) is int and shell_pid > 0 and process.get("pid") == shell_pid
