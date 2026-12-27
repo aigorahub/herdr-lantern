@@ -96,8 +96,8 @@ Right-clicks inside the terminal still open the usual menu.
 `lantern-app tab-copy status` shows `"enabled": false` on a layout without
 the item. Run `enable` again to update an older copy or to add the item to
 another layout. `lantern-app tab-copy revert` restores the original layout.
-If Lantern can't tell which layout is the original, choose it with
-`lantern-app tab-copy revert --layout NAME`.
+If you have changed layouts, use `lantern-app tab-copy revert --layout NAME`
+to choose the layout to restore.
 
 Lantern reads your existing `helper.conf` and spawn
 defaults. It keeps the old Lantern chat and all existing agents. New work

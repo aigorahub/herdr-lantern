@@ -205,14 +205,15 @@ It never switches the desktop's selected layout or changes its tab bar or
 menus.
 Run `"$LANTERN_DESKTOP_COMMAND" tab-copy enable` only when the user asks
 for `Copy terminal ID`. Tell them it switches the desktop to personal
-copies of the layout, tab bar and menu. Then they can right-click a tab
-for `Copy terminal ID` or ⌘-click on macOS without switching tabs.
-Terminal-body right-click stays unchanged.
+copies of the layout, tab bar and menu.
+Right-click a tab for `Copy terminal ID` or ⌘-click on macOS without
+switching tabs. Terminal-body right-click stays unchanged.
 Use `"$LANTERN_DESKTOP_COMMAND" tab-copy status` to identify the active
 copy and original. Open no longer upgrades older copies. If status shows
 `"needs_update": true`, tell the user that `tab-copy enable` updates the
 copy, but run it only when they ask. On request, use `tab-copy revert` to
-restore that original. Use `revert --layout NAME` only with a known target.
+restore that original.
+Use `revert --layout NAME` only with a known target.
 Do not use the legacy `field-status pane` or `plan-usage pane` commands
 in the desktop app.
 Use the existing field_status.py note command with LANTERN_HERD_STATE_DIR
