@@ -848,16 +848,20 @@ class FieldStatusTests(unittest.TestCase):
     def test_keep_note_and_rejection_of_legacy_done_write(self):
         with tempfile.TemporaryDirectory() as root:
             state_dir = Path(root)
-            status.write_json(state_dir / "field-status-rows.json", {"schema": 1, "rows": status.rows_for(*field("done"))})
+            tabs, agents, workspaces = field("done")
+            agents.append({"tab_id": "review", "pane_id": "w3:p2", "agent": "claude", "agent_status": "working"})
+            rows = status.rows_for(tabs, agents, workspaces)
+            status.write_json(state_dir / "field-status-rows.json", {"schema": 1, "rows": rows})
             script = str(BIN / "field_status.py")
             for command in (
                 ["note", "keep", "set", "w2:p1", "Keep Notes"],
+                ["note", "keep", "set", "review", "Retain this review"],
             ):
                 proc = subprocess.run([sys.executable, script, "--state-dir", root, *command],
                                       capture_output=True, text=True, check=False)
                 self.assertEqual(proc.returncode, 0, proc.stderr)
             data = status.notes(state_dir)
-            self.assertEqual(data["keep"], {"w2:p1": "Keep Notes"})
+            self.assertEqual(data["keep"], {"w2:p1": "Keep Notes", "review": "Retain this review"})
             self.assertEqual(data["done"], {})
             output = status.render(status.rows_for(*field("done")), data, NOW, False)
             self.assertIn("KEEP\n• Lantern\n  Lantern Home", output)

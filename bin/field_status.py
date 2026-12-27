@@ -1324,7 +1324,8 @@ def main() -> int:
                         rows = read_json(state_dir / "field-status-rows.json", {"rows": []}).get("rows", [])
                         matches = [row for row in rows if isinstance(row, dict) and
                                    (row.get("pane_id") == key or (group == "keep" and row.get("tab_id") == key))]
-                        if len(matches) != 1:
+                        shared_tab = group == "keep" and all(row.get("tab_id") == key for row in matches)
+                        if not matches or (len(matches) > 1 and not shared_tab):
                             raise ValueError(f"field status row {key!r} unavailable; refresh first")
                         if group == "done":
                             if matches[0].get("raw_status") != "done":
