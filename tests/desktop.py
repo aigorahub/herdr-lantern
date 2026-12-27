@@ -697,6 +697,8 @@ class DesktopTests(unittest.TestCase):
             with self.subTest("off"), patch.object(subprocess, "run", side_effect=AssertionError("unexpected process")):
                 check("Kata is off")
                 self.assertFalse(calls)
+            conf.write_bytes(b'\xef\xbb\xbfHELPER_KATA_PROJECT="acme"\r\nHELPER_KATA_RUNTIME=""\r\n')
+            check("external monitor")
             conf.write_bytes(b'HELPER_KATA_PROJECT="acme"\r\nHELPER_KATA_RUNTIME="lantern"\r\n')
             which.return_value = None
             with self.subTest("missing CLI"):
