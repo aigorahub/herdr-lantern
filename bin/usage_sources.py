@@ -1132,7 +1132,7 @@ def vibepulse_document(kind: str, data: dict) -> dict:
             require(isinstance(agent, dict) and text(agent["id"]) and text(agent["label"]) and agent["id"] not in seen)
             require(agent.keys() <= {"id", "label", "cost", "observedAt"})
             seen.add(agent["id"])
-            observed, cost = agent.get("observedAt"), agent.get("cost")
+            observed, cost = agent["observedAt"], agent["cost"]
             if observed is not None:
                 require(timestamp(observed) and observed < data["dayEnd"])
                 newest = max(newest or 0, observed)
@@ -1152,7 +1152,7 @@ def vibepulse_document(kind: str, data: dict) -> dict:
             require(isinstance(item, dict) and text(item["name"]))
             require(item.keys() <= {"name", "usedPercent", "windowMinutes", "resetsAt"})
             require(amount(item["usedPercent"]) and item["usedPercent"] <= 100)
-            minutes, reset = item.get("windowMinutes"), item.get("resetsAt")
+            minutes, reset = item["windowMinutes"], item["resetsAt"]
             require(minutes is None or (type(minutes) is int and minutes > 0))
             require(reset is None or timestamp(reset))
         key = reading["provider"], reading["accountKey"]

@@ -175,6 +175,15 @@ def desktop_confirmation_timeout(error: field.HerdrTimeout, checked: dict) -> fi
     return result
 
 
+def current_spend_zone(spend: dict) -> bool:
+    # macOS updates this link while the watcher runs. Equal offsets need not mean the same zone.
+    try:
+        zone = str(Path("/etc/localtime").readlink()).partition("/zoneinfo/")[2]
+    except OSError:
+        return False
+    return zone == spend["timeZone"]
+
+
 class VibePulse:
     """Exports belong to the configured source, never to a tab or quota binding."""
 
@@ -199,11 +208,11 @@ class VibePulse:
                     except (ValueError, KeyError, TypeError, OverflowError):
                         self.failed.add(kind)
 
-    def schedule(self, pool, cancel, owner_fd, force):
+    def schedule(self, pool, cancel, owner_fd):
         if self.path is None:
             return
         for kind in ("spend", "limits"):
-            if kind not in self.pending and (force or time.time() >= self.next_at.get(kind, 0)):
+            if kind not in self.pending and time.time() >= self.next_at.get(kind, 0):
                 self.pending[kind] = pool.submit(sources.vibepulse_read, self.path, kind, cancel, owner_fd)
 
     def drain(self):
@@ -221,8 +230,9 @@ class VibePulse:
         if self.path is None:
             return {}
         result = {"vibepulse_source": runtime.digest(self.path)}
-        if self.results.get("spend"):
-            result["vibepulse_spend"] = self.results["spend"]
+        spend = self.results.get("spend")
+        if spend and current_spend_zone(spend):
+            result["vibepulse_spend"] = spend
         limits = self.results.get("limits")
         if limits:
             skip = sources.SUPPORTED | set(TEAMCLAUDE) | {"antigravity"} | excluded
@@ -289,8 +299,7 @@ class Collector:
             else:
                 tabs, agents, _ = field.snapshot(self.binary, 2)
         except (RuntimeError, OSError, ValueError):
-            self.scan_error = True
-            return
+            tabs = None
         previous = self.bindings
         bindings, notices, checks = {}, {}, []
         associations = {}
@@ -307,6 +316,10 @@ class Collector:
             self.vibepulse = VibePulse(path, self.export_cache)
         self.export_cache = None
         self.excluded = excluded
+        self.vibepulse.schedule(self.pool, self.cancel, self.owner_fd)
+        if tabs is None:
+            self.scan_error = True
+            return
         pool, pool_scopes, pool_notices = None, [], {}
         pool_rows = [row for row, provider in zip(TEAMCLAUDE, ("claude", "codex")) if provider not in excluded]
         if "teamclaude" not in excluded and pool_rows:
@@ -543,7 +556,6 @@ class Collector:
     def schedule(self, force: bool = False) -> None:
         if not self.validated or self.scan_error:
             return
-        self.vibepulse.schedule(self.pool, self.cancel, self.owner_fd, force)
         busy = {self.cache.get(key, {}).get("result", {}).get("account") or key for key in self.pending}
         provider_busy = {}
         for key in self.pending:
@@ -1060,6 +1072,8 @@ def run(state: Path, binary: str, watch: bool, stop: threading.Event, interval: 
                 # A slow Herdr keeps the last validated table, marked out of date. Values this
                 # watcher never validated, such as another watcher's snapshot, stay hidden.
                 if shown:
+                    if "vibepulse_spend" in shown and not current_spend_zone(shown["vibepulse_spend"]):
+                        del shown["vibepulse_spend"]
                     output = render(dict(shown, scan_failed=True), color=watch and os.isatty(1))
                 else:
                     output = "Plan Usage\n" + field.clean(exc, 180) + "\n"

@@ -1380,6 +1380,8 @@ print(data)
         field.write_json(self.prefs, {"vibepulse_export": str(self.helper)})
         # Spend shows only in its reporting zone, so renders name one instead of using the machine's.
         self.zone = ZoneInfo(self.spend["timeZone"])
+        self.localtime = stack.enter_context(patch.object(Path, "readlink",
+            return_value=Path("/var/db/timezone/zoneinfo/America/New_York")))
         self.collector = usage.Collector(self.root / "state", self.shared, "herdr", self.server)
         self.addCleanup(self.collector.close)
 
@@ -1400,6 +1402,31 @@ print(data)
             field.write_json(self.prefs, {"vibepulse_export": str(path)})
             self.assertIn("VibePulse:", usage.render(self.collect()))
         self.assertFalse((self.root / "called").exists())
+
+    def test_failed_herdr_scan_still_collects_exports(self):
+        self.tabs.side_effect = RuntimeError("scan timed out")
+        field.write_json(self.root / "limits", self.limits)
+        snapshot = self.collect()
+        self.assertTrue(snapshot["scan_failed"])
+        self.assertEqual(snapshot["vibepulse_limits"], self.limits)
+
+    def test_missing_nullable_fields_reject_the_export(self):
+        for kind, document, row, keys in (
+            ("spend", self.spend, self.spend["agents"][1], ("cost", "observedAt")),
+            ("limits", self.limits, self.reading["windows"][0], ("windowMinutes", "resetsAt")),
+        ):
+            for key in keys:
+                with self.subTest(key=key), patch.dict(row):
+                    del row[key]
+                    with self.assertRaises((KeyError, ValueError)):
+                        sources.vibepulse_document(kind, document)
+
+    def test_same_offset_zone_change_hides_live_and_cached_spend(self):
+        field.write_json(self.root / "spend", self.spend)
+        self.assertIn("vibepulse_spend", self.collect())
+        self.localtime.return_value = Path("/var/db/timezone/zoneinfo/America/Lima")
+        self.assertNotIn("vibepulse_spend", usage.cached_snapshot(self.shared, self.server))
+        self.assertNotIn("vibepulse_spend", self.collect())
 
     def test_spend_without_tabs_distinguishes_zero_unknown_and_midnight(self):
         self.spend["agents"].append(dict(id="tiny", label="Small amount", cost=.004, observedAt=self.now))
