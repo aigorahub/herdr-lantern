@@ -2291,6 +2291,16 @@ for snapshot in elves-floor.txt refresh.txt; do
     fi
 done
 
+mkdir -p "$argv_home/aigora"
+cp "$argv_dir/work/finished/.elves-session.json" "$argv_home/aigora/"
+USERPROFILE="$(helper_native_path "$argv_home")" HOME="$argv_home" LANTERN_ELVES_ROOT= \
+    $smoke_python "$root/bin/elves-floor" | grep -q -- '- obsolete — executing' ||
+    fail "a dormant run in a usual root hid an active copy"
+LANTERN_ELVES_ROOT="$(helper_native_path "$argv_dir/work")" \
+    $smoke_python "$root/bin/elves-floor" --root "$argv_dir/work" --root "$argv_home/code" |
+    grep -q -- '- obsolete — executing' ||
+    fail "a dormant run in an explicit root hid an active copy"
+
 argv_is() {
     # $1 label, $2 conf body, $3 expected leading arguments
     _argv_got=$(run_launch "$2")

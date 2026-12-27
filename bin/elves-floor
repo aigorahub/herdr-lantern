@@ -38,8 +38,8 @@ DEAD_STATUS = {"superseded", "failed", "abandoned", "terminal"}
 WAITING_STATUS = {"ready", "ready_for_human_merge"}
 
 
-def find_sessions(roots: list[Path], max_depth: int) -> list[Path]:
-    found: list[Path] = []
+def find_sessions(roots: list[Path], max_depth: int) -> list[tuple[Path, Path]]:
+    found: list[tuple[Path, Path]] = []
     seen: set[Path] = set()
     for root in roots:
         root = root.expanduser()
@@ -60,7 +60,7 @@ def find_sessions(roots: list[Path], max_depth: int) -> list[Path]:
             if resolved in seen:
                 continue
             seen.add(resolved)
-            found.append(resolved)
+            found.append((root, resolved))
     return found
 
 
@@ -215,15 +215,14 @@ def main() -> int:
         sys.stdout.reconfigure(encoding="utf-8", errors="replace")
     roots = [Path(r) for r in args.root] if args.root else list(DEFAULT_ROOTS)
     extra = os.environ.get("LANTERN_ELVES_ROOT")
-    if not args.root and extra:
-        # The first copy of a run wins, even if a usual root has an older copy.
-        configured = Path(extra)
+    configured = Path(extra).expanduser() if not args.root and extra else None
+    if configured is not None:
         roots = [configured, *(root for root in roots if root != configured)]
 
     buckets = {"in_progress": [], "waiting": [], "stale": []}
     seen: set[str] = set()
     dormant = 0
-    for path in find_sessions(roots, args.max_depth):
+    for root, path in find_sessions(roots, args.max_depth):
         data = load_session(path)
         if data is None:
             continue
@@ -231,8 +230,10 @@ def main() -> int:
         if key in seen:
             dormant += 1
             continue
-        seen.add(key)
         kind = classify(path, data, args.stale_days)
+        # Only the configured root can retire a run still active in another copy.
+        if kind is not None or root == configured:
+            seen.add(key)
         if kind is None:
             dormant += 1
             continue
