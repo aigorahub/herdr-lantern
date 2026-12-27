@@ -21,6 +21,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
+from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bin"))
@@ -1368,7 +1369,7 @@ print(data)
 """)
         self.helper.chmod(0o700)
         self.spend = dict(schemaVersion=1, refreshSeconds=300, day="2026-12-26", dayEnd=1798347600,
-                          timeZone="America/New_York", scope="local", currency="USD", includeAutomated=False,
+                          timeZone="America/New_York", scope="local", currency="USD", includeAutomated=True,
                           observedAt=self.now, agents=[
                               dict(id="codex", label="Codex", cost=3.1, observedAt=self.now),
                               dict(id="pi", label="Pi", cost=None, observedAt=None),
@@ -1377,6 +1378,8 @@ print(data)
                             windows=[dict(name="5-hour", usedPercent=28, windowMinutes=300, resetsAt=self.now + 600)])
         self.limits = dict(schemaVersion=1, refreshSeconds=300, readings=[self.reading])
         field.write_json(self.prefs, {"vibepulse_export": str(self.helper)})
+        # Spend shows only in its reporting zone, so renders name one instead of using the machine's.
+        self.zone = ZoneInfo(self.spend["timeZone"])
         self.collector = usage.Collector(self.root / "state", self.shared, "herdr", self.server)
         self.addCleanup(self.collector.close)
 
@@ -1402,16 +1405,16 @@ print(data)
         self.spend["agents"].append(dict(id="tiny", label="Small amount", cost=.004, observedAt=self.now))
         field.write_json(self.root / "spend", self.spend)
         snapshot = self.collect()
-        output = usage.render(snapshot, now=self.now)
+        output = usage.render(snapshot, now=self.now, zone=self.zone)
         self.assertRegex(output, r"Zero +USD 0\.00\*")
         self.assertRegex(output, r"Pi +Unknown")
         self.assertIn("Stale", output)
         self.assertNotIn("VibePulse:", output)
         self.assertNotIn("No open", output)
-        narrow = usage.render(snapshot, now=self.now, width=20)
+        narrow = usage.render(snapshot, now=self.now, width=20, zone=self.zone)
         self.assertIn("< USD 0.01", narrow)
         self.assertLessEqual(max(map(len, narrow.splitlines())), 20)
-        midnight = usage.render(snapshot, now=self.spend["dayEnd"])
+        midnight = usage.render(snapshot, now=self.spend["dayEnd"], zone=self.zone)
         self.assertIn("new day", midnight)
         self.assertNotIn("USD", midnight)
         self.prefs.unlink()
@@ -1446,7 +1449,7 @@ print(data)
         with patch.object(usage, "verified_scope", return_value=scope):
             first = self.collect()
             self.assertEqual(first["rows"][0]["tabs"], 2)
-            output = usage.render(first, now=self.now)
+            output = usage.render(first, now=self.now, zone=self.zone)
             self.assertEqual(output.count("USD 3.10"), 1)
             self.assertIn("OpenAI", output)
             self.assertIn("VibePulse:", output)
@@ -1467,7 +1470,7 @@ print(data)
 
     def test_no_agent_readings_replace_previous_prices_even_when_limits_fail(self):
         field.write_json(self.root / "spend", self.spend)
-        self.assertIn("USD 3.10", usage.render(self.collect(), now=self.now))
+        self.assertIn("USD 3.10", usage.render(self.collect(), now=self.now, zone=self.zone))
         (self.root / "limits").write_text("{")
         for tick, agents in enumerate(([self.spend["agents"][1]], []), 1):
             with self.subTest(agents=agents), patch.object(usage.time, "time", return_value=time.time() + 61 * tick):
@@ -1490,6 +1493,41 @@ print(data)
             snapshot = self.collect()
         self.assertNotIn("vibepulse_spend", snapshot)
         self.assertNotIn("vibepulse_error", snapshot)
+
+    def test_cached_spend_is_not_today_after_the_system_zone_changes(self):
+        field.write_json(self.root / "spend", self.spend)
+        self.collect()
+        (self.root / "spend").write_text("{")
+        with patch.object(usage.time, "time", return_value=time.time() + 61):
+            self.collect()
+        cached = usage.cached_snapshot(self.shared, self.server)
+        self.assertEqual(cached["vibepulse_spend"], self.spend)
+        # Tokyo is already on Dec 27; Chicago is still on Dec 26 but its day has other bounds.
+        for name, note in (("Asia/Tokyo", "new day"), ("America/Chicago", "new time zone")):
+            with self.subTest(zone=name):
+                output = usage.render(cached, now=self.now, zone=ZoneInfo(name))
+                self.assertNotIn("USD", output)
+                self.assertIn(note, output)
+                self.assertIn("Spend unavailable.", output)
+        # Another name for the same clock keeps the same day, so the figures still hold.
+        self.assertIn("USD 3.10", usage.render(cached, now=self.now, zone=ZoneInfo("America/Toronto")))
+
+    def test_spend_heading_names_every_account_and_machine_of_its_source(self):
+        for tick, (scope, automated) in enumerate((("local", True), ("server", False)), 1):
+            field.write_json(self.root / "spend", dict(self.spend, scope=scope, includeAutomated=automated))
+            with self.subTest(scope=scope), patch.object(usage.time, "time", return_value=time.time() + 61 * tick):
+                snapshot = self.collect()
+                for width in (88, 20):
+                    output = usage.render(snapshot, now=self.now, width=width, zone=self.zone)
+                    self.assertIn(f"{scope} source", " ".join(output.split()))
+                    self.assertIn("all its accounts and machines", " ".join(output.split()))
+                    self.assertLessEqual(max(map(len, output.splitlines())), width)
+
+    def test_nearly_used_limit_is_not_shown_as_empty(self):
+        self.reading["windows"][0]["usedPercent"] = 99.96
+        field.write_json(self.root / "limits", self.limits)
+        output = usage.render(self.collect(), now=self.now, zone=self.zone)
+        self.assertIn("0.04% left", output)
 
     def test_boolean_numbers_are_not_prices_or_percentages(self):
         self.spend["agents"][0]["cost"] = False

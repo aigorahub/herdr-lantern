@@ -688,7 +688,7 @@ def vibepulse_view(snapshot: dict, now: float, width: int, zone: tzinfo | None,
             if window.get("resetsAt") is not None and now >= window["resetsAt"]:
                 value, code = "reset passed", "2"
             else:
-                left = round(100 - window["usedPercent"], 1)
+                left = 100 - window["usedPercent"]
                 value, code = f"{left:g}% left", "1;31" if left <= 10 else "1;33" if left <= 25 else "1"
             rows.append((f"{name} · {field.clean(window['name'])}", value, code, old))
             if old:
@@ -698,16 +698,20 @@ def vibepulse_view(snapshot: dict, now: float, width: int, zone: tzinfo | None,
 
     spend = snapshot.get("vibepulse_spend") or {}
     if spend.get("agents"):
-        title = f"Estimated spend · {field.clean(spend['scope'])} · all accounts"
+        title = f"Estimated spend · {field.clean(spend['scope'])} source · all its accounts and machines"
         rows, stale, notes = [], {}, []
-        if now >= spend["dayEnd"]:
+        try:
+            where, suffix = ZoneInfo(spend["timeZone"]), ""
+        except (KeyError, ValueError, OSError):
+            # No time zone database: show local time and say which zone it is.
+            where, suffix = zone, " %Z"
+        here = datetime.fromtimestamp(now, timezone.utc).astimezone(zone)
+        # A cached total outlives a system zone change, but its day bounds belong to the old zone.
+        if now >= spend["dayEnd"] or here.date().isoformat() != spend["day"]:
             notes = [("Waiting for VibePulse to read the new day.", "33")]
+        elif here.utcoffset() != here.astimezone(where).utcoffset():
+            notes = [("Waiting for VibePulse to read the new time zone.", "33")]
         else:
-            try:
-                where, suffix = ZoneInfo(spend["timeZone"]), ""
-            except (KeyError, ValueError, OSError):
-                # No time zone database: show local time and say which zone it is.
-                where, suffix = zone, " %Z"
             currency = field.clean(spend["currency"])
             for agent in spend["agents"]:
                 label, cost, seen = field.clean(agent["label"]), agent.get("cost"), agent.get("observedAt")
