@@ -116,7 +116,14 @@ def foreground_processes(pane: str) -> list[dict]:
 
 def process_name(process: dict) -> str:
     name = str(process.get("name", "")).lower()
-    return name[:-4] if name.endswith(".exe") else name
+    name = name.removesuffix(".exe")
+    # Claude can replace its process name with its version. Keep the
+    # evidence required for Codex history deletion unchanged.
+    if re.fullmatch(r"[0-9]+(?:\.[0-9]+)+", name):
+        argv0 = Path(str(process.get("argv0", ""))).name.lower()
+        if argv0 in {"claude", "claude.exe"}:
+            return "claude"
+    return name
 
 
 def kind_from_json(args: argparse.Namespace) -> None:
