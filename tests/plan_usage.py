@@ -1346,7 +1346,8 @@ class VibePulseTests(unittest.TestCase):
         self.root = Path(temp.name).resolve()
         stack = contextlib.ExitStack()
         self.addCleanup(stack.close)
-        stack.enter_context(patch.dict(os.environ, {"HOME": str(self.root), "PATH": os.defpath}, clear=True))
+        env = {"HOME": str(self.root), "CFFIXED_USER_HOME": str(self.root), "PATH": os.defpath}
+        stack.enter_context(patch.dict(os.environ, env, clear=True))
         self.server = {"key": "fixture", "lifetime": "one"}
         stack.enter_context(patch.object(runtime, "server_identity", return_value=self.server))
         self.tabs = stack.enter_context(patch.object(field, "snapshot", return_value=([], [], [])))
@@ -1396,9 +1397,11 @@ print(data)
     def test_default_and_wrong_helper_never_launch(self):
         self.prefs.unlink()
         self.assertEqual(usage.render(self.collect()), "No open service plans.\n")
+        field.write_json(self.prefs, {"vibepulse_export": os.path.relpath(self.helper)})
+        self.assertIn("VibePulse:", usage.render(self.collect()))
         gui = self.helper.rename(self.root / "VibePulse")
         self.helper.symlink_to(gui)
-        for path in (gui, self.helper, "vibepulse-export", self.root / "missing"):
+        for path in (gui, self.helper, self.root / "missing"):
             field.write_json(self.prefs, {"vibepulse_export": str(path)})
             self.assertIn("VibePulse:", usage.render(self.collect()))
         self.assertFalse((self.root / "called").exists())
@@ -1416,7 +1419,9 @@ print(data)
             ("limits", self.limits, self.reading["windows"][0], ("windowMinutes", "resetsAt")),
         ):
             for key in keys:
-                with self.subTest(key=key), patch.dict(row):
+                with self.subTest(kind=kind, key=key), patch.dict(row):
+                    row[key] = None
+                    sources.vibepulse_document(kind, document)
                     del row[key]
                     with self.assertRaises((KeyError, ValueError)):
                         sources.vibepulse_document(kind, document)
@@ -1425,8 +1430,9 @@ print(data)
         field.write_json(self.root / "spend", self.spend)
         self.assertIn("vibepulse_spend", self.collect())
         self.localtime.return_value = Path("/var/db/timezone/zoneinfo/America/Lima")
-        self.assertNotIn("vibepulse_spend", usage.cached_snapshot(self.shared, self.server))
-        self.assertNotIn("vibepulse_spend", self.collect())
+        for snapshot in (usage.cached_snapshot(self.shared, self.server), self.collect()):
+            self.assertNotIn("vibepulse_spend", snapshot)
+            self.assertNotIn("Estimated spend", usage.render(snapshot, now=self.now))
 
     def test_spend_without_tabs_distinguishes_zero_unknown_and_midnight(self):
         self.spend["agents"].append(dict(id="tiny", label="Small amount", cost=.004, observedAt=self.now))
@@ -1520,26 +1526,28 @@ print(data)
         for tick, agents in enumerate(([self.spend["agents"][1]], []), 1):
             with self.subTest(agents=agents), patch.object(usage.time, "time", return_value=time.time() + 61 * tick):
                 field.write_json(self.root / "spend", dict(self.spend, agents=agents))
-                self.collect()
+                snapshot = self.collect()
+                self.assertEqual(snapshot["vibepulse_spend"]["agents"], agents)
                 cached = usage.cached_snapshot(self.shared, self.server)
                 self.assertEqual(cached["vibepulse_error"], "Limits unavailable.")
                 self.assertEqual(cached["vibepulse_spend"]["agents"], agents)
 
     def test_spend_requires_valid_document_time_even_without_agent_readings(self):
-        for observed in (None, True, self.spend["dayEnd"]):
+        for observed in (None, True, self.spend["dayEnd"], self.spend["dayEnd"] + 1):
             with self.subTest(observed=observed), self.assertRaises(ValueError):
                 sources.vibepulse_document("spend", dict(self.spend, agents=[], observedAt=observed))
 
-    def test_no_published_result_clears_previous_zone_spend(self):
+    def test_no_published_result_clears_previous_spend_without_error(self):
         field.write_json(self.root / "spend", self.spend)
         self.assertIn("vibepulse_spend", self.collect())
         (self.root / "spend").unlink()
         with patch.object(usage.time, "time", return_value=time.time() + 61):
             snapshot = self.collect()
-        self.assertNotIn("vibepulse_spend", snapshot)
-        self.assertNotIn("vibepulse_error", snapshot)
+        for result in (snapshot, usage.cached_snapshot(self.shared, self.server)):
+            self.assertNotIn("vibepulse_spend", result)
+            self.assertNotIn("vibepulse_error", result)
 
-    def test_cached_spend_is_not_today_after_the_system_zone_changes(self):
+    def test_zone_change_hides_last_good_spend_but_keeps_cached_error(self):
         field.write_json(self.root / "spend", self.spend)
         self.collect()
         (self.root / "spend").write_text("{")
@@ -1553,8 +1561,9 @@ print(data)
         for name in ("Asia/Tokyo", "America/Chicago"):
             with self.subTest(zone=name):
                 self.localtime.return_value = Path(f"/var/db/timezone/zoneinfo/{name}")
-                output = usage.render(usage.cached_snapshot(self.shared, self.server), now=self.now,
-                                      zone=ZoneInfo(name))
+                changed = usage.cached_snapshot(self.shared, self.server)
+                self.assertNotIn("vibepulse_spend", changed)
+                output = usage.render(changed, now=self.now, zone=ZoneInfo(name))
                 self.assertNotIn("USD", output)
                 self.assertNotIn("Estimated spend", output)
                 self.assertIn("Spend unavailable.", output)
@@ -1575,25 +1584,35 @@ print(data)
                 self.assertIn("USD 3.10", output)
 
     def test_spend_heading_names_every_account_and_machine_of_its_source(self):
-        for tick, (scope, automated) in enumerate((("local", True), ("server", False)), 1):
-            field.write_json(self.root / "spend", dict(self.spend, scope=scope, includeAutomated=automated))
-            with self.subTest(scope=scope), patch.object(usage.time, "time", return_value=time.time() + 61 * tick):
-                snapshot = self.collect()
-                for width in (88, 20):
-                    output = usage.render(snapshot, now=self.now, width=width, zone=self.zone)
-                    self.assertIn(f"{scope} source", " ".join(output.split()))
-                    self.assertIn("all its accounts and machines", " ".join(output.split()))
+        field.write_json(self.root / "spend", dict(self.spend, scope="server", includeAutomated=False))
+        snapshot = self.collect()
+        self.assertEqual(snapshot["vibepulse_spend"]["scope"], "server")
+        for spend in (self.spend, snapshot["vibepulse_spend"]):
+            scope = spend["scope"]
+            for width in (88, 20):
+                with self.subTest(scope=scope, width=width):
+                    output = usage.render(dict(snapshot, vibepulse_spend=spend),
+                                          now=self.now, width=width, zone=self.zone)
+                    text = " ".join(output.split())
+                    self.assertIn(f"{scope} source", text)
+                    self.assertIn("all its accounts and machines", text)
+                    self.assertIn("Automated sessions on." if scope == "local" else "Automated sessions off.", text)
                     self.assertLessEqual(max(map(len, output.splitlines())), width)
 
     def test_nearly_used_limit_is_not_shown_as_empty(self):
-        self.reading["windows"][0]["usedPercent"] = 99.96
+        self.reading["windows"].append(dict(self.reading["windows"][0], name="daily", windowMinutes=1440,
+                                            usedPercent=99.96))
         field.write_json(self.root / "limits", self.limits)
         output = usage.render(self.collect(), now=self.now, zone=self.zone)
         self.assertIn("0.04% left", output)
+        self.assertIn("72% left", output)
 
     def test_boolean_numbers_are_not_prices_or_percentages(self):
         self.spend["agents"][0]["cost"] = False
         self.reading["windows"][0]["usedPercent"] = True
+        for kind, document in (("spend", self.spend), ("limits", self.limits)):
+            with self.subTest(kind=kind), self.assertRaises(ValueError):
+                sources.vibepulse_document(kind, document)
         field.write_json(self.root / "spend", self.spend)
         field.write_json(self.root / "limits", self.limits)
         output = usage.render(self.collect(), now=self.now)
@@ -1610,12 +1629,25 @@ print(data)
         self.assertIn("VibePulse limits", output.getvalue())
         (self.shared / "snapshot.json").unlink()
         stop = threading.Event()
-        deadline = time.monotonic() + 8
-        with patch.object(usage, "Readout") as screen:
+        limits_drawn = threading.Event()
+        read = sources.vibepulse_read
+
+        def after_limits(path, kind, cancel, owner_fd):
+            # Start the real spend timeout only once the watch has displayed limits.
+            if kind == "spend" and not limits_drawn.wait(30):
+                raise AssertionError("Watch never displayed limits")
+            return read(path, kind, cancel, owner_fd)
+
+        with patch.object(usage, "Readout") as screen, patch.object(sources, "vibepulse_read", after_limits):
             screen.return_value.wait.side_effect = lambda _: stop.wait(.1)
+
             def draw(text):
-                if "VibePulse:" in text or time.monotonic() >= deadline:
+                self.assertLess(screen.return_value.draw.call_count, 600, "Watch never reported the timeout")
+                if "VibePulse:" in text:
                     stop.set()
+                elif "VibePulse limits" in text:
+                    limits_drawn.set()
+
             screen.return_value.draw.side_effect = draw
             usage.run(self.root / "state", "herdr", True, stop, .1)
             frames = [call.args[0] for call in screen.return_value.draw.call_args_list]
