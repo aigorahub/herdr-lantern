@@ -2511,6 +2511,20 @@ with Readout(horizontal=True) as r:
                 collector.close()
 
 
+    def test_a_monthly_limit_gets_its_own_line(self):
+        reset = 1800000000 + 19 * 86400
+        monthly = {"usedPercent": 100, "windowDurationMins": 43200, "resetsAt": reset}
+        weekly = {"usedPercent": 40, "windowDurationMins": 10080}
+        for pool, week in (({"primary": monthly}, "--"), ({"primary": weekly, "secondary": monthly}, "60%")):
+            with self.subTest(week=week):
+                row = sources.parse_codex({"type": "chatgpt"}, {
+                    "accountId": "fixture", "rateLimits": dict(pool, limitId="codex")}, 1800000000)
+                output = usage.render({"rows": [dict(row, state="Measured")]}, now=1800000030,
+                                      width=88, zone=timezone.utc)
+                self.assertIn("OpenAI: 0% month left; resets Feb 3.", output)
+                self.assertEqual(output.splitlines()[2].split()[1:3], ["--", week])
+                self.assertNotIn("Limits unavailable", output)
+
     def test_refresh_server_status_timeout_returns_clean_failure(self):
         with tempfile.TemporaryDirectory() as temporary, \
                 patch.object(sys, "argv", ["plan-usage", "--state-dir", temporary, "refresh"]), \

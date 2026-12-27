@@ -648,6 +648,8 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
         label = str(value.get("label", "")).lower()
         if minutes == 10080 or "week" in label:
             return "week"
+        if minutes == 43200 or "month" in label:
+            return "month"
         if (isinstance(minutes, (int, float)) and 0 < minutes < 1440
                 or any(term in label for term in ("session", "5 hours", "5h"))
                 or minutes is None and str(value.get("id", "")).endswith("primary")):
@@ -686,6 +688,12 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
             return "--"
         return day(saved["expires_at"]) if saved["expires_at"] else "No expiry"
 
+    def reset_date(resets: set) -> str:
+        if not resets or None in resets or any(value <= now for value in resets):
+            return "--"
+        dates = {day(value) for value in resets}
+        return dates.pop() if len(dates) == 1 else "Varies"
+
     def reset_note(name: str, saved: dict) -> str:
         count = saved["count"]
         text = f"{name}: {count} reset{'s' if count != 1 else ''}."
@@ -714,7 +722,7 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
             row_stale = age >= 120 or snapshot.get("scan_failed") or row.get("state") != "Measured"
             # Even a higher cached allowance can change which login limits the service.
             stale = stale or row_stale
-            for label in ("session", "week"):
+            for label in ("session", "week", "month"):
                 candidates = [value for value in row["windows"] if period(value) == label]
                 if row["provider"] == "claude":
                     candidates = [value for value in candidates
@@ -762,6 +770,12 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
                 left, _ = allowance(value, outdated)
                 reset = reset_time(resets)
                 infos.append(f"Claude {label}: {left} week left; resets {reset}.")
+        # The table has no month column, so a monthly limit gets its own line.
+        if "month" in selected:
+            value, outdated, resets = selected["month"]
+            stale = stale or outdated
+            left, _ = allowance(value, outdated)
+            infos.append(f"{name}: {left} month left; resets {reset_date(resets)}.")
         saved = saved_by_service[name]
         stale = stale or bool(saved and saved["stale"])
         if reset_columns:
