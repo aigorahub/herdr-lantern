@@ -38,8 +38,8 @@ DEAD_STATUS = {"superseded", "failed", "abandoned", "terminal"}
 WAITING_STATUS = {"ready", "ready_for_human_merge"}
 
 
-def find_sessions(roots: list[Path], max_depth: int) -> list[tuple[Path, Path]]:
-    found: list[tuple[Path, Path]] = []
+def find_sessions(roots: list[Path], max_depth: int) -> list[Path]:
+    found: list[Path] = []
     seen: set[Path] = set()
     for root in roots:
         root = root.expanduser()
@@ -60,7 +60,7 @@ def find_sessions(roots: list[Path], max_depth: int) -> list[tuple[Path, Path]]:
             if resolved in seen:
                 continue
             seen.add(resolved)
-            found.append((root, resolved))
+            found.append(resolved)
     return found
 
 
@@ -222,21 +222,19 @@ def main() -> int:
     buckets = {"in_progress": [], "waiting": [], "stale": []}
     seen: set[str] = set()
     dormant = 0
-    for root, path in find_sessions(roots, args.max_depth):
+    for path in find_sessions(roots, args.max_depth):
         data = load_session(path)
         if data is None:
+            continue
+        kind = classify(path, data, args.stale_days)
+        if kind is None:
+            dormant += 1
             continue
         key = dedupe_key(data, path)
         if key in seen:
             dormant += 1
             continue
-        kind = classify(path, data, args.stale_days)
-        # Only the configured root can retire a run still active in another copy.
-        if kind is not None or root == configured:
-            seen.add(key)
-        if kind is None:
-            dormant += 1
-            continue
+        seen.add(key)
         activity = last_activity(path, data)
         buckets[kind].append((activity, row(path, data, activity)))
 

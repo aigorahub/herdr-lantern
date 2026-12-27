@@ -2263,6 +2263,9 @@ mkdir -p "$argv_dir/work/current" "$argv_home/code/old" "$argv_home/code/other"
 printf '%s' '{"run_id":"shared","status":"executing"}' >"$argv_dir/work/current/.elves-session.json"
 printf '%s' '{"run_id":"shared","status":"ready"}' >"$argv_home/code/old/.elves-session.json"
 printf '%s' '{"run_id":"other","status":"executing"}' >"$argv_home/code/other/.elves-session.json"
+mkdir -p "$argv_dir/work/closed-repo" "$argv_home/code/open-repo"
+printf '%s' '{"pr":12,"status":"terminal"}' >"$argv_dir/work/closed-repo/.elves-session.json"
+printf '%s' '{"pr":12,"status":"executing"}' >"$argv_home/code/open-repo/.elves-session.json"
 mkdir -p "$argv_dir/work/finished" "$argv_home/code/obsolete"
 printf '%s' '{"run_id":"finished","status":"terminal"}' >"$argv_dir/work/finished/.elves-session.json"
 printf '%s' '{"run_id":"finished","status":"executing"}' >"$argv_home/code/obsolete/.elves-session.json"
@@ -2286,9 +2289,10 @@ for snapshot in elves-floor.txt refresh.txt; do
     floor="$argv_dir/state/workdir/$snapshot"
     grep -q -- '- current — executing' "$floor" && grep -q -- '- other — executing' "$floor" ||
         fail "$snapshot missed the configured run or a distinct usual run"
-    if grep -q -- '- obsolete —' "$floor"; then
-        fail "$snapshot revived a terminal run from an older copy"
-    fi
+    grep -q -- '- obsolete — executing' "$floor" ||
+        fail "$snapshot hid an active copy behind a dormant configured run"
+    grep -q -- '- open-repo — executing' "$floor" ||
+        fail "$snapshot hid an active PR with the same number in another repository"
 done
 
 mkdir -p "$argv_home/aigora"
