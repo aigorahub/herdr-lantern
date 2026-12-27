@@ -2347,7 +2347,10 @@ grep -qF '"state":"active"' "$argv_dir/state/herd/test-pack.json" ||
 argv_is "claude" 'HELPER_AGENT="claude"
 HELPER_MODEL="opus"
 HELPER_EFFORT="high"
-HELPER_CWD="~"' ' [--model] [opus] [--effort] [high]'
+HELPER_EXTRA_ARGS="--effort low"
+HELPER_CWD="~"' ' [--model] [opus] [--effort] [high] [--effort] [low]'
+grep -qF 'This chat runs claude · opus · low' "$argv_dir/state/workdir/CLAUDE.md" ||
+    fail "chat identity should use the last Claude effort flag"
 if grep -qF 'capture --path' "$argv_dir/state/workdir/CLAUDE.md"; then
     fail "non-Codex launch asks for a Codex session receipt"
 fi
