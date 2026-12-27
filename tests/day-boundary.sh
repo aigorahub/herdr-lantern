@@ -99,11 +99,7 @@ state=$tmp/state
 mkdir -p "$state"
 printf '%s\n' w9 >"$state/workspace.id"
 printf '%s\n' w9:p9 >"$state/pane.id"
-mkdir "$tmp/no-python"
-for interpreter in python3 python py; do
-    printf '%s\n' '#!/bin/sh' 'exit 1' >"$tmp/no-python/$interpreter"
-    chmod +x "$tmp/no-python/$interpreter"
-done
+sh "$root/tests/fixtures/no-python.sh" "$tmp/no-python"
 if PATH="$tmp/no-python:$PATH" FAKE_HERDR_LOG=$tmp/no-python.log FAKE_PANE_CLOSED=$closed \
     HERDR_PLUGIN_ROOT=$root HERDR_PLUGIN_STATE_DIR=$state HERDR_BIN_PATH=$fake \
     sh "$root/evening.sh" 2>"$tmp/no-python.err"; then

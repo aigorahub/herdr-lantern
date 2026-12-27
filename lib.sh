@@ -696,14 +696,13 @@ helper_is_agent_start() {
     return 0
 }
 
-helper_pane_holds_text() {
-    # True when pane text ($2) is showing the start of message ($1).
-    #
-    # A short probe on purpose: a pane wraps, and the input field carries a
-    # prefix, so anything longer is split across lines and never matches.
-    _helper_probe=$(printf '%s\n' "$1" | sed -n '1p' | cut -c1-24)
-    [ -n "$_helper_probe" ] || return 1
-    printf '%s\n' "$2" | grep -qF -- "$_helper_probe"
+helper_prompt_count() {
+    # A pane can wrap the message. Match its short, literal start only
+    # after an input marker, never in a status hint or other output.
+    printf '%s\n' "$1" | PROBE="$_helper_probe" awk '
+        sub(/^([[:blank:]]|│)*(>|❯|›|❱)[[:blank:]]+/, "") && index($0, ENVIRON["PROBE"]) == 1 { count++ }
+        END { print count + 0 }
+    '
 }
 
 helper_prompt_seat_is_ready() {
@@ -723,17 +722,12 @@ helper_pane_has_login_picker() {
 
 helper_prepare_agent_prompt() {
     helper_prompt_seat_is_ready "$_helper_got" || return 1
-    # A replacement's first turn can outlast agent-switch's RPC deadline.
-    # Send once and let the switch inspect the pane without replaying keys.
-    if [ "${LANTERN_SWITCH_PROMPT:-}" = 1 ]; then
-        exec "$_helper_real" agent prompt "$_helper_target" "$_helper_text" "$@"
-    fi
-    # A failed read or an old match leaves no evidence that this attempt
-    # put the text there. Still allow the normal prompt, but never Enter.
-    _helper_can_retry=0
-    if _helper_initial=$("$_helper_real" agent read "$_helper_target" --lines 60 2>/dev/null) &&
-        ! helper_pane_holds_text "$_helper_text" "$_helper_initial"; then
-        _helper_can_retry=1
+    # Without a baseline, an old prompt could authorize Enter on a draft.
+    _helper_matches=
+    _helper_probe=$(printf '%s\n' "$_helper_text" | sed -n '1p' | cut -c1-24)
+    if [ -n "$_helper_probe" ] &&
+        _helper_initial=$("$_helper_real" agent read "$_helper_target" --lines 60 2>/dev/null); then
+        _helper_matches=$(helper_prompt_count "$_helper_initial")
     fi
 }
 
@@ -750,7 +744,7 @@ helper_relay_agent_prompt() {
     _helper_text=$4
     shift 4
     _helper_got=$("$_helper_real" agent get "$_helper_target" 2>/dev/null) || return $?
-    helper_prepare_agent_prompt "$@" || {
+    helper_prepare_agent_prompt || {
         printf '%s\n' "lantern: $_helper_target is not ready; observe with agent get/read/wait" >&2
         return 2
     }
@@ -766,11 +760,10 @@ helper_relay_agent_prompt() {
     "$_helper_real" agent prompt "$_helper_target" "$_helper_text" "$@" $_helper_extra &&
         return 0
     _helper_status=$?
-    [ "$_helper_can_retry" = 1 ] || return "$_helper_status"
+    [ -n "$_helper_matches" ] || return "$_helper_status"
     _helper_before=$("$_helper_real" agent read "$_helper_target" --lines 60 2>/dev/null) ||
-        _helper_before=
-    helper_pane_holds_text "$_helper_text" "$_helper_before" ||
-        return $_helper_status
+        return "$_helper_status"
+    [ "$(helper_prompt_count "$_helper_before")" -gt "$_helper_matches" ] || return "$_helper_status"
     helper_pane_has_login_picker "$_helper_before" && return "$_helper_status"
     _helper_got=$("$_helper_real" agent get "$_helper_target" 2>/dev/null) || return $?
     helper_prompt_seat_is_ready "$_helper_got" || return "$_helper_status"

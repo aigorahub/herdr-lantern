@@ -1417,7 +1417,10 @@ case "$1 $2" in
         printf 'no such agent: %s\n' "$3" >&2
         exit 3
     fi
-    [ "$5" != --queue ] || exit 1
+    if [ "$5" = --queue ]; then
+        [ -z "${FAKE_HINT:-}" ] || printf '%s\n' 'hint: continue later' '> draft' >"$FAKE_PANE"
+        exit 1
+    fi
     if [ "$5" = --wait ]; then
         printf '> %s\n' "$4" >>"$FAKE_PANE"
         exit 1
@@ -1426,6 +1429,7 @@ case "$1 $2" in
     exit 0
     ;;
 "agent read")
+    if [ -n "${FAKE_INITIAL_FAIL:-}" ] && [ ! -s "$FAKE_PANE" ]; then exit 1; fi
     if [ -n "${FAKE_READ_FAIL:-}" ] && grep -q submitted "$FAKE_PANE"; then exit 1; fi
     cat "$FAKE_PANE" 2>/dev/null
     exit 0
@@ -1478,6 +1482,28 @@ if out=$(sh "$root/bin/herdr" agent prompt w1:p1 continue --queue 2>"$err"); the
 fi
 if printf '%s\n' "$out" | grep -q 'agent send-keys'; then
     fail "rejected prompt submitted an unrelated draft"
+fi
+
+out=$(sh "$root/bin/herdr" agent prompt w1:p1 continue) ||
+    fail "a repeated prompt should recover from a stall"
+printf '%s\n' "$out" | grep -q 'agent send-keys w1:p1 Enter' ||
+    fail "old pane text prevented Enter for a new prompt"
+
+printf '%s\n' '> draft' >"$FAKE_PANE"
+if out=$(FAKE_HINT=1 sh "$root/bin/herdr" agent prompt w1:p1 continue --queue 2>"$err"); then
+    fail "a status hint counted as a new prompt"
+fi
+if printf '%s\n' "$out" | grep -q 'agent send-keys'; then
+    fail "a status hint caused Enter on a draft"
+fi
+
+: >"$FAKE_PANE"
+if out=$(FAKE_INITIAL_FAIL=1 sh "$root/bin/herdr" agent prompt w1:p1 continue 2>"$err"); then
+    fail "prompt stall accepted after a failed initial read"
+fi
+grep -qF '> continue' "$FAKE_PANE" || fail "failed initial read prevented the prompt"
+if printf '%s\n' "$out" | grep -q 'agent send-keys'; then
+    fail "failed initial read allowed Enter"
 fi
 
 # The stall path, with a pane that swallows the Enter. `agent wait` answers
@@ -2409,12 +2435,7 @@ printf 'ok: launch.sh argv for every helper CLI\n'
 # in through PATH would not work: this machine has a genuine python3 in one of
 # the directories that function puts in front. Non-zero on purpose — that is
 # the one answer that is neither a Microsoft Store alias nor a working python.
-nopy_dir=$argv_home/.grok/bin
-mkdir -p "$nopy_dir"
-for stub_bin in python3 python py; do
-    printf '%s\n' '#!/bin/sh' 'exit 1' >"$nopy_dir/$stub_bin"
-    chmod +x "$nopy_dir/$stub_bin"
-done
+sh "$root/tests/fixtures/no-python.sh" "$argv_home/.grok/bin"
 rm -rf "$argv_dir/state"
 mkdir -p "$argv_dir/state/workdir"
 stale_workdir=$argv_dir/state/workdir

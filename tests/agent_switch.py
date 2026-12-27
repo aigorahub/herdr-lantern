@@ -4,6 +4,7 @@ import json
 import os
 import re
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
 import unittest
@@ -44,12 +45,11 @@ elif args[:2] == ['agent', 'get']:
     value = {'agent': {'pane_id': fixture.get('pane', 'p2'), 'agent': 'codex',
                        'agent_status': 'idle', 'interactive_ready': True}}
 elif args[:2] == ['agent', 'read']:
-    if fixture.get('fail_after_send') and (Path(os.environ['SWITCH_LOG']).parent / 'sent').exists():
-        sys.exit(1)
     print(fixture.get('screen', '> '))
     sys.exit(0)
 elif args[:2] == ['agent', 'prompt']:
-    (Path(os.environ['SWITCH_LOG']).parent / 'sent').touch()
+    if fixture.get('rejection'):
+        sys.exit(fixture['rejection'] + ' ' + args[3])
     print('agent send-keys p2 Enter')
     print('agent wait p2')
     sys.exit(0)
@@ -135,7 +135,8 @@ sys.exit(0 if fixture['available'] else 3)
         self.assertIn('test-model', start)
         prompt = next(row for row in commands if row[:2] == ['agent', 'prompt'])
         self.assertEqual(prompt[2], "p2")
-        self.assertNotIn("--wait", prompt[4:])
+        self.assertIn("--wait", prompt[4:])
+        self.assertEqual(prompt[prompt.index("--until") + 1], "working")
         self.assertIn("Load the herdr skill", prompt[3])
         self.assertIn("herdr tab list --workspace", prompt[3])
         self.assertIn("--source recent-unwrapped --lines 120", prompt[3])
@@ -154,23 +155,52 @@ sys.exit(0 if fixture['available'] else 3)
         self.assertFalse(any('close' in row or 'stop' in row for row in commands))
         self.assertNotEqual(self.start(offer)[0], 0)
 
-    def test_switch_through_lantern_wrapper_does_not_wait_for_first_turn(self):
+    def test_switch_through_lantern_wrapper_waits_for_turn_start(self):
         with patch.dict(os.environ, {'HERDR_REAL': str(self.herdr)}):
             self.herdr = ROOT / 'bin' / 'herdr'
             code, result = self.start(self.configure_offer())
         self.assertEqual(code, 0, result)
         prompt, = [row for row in self.commands() if row[:2] == ['agent', 'prompt']]
-        self.assertNotIn('--wait', prompt[4:])
+        self.assertEqual(prompt[4:], ['--wait', '--until', 'working', '--until', 'idle',
+                                     '--until', 'done', '--until', 'blocked', '--timeout', '30000'])
 
-    def test_unreadable_pane_after_send_keeps_offer_used(self):
-        self.change(fail_after_send=True)
-        offer = self.configure_offer()
-        code, result = self.start(offer)
-        self.assertNotEqual(code, 0)
-        self.assertEqual(result['replacement_pane'], 'p2')
-        self.assertIn('unconfirmed', result['error'])
+    def assert_no_replay(self, offer):
         self.assertNotEqual(self.start(offer)[0], 0)
         self.assertEqual(sum(row[:2] == ['agent', 'prompt'] for row in self.commands()), 1)
+        self.assertFalse(any(row[:2] == ['agent', 'send-keys'] for row in self.commands()))
+
+    def test_stalled_switch_preserves_rejection_without_replay(self):
+        self.change(rejection='agent_prompt_stalled')
+        with patch.dict(os.environ, {'HERDR_REAL': str(self.herdr)}):
+            self.herdr = ROOT / 'bin' / 'herdr'
+            offer = self.configure_offer()
+            code, result = self.start(offer)
+            self.assertNotEqual(code, 0)
+            self.assertEqual(result['replacement_pane'], 'p2')
+            self.assertIn('agent_prompt_stalled', result['error'])
+            self.assertNotIn('Herdr workspace', result['error'])
+            self.assert_no_replay(offer)
+
+    def test_timeout_after_send_redacts_brief_and_keeps_offer_used(self):
+        offer = self.configure_offer()
+        run = subprocess.run
+
+        def timeout_after_prompt(cmd, **kwargs):
+            result = run(cmd, **kwargs)
+            if 'prompt' in cmd:
+                raise subprocess.TimeoutExpired(cmd, kwargs['timeout'])
+            return result
+
+        with patch.object(subprocess, 'run', timeout_after_prompt):
+            code, result = self.start(offer)
+        self.assertNotEqual(code, 0)
+        self.assertEqual(result['replacement_pane'], 'p2')
+        self.assertIn('timed out', result['error'])
+        self.assertIn('unconfirmed', result['error'])
+        self.assertNotIn('Herdr workspace', result['error'])
+        self.assertNotIn('Complete issue 60', result['error'])
+        self.assertNotIn(str(self.herdr), result['error'])
+        self.assert_no_replay(offer)
 
     def test_wrong_pane_or_login_requires_inspection_without_replay(self):
         screens = (("other", "> "), ("p2", "Sign in to continue\n> "),
