@@ -99,6 +99,21 @@ state=$tmp/state
 mkdir -p "$state"
 printf '%s\n' w9 >"$state/workspace.id"
 printf '%s\n' w9:p9 >"$state/pane.id"
+mkdir "$tmp/no-python"
+for interpreter in python3 python py; do
+    printf '%s\n' '#!/bin/sh' 'exit 1' >"$tmp/no-python/$interpreter"
+    chmod +x "$tmp/no-python/$interpreter"
+done
+if PATH="$tmp/no-python:$PATH" FAKE_HERDR_LOG=$tmp/no-python.log FAKE_PANE_CLOSED=$closed \
+    HERDR_PLUGIN_ROOT=$root HERDR_PLUGIN_STATE_DIR=$state HERDR_BIN_PATH=$fake \
+    sh "$root/evening.sh" 2>"$tmp/no-python.err"; then
+    fail "evening succeeded without Python"
+fi
+if grep -qF '<agent prompt' "$tmp/no-python.log" 2>/dev/null; then
+    fail "evening started the audit without Python"
+fi
+grep -qF 'Python 3' "$tmp/no-python.err" || fail "missing Python was not diagnosed"
+
 native_writer=
 native_expected=
 case $(uname -s 2>/dev/null || printf unknown) in
