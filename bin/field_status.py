@@ -295,6 +295,7 @@ def rows_for(tabs: list[dict], agents: list[dict], workspaces: list[dict]) -> li
                 "tab": clean(tab.get("label") or tab_id),
                 "agent": clean(agent_name),
                 "agent_identity": agent_identity,
+                "unnamed": bool(agent) and not agent.get("name"),
                 "raw_status": raw_status,
                 "state_change_seq": agent.get("state_change_seq"),
                 "completion_seq": agent.get("completion_seq"),
@@ -314,7 +315,14 @@ def reconcile(live: list[dict], previous: dict, now: datetime) -> list[dict]:
     old = {row.get("pane_id"): row for row in previous.get("rows", [])}
     for row in live:
         prior = old.get(row.get("pane_id"), {})
-        same_session = session_identity(row) == session_identity(prior)
+        previous_identity = session_identity(prior)
+        # Older shared rows bound the review token to the pane-suffixed display name.
+        # Retain that identity for this session even after the other occupant leaves.
+        if row.get("unnamed") and row.get("pane_id") and prior.get("unnamed", "agent_identity" not in prior):
+            legacy = f"{row['agent_identity']} · {row['pane_id']}"
+            if dict(session_identity(row), agent=legacy) == previous_identity:
+                row["agent_identity"] = legacy
+        same_session = session_identity(row) == previous_identity
         epoch = prior.get("work_epoch", 0) if same_session else 0
         if not same_session or (row["raw_status"] == "working" and prior.get("raw_status") != "working"):
             epoch += 1

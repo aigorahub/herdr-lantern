@@ -772,6 +772,39 @@ class FieldStatusTests(unittest.TestCase):
         status.apply_outcomes(shared, data)
         self.assertEqual(status.section_for(shared[-2], {}, ""), "DONE")
 
+    def test_pre_upgrade_shared_agent_keeps_review_only_for_the_same_turn(self):
+        tabs, agents, workspaces = field("done")
+        agent = agents[-1]
+        agent.pop("name")
+        agents.append({"tab_id": "review", "pane_id": "w3:p2", "agent": "claude", "agent_status": "working"})
+        prior = dict(agent, agent="codex · w3:p1", raw_status="done", work_epoch=1, session_epoch="old")
+        task = {"id": "task"}
+        data = {"tasks": {"w3:p1": task}, "outcomes": {}}
+        status.record_outcome(prior, data, "task", status.outcome_token(prior, task), "complete", "proof", "Fixed")
+        snapshot = (tabs, agents, workspaces)
+        with tempfile.TemporaryDirectory() as root, patch.object(status, "snapshot", return_value=snapshot):
+            state = Path(root)
+            path = state / "field-status-rows.json"
+            status.write_json(state / "field-status-outcomes.json", data)
+
+            def section():
+                rows = status.live_field(state, "herdr", 1, NOW).rows
+                return status.section_for(status.find_agent(rows, "w3:p1"), {}, "")
+
+            for change in ({"name": "codex"}, {"agent_session": "replacement"}, {"agent": "claude"}):
+                with self.subTest(change=change), patch.dict(agent, change):
+                    status.write_json(path, {"rows": [prior]})
+                    self.assertEqual(section(), "VERIFICATION PENDING")
+            status.write_json(path, {"rows": [dict(prior, agent="codex · w3:p2")]})
+            self.assertEqual(section(), "VERIFICATION PENDING")
+            status.write_json(path, {"rows": [prior]})
+            self.assertEqual(section(), "DONE")
+            agents.pop()
+            self.assertEqual(section(), "DONE")
+            agent["completion_seq"] = 2
+            self.assertEqual(section(), "VERIFICATION PENDING")
+            self.assertEqual(status.acceptance_state(state), data)
+
     def test_agent_stopped_with_an_error_waits_for_review_and_cannot_be_complete(self):
         rows = status.reconcile(status.rows_for(*field("error")), {}, NOW)
         row = rows[-1]
