@@ -1205,6 +1205,28 @@ def reap_candidate(state_dir: Path, binary: str, timeout: float, listed: dict) -
     return ""
 
 
+def checkout_hint(cwd: object, timeout: float, hints: dict[str, str]) -> str:
+    unavailable = ": could not check for uncommitted changes"
+    if not isinstance(cwd, str) or not os.path.isabs(cwd):
+        return unavailable
+    if cwd in hints:
+        return hints[cwd]
+    root = cwd
+    try:
+        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=cwd,
+                             capture_output=True, check=True, timeout=timeout)
+        root = os.fsdecode(top.stdout.removesuffix(b"\n"))
+        if root not in hints:
+            changes = subprocess.run(["git", "--no-optional-locks", "status", "--porcelain",
+                                      "--untracked-files=normal"], cwd=root,
+                                     capture_output=True, check=True, timeout=timeout)
+            hints[root] = ": uncommitted changes in checkout" if changes.stdout else ""
+    except (OSError, ValueError, subprocess.SubprocessError):
+        hints[root] = unavailable
+    hints[cwd] = hints[root]
+    return hints[cwd]
+
+
 def reap(state_dir: Path, binary: str, timeout: float, panes: list[str], yes: bool) -> int:
     with state_lock(state_dir):
         field = live_field(state_dir, binary, timeout, datetime.now(timezone.utc))
@@ -1216,6 +1238,8 @@ def reap(state_dir: Path, binary: str, timeout: float, panes: list[str], yes: bo
         print(f"finished agents open: {finished}")
 
         requested = dict.fromkeys(panes)
+        directories = {agent.get("pane_id"): agent.get("cwd") for agent in field.agents}
+        hints = {}
         listed_panes = set()
         failed = False
         for row, verdict, reason in plan:
@@ -1225,7 +1249,8 @@ def reap(state_dir: Path, binary: str, timeout: float, panes: list[str], yes: bo
             if verdict == "skip":
                 print(f"skipped {pane if pane in requested else label}: {reason}")
             elif not yes or (requested and pane not in requested):
-                print(f"would close {label}")
+                hint = checkout_hint(directories.get(pane), timeout, hints)
+                print(f"would close {label}{hint}")
             else:
                 try:
                     reason = reap_candidate(state_dir, binary, timeout, row)
