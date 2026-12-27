@@ -4738,6 +4738,7 @@ class ViewTests(unittest.TestCase):
             self.assert_layout()
 
     def test_direct_launch_opens_readouts_before_chat(self):
+        # Let launch.sh prepend $HOME/bin above Homebrew. It skips directories already on PATH.
         fake_bin = self.root / "bin"
         fake_bin.mkdir()
         agent = fake_bin / "codex"
@@ -4749,8 +4750,9 @@ class ViewTests(unittest.TestCase):
         (conf / "helper.conf").write_bytes(b'HELPER_AGENT=codex\nHELPER_MODEL=\nHELPER_PERMISSION=smart\n')
         env = dict(os.environ, HERDR_PLUGIN_ROOT=str(ROOT), HERDR_PLUGIN_STATE_DIR=str(self.state.parent),
                    HERDR_PLUGIN_CONFIG_DIR=str(conf), HERDR_WORKSPACE_ID="w9", HERDR_PANE_ID="w9:p1",
-                   HERDR_BIN_PATH=str(self.fake),
-                   PATH=os.pathsep.join([str(fake_bin), os.environ["PATH"]]))
+                   HERDR_BIN_PATH=str(self.fake), HOME=str(self.root), USERPROFILE=str(self.root))
+        for key in ("CODEX_HOME", "CLAUDE_CONFIG_DIR", "GROK_HOME", "PI_CODING_AGENT_DIR"):
+            env.pop(key, None)
         completed = subprocess.run([shutil.which("sh"), str(ROOT / "launch.sh")], env=env, capture_output=True, text=True, timeout=30)
         self.assertEqual(completed.returncode, 0, completed.stderr)
         self.assertIn("fixture chat started", completed.stdout)
