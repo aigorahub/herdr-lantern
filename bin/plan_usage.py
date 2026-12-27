@@ -559,7 +559,7 @@ class Collector:
 def cached_snapshot(shared: Path, server: dict) -> dict:
     value = field.read_json(shared / "snapshot.json", {})
     if value.get("server") != server:
-        return {"rows": [], "scan_failed": True}
+        return {"rows": [], "no_reading": True}
     return value
 
 
@@ -597,6 +597,9 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
         lines += [style(line, "33") for line in textwrap.wrap("Herdr scan failed. Plan data is not current.", width)]
     if snapshot.get("preferences_error"):
         lines += [style(line, "33") for line in textwrap.wrap(snapshot["preferences_error"], width)]
+    if snapshot.get("no_reading"):
+        hint = "No reading yet. To get one, run: sh bin/plan-usage collect"
+        return "\n".join(lines + textwrap.wrap(hint, width, break_on_hyphens=False)) + "\n"
     services = {}
     for row in snapshot.get("rows", []):
         name = NAMES.get(row["provider"], field.clean(row["provider"]))

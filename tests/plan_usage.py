@@ -2549,6 +2549,23 @@ with Readout(horizontal=True) as r:
             finally:
                 collector.close()
 
+    def test_refresh_without_a_reading_says_how_to_get_one(self):
+        server = {"key": "server", "lifetime": "two"}
+        with tempfile.TemporaryDirectory() as temporary, \
+                patch.dict(os.environ, {"XDG_STATE_HOME": temporary}), \
+                patch.object(sys, "argv", ["plan-usage", "--state-dir", temporary, "refresh"]), \
+                patch.object(usage.signal, "signal"), \
+                patch.object(runtime, "server_identity", return_value=server):
+            # Never read, then a reading left over from before a server restart.
+            for saved in (None, {"server": dict(server, lifetime="one"), "rows": []}):
+                if saved:
+                    field.write_json(runtime.shared_dir(server) / "snapshot.json", saved)
+                with self.subTest(saved=bool(saved)), patch.object(sys, "stdout", new_callable=io.StringIO) as output:
+                    self.assertEqual(usage.main(), 0)
+                    self.assertIn("No reading yet. To get one, run: sh bin/plan-usage collect", output.getvalue())
+                    self.assertNotIn("Herdr scan failed", output.getvalue())
+                    self.assertNotIn("No open service plans", output.getvalue())
+
     def test_refresh_server_status_timeout_returns_clean_failure(self):
         with tempfile.TemporaryDirectory() as temporary, \
                 patch.object(sys, "argv", ["plan-usage", "--state-dir", temporary, "refresh"]), \
