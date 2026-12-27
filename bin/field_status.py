@@ -411,7 +411,7 @@ def free_gate_id(key: str, important: dict, aliases: dict, gates: dict) -> str:
         number += 1
 
 
-def notes(state_dir: Path) -> dict:
+def notes(state_dir: Path, *, important_set: str | None = None) -> dict:
     data = read_json(state_dir / "field-status-notes.json", {"important": {}, "needs_you": {}, "keep": {}, "done": {}})
     for key in ("important", "needs_you", "review_gates", "review_gate_aliases", "keep", "done"):
         if key not in data:
@@ -433,6 +433,16 @@ def notes(state_dir: Path) -> dict:
             target = free_gate_id(key, important, aliases, gates)
         aliases[key] = target
         important[target] = text
+    # A persisted ID is an edit. A new ID must not take over a gate imported
+    # in this write or a cleared gate that an older session may retry.
+    if important_set is not None and important_set not in data.get("important", {}):
+        for gate, target in aliases.items():
+            if target == important_set:
+                replacement = free_gate_id(gate, important, aliases, {})
+                aliases[gate] = replacement
+                if target in important:
+                    important[replacement] = important.pop(target)
+                break
     return {"important": important,
             **({"review_gate_aliases": aliases} if aliases else {}),
             "needs_you": data.get("needs_you", {}), "keep": data.get("keep", {}),
@@ -1159,20 +1169,21 @@ def reap_plan(field: Field, keep: dict) -> list[tuple[dict, str, str]]:
     return plan
 
 
+def executable(value: str) -> str:
+    name = Path(value).name
+    return name.lower().removesuffix(".exe") if sys.platform == "win32" else name
+
+
 def identities(process: dict) -> set[str]:
     argv = process.get("argv")
     first_arg = argv[0] if isinstance(argv, list) and argv else None
-    return {os.path.normcase(Path(value).name).removesuffix(".exe")
+    return {executable(value)
             for value in (first_arg, process.get("argv0"), process.get("name"))
             if isinstance(value, str) and value}
 
 
 def codex_launcher_matches(process: dict, processes: list[dict], desktop_pane: bool) -> bool:
     import desktop
-
-    def executable(value: str) -> str:
-        name = Path(value).name
-        return name.lower().removesuffix(".exe") if sys.platform == "win32" else name
 
     argv = process.get("argv")
     if (not isinstance(argv, list) or len(argv) < 2 or not all(isinstance(arg, str) for arg in argv)
@@ -1381,10 +1392,10 @@ def main() -> int:
             if args.operation == "set" and not clean(args.text):
                 parser.error("note set requires text")
             with state_lock(state_dir):
-                data = notes(state_dir)
+                key = clean(args.id)
+                data = notes(state_dir, important_set=key if args.kind == "important" and args.operation == "set" else None)
                 group = "needs_you" if args.kind == "needs-you" else (
                     args.kind if args.kind in ("keep", "done") else "important")
-                key = clean(args.id)
                 aliases = data.get("review_gate_aliases", {})
                 if args.kind == "review-gate":
                     if key not in aliases and key in aliases.values():
@@ -1393,31 +1404,14 @@ def main() -> int:
                         aliases[key] = free_gate_id(key, data["important"], aliases, {})
                     # Keep the alias after clear so a retry cannot delete the original Important note.
                     key = aliases.get(key, key)
-                elif args.kind == "important" and args.operation == "set":
-                    important = data["important"]
-                    for gate, target in aliases.items():
-                        if target == key:
-                            replacement = free_gate_id(gate, important, aliases, {})
-                            aliases[gate] = replacement
-                            if key in important:
-                                important[replacement] = important.pop(key)
-                            break
                 if args.operation == "set":
-                    if group in ("keep", "done"):
+                    if group == "keep":
                         rows = read_json(state_dir / "field-status-rows.json", {"rows": []}).get("rows", [])
                         matches = [row for row in rows if isinstance(row, dict) and
-                                   (row.get("pane_id") == key or (group == "keep" and row.get("tab_id") == key))]
-                        shared_tab = group == "keep" and all(row.get("tab_id") == key for row in matches)
-                        if not matches or (len(matches) > 1 and not shared_tab):
+                                   (row.get("pane_id") == key or row.get("tab_id") == key)]
+                        if not matches or (len(matches) > 1 and any(row.get("tab_id") != key for row in matches)):
                             raise ValueError(f"field status row {key!r} unavailable; refresh first")
-                        if group == "done":
-                            if matches[0].get("raw_status") != "done":
-                                raise ValueError("done summary requires a completed agent")
-                            data[group][key] = {"identity": row_identity(matches[0]), "summary": clean(args.text, 180)}
-                        else:
-                            data[group][key] = clean(args.text, 180)
-                    else:
-                        data[group][key] = clean(args.text, 180)
+                    data[group][key] = clean(args.text, 180)
                 else:
                     data[group].pop(key, None)
                 write_json(state_dir / "field-status-notes.json", data)

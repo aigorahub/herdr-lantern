@@ -700,6 +700,20 @@ class FieldStatusTests(unittest.TestCase):
             subprocess.run([*note, "review-gate", "clear", "release"], check=True)
             self.assertEqual(status.notes(state_dir)["important"], {"release": "Deploy today"})
 
+    def test_important_updates_and_clears_a_migrated_gate_by_visible_id(self):
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root)
+            note = [sys.executable, str(BIN / "field_status.py"), "--state-dir", root, "note"]
+            for existing, visible in (({}, "release"), ({"release": "Build ready"}, "release-review")):
+                with self.subTest(visible=visible):
+                    status.write_json(state / "field-status-notes.json",
+                                      {"important": existing, "review_gates": {"release": "Wait for approval"}})
+                    subprocess.run([*note, "needs-you", "set", "other", "Check output"], check=True)
+                    subprocess.run([*note, "important", "set", visible, "Owner approved"], check=True)
+                    self.assertEqual(status.notes(state)["important"], {**existing, visible: "Owner approved"})
+                    subprocess.run([*note, "important", "clear", visible], check=True)
+                    self.assertEqual(status.notes(state)["important"], existing)
+
     def test_unrelated_note_write_keeps_gates_with_taken_important_ids(self):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "field-status-notes.json"
@@ -954,6 +968,12 @@ class FieldStatusTests(unittest.TestCase):
             output = status.render(status.rows_for(*field("done")), data, NOW, False)
             self.assertIn("KEEP\n• Lantern\n  Lantern Home", output)
             self.assertIn("VERIFICATION PENDING", output)
+            rows.append({"pane_id": "review", "tab_id": "other"})
+            status.write_json(state_dir / "field-status-rows.json", {"schema": 1, "rows": rows})
+            proc = subprocess.run([sys.executable, script, "--state-dir", root,
+                                   "note", "keep", "set", "review", "Ambiguous"],
+                                  capture_output=True, text=True, check=False)
+            self.assertNotEqual(proc.returncode, 0)
             proc = subprocess.run([sys.executable, script, "--state-dir", root,
                                    "note", "done", "set", "w2:p1", "Not done"],
                                   capture_output=True, text=True, check=False)
@@ -2952,16 +2972,20 @@ class ReapTests(unittest.TestCase):
         info = {"foreground_processes": [launcher, child]}
         with patch.object(sys, "platform", "win32"), \
                 patch.object(status, "control", return_value={"process_info": info}), \
-                patch.object(desktop.runtime, "process_start", return_value="live-child"), \
+                patch.object(desktop.runtime, "process_start") as start, \
                 patch.object(kata_runtime, "windows_parent", return_value=12) as parent, \
                 patch.object(desktop.runtime, "windows_program", return_value="vendor/codex.exe") as program:
-            for ppid, image, args, expected in (
-                (12, "vendor/codex.exe", ["--no-daemon"], True),
-                (13, "vendor/codex.exe", ["--no-daemon"], False),
-                (12, "worker.exe", ["--no-daemon"], False),
-                (12, "vendor/codex.exe", [], False),
+            stable = ("live-child", "live-child")
+            for ppid, image, args, markers, expected in (
+                (12, "vendor/codex.exe", ["--no-daemon"], stable, True),
+                (12, "vendor/codex.exe", ["--no-daemon"], ("", ""), False),
+                (12, "vendor/codex.exe", ["--no-daemon"], ("live-child", "replacement"), False),
+                (13, "vendor/codex.exe", ["--no-daemon"], stable, False),
+                (12, "worker.exe", ["--no-daemon"], stable, False),
+                (12, "vendor/codex.exe", [], stable, False),
             ):
-                with self.subTest(ppid=ppid, image=image, args=args):
+                with self.subTest(ppid=ppid, image=image, args=args, markers=markers):
+                    start.side_effect = markers
                     parent.return_value, program.return_value = ppid, image
                     child["argv"] = ["codex.exe", *args]
                     self.assertEqual(status.foreground_matches(current, "herdr", "w3:p1", 1), expected)
