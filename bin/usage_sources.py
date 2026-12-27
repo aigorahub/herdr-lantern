@@ -1275,7 +1275,7 @@ def parse_claude(payload: object, observed: float, auth: dict) -> dict:
                 try:
                     ZoneInfo("America/New_York")
                 except ZoneInfoNotFoundError:
-                    needs_tzdata = True
+                    zone, needs_tzdata = timezone.utc, True  # Validate the date without assuming its time zone.
             except ValueError:
                 pass
         if zone is not None:
@@ -1292,9 +1292,9 @@ def parse_claude(payload: object, observed: float, auth: dict) -> dict:
         key = "primary" if session else "secondary" if model is None else "claude-weekly-scoped-" + model.lower()
         windows.append({"id": key, "label": "Session" if session else model + " only" if model else "Weekly",
                         "minutes": 300 if session else 10080, "remaining": round(100 - used, 6),
-                        "reset_at": reset_at, "reset_text": reset_text,
+                        "reset_at": None if needs_tzdata else reset_at, "reset_text": reset_text,
                         "scope": "model" if model else "service"})
-        if needs_tzdata and not session:
+        if needs_tzdata and reset_at is not None and not session:
             windows[-1]["reset_needs_tzdata"] = True
     if not windows:
         raise SourceError("Limits unavailable")

@@ -1978,9 +1978,16 @@ class UsageTests(unittest.TestCase):
             self.assertIn("39% " + note, " ".join(table.split()))
             self.assertIn("0% week left; " + note, " ".join(models.split()))
 
+            for invalid in ("Feb 31 at 4am", "Nov 22 at 4:99am"):
+                with self.subTest(reset=invalid):
+                    malformed = dict(dated, result=dated["result"].replace("Nov 22 at 4am", invalid))
+                    row = dict(sources.parse_claude(malformed, now, auth), state="Measured")
+                    self.assertIn("32% --", " ".join(usage.render({"rows": [row]}, now=now, width=61).split()))
+
             session = "Current session: 12% used · resets Nov 22 at 4am (America/New_York)\n"
             winner = dict(sources.parse_claude(dict(legacy, result=session + legacy["result"]), now, auth),
                           state="Measured")
+            self.assertIsNone(winner["windows"][0]["reset_at"])
             other = dict(sources.parse_claude(dated, now, dict(auth, email="other@example.invalid")), state="Measured")
             output = usage.render({"rows": [winner, other]}, now=now, width=61)
             self.assertIn("18% --", " ".join(output.split()))
