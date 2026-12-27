@@ -223,19 +223,15 @@ helper_list_helpers() {
     _helper_list=
     _helper_cand=
     for _helper_cand in agent devin claude codex grok pi gemini; do
-        if [ "${1:-no}" = yes ]; then
-            [ "$_helper_cand" = gemini ] && continue
-            if [ "$_helper_cand" = agent ] && ! command -v agent >/dev/null 2>&1; then
-                _helper_cand=cursor-agent
-            fi
+        if [ "${1:-no}" = yes ] && [ "$_helper_cand" = gemini ]; then
+            continue
         fi
-        if command -v "$_helper_cand" >/dev/null 2>&1; then
-            if [ -n "$_helper_list" ]; then
-                _helper_list="$_helper_list $_helper_cand"
-            else
-                _helper_list=$_helper_cand
-            fi
+        if ! command -v "$_helper_cand" >/dev/null 2>&1; then
+            [ "${1:-no}" = yes ] && [ "$_helper_cand" = agent ] &&
+                command -v cursor-agent >/dev/null 2>&1 || continue
+            _helper_cand=cursor-agent
         fi
+        _helper_list="${_helper_list:+$_helper_list }$_helper_cand"
     done
     printf '%s' "$_helper_list"
 }

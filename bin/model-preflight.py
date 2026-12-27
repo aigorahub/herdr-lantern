@@ -44,6 +44,9 @@ def fail(message: str) -> None:
 
 def resolve_command(name: str) -> list[str]:
     executable = shutil.which(name)
+    if executable is None and name == "agent":
+        name = "cursor-agent"
+        executable = shutil.which(name)
     if os.name == "nt" and executable is not None:
         suffix = os.path.splitext(executable)[1].lower()
         if suffix not in {".exe", ".com", ".cmd", ".bat"}:

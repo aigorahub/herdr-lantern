@@ -621,17 +621,20 @@ def kata_command(args):
 
 
 def helper_command(config: dict[str, str]) -> tuple[str, str]:
-    candidates = ("agent", "cursor-agent", "devin", "claude", "codex", "grok", "pi")
-    kind = config.get("HELPER_AGENT") or next((name for name in candidates if shutil.which(name)), "")
-    kind = "agent" if kind in {"cursor", "cursor-agent"} else kind
-    if kind not in {"claude", "codex", "grok", "pi", "agent", "devin"}:
+    candidates = ("agent", "devin", "claude", "codex", "grok", "pi")
+    kind = config.get("HELPER_AGENT") or ""
+    if kind in {"cursor", "cursor-agent"}:
+        kind = "agent"
+    if kind and kind not in candidates:
         raise RuntimeError(f"Unsupported helper: {kind}")
-    binary = shutil.which(kind)
-    if kind == "agent" and not binary:
-        binary = shutil.which("cursor-agent")
-    if not binary:
-        raise RuntimeError(f"Helper command is not installed: {kind}")
-    return kind, binary
+    for name in (kind,) if kind else candidates:
+        if binary := shutil.which(name):
+            return name, binary
+    if kind in {"", "agent"} and (binary := shutil.which("cursor-agent")):
+        return "agent", binary
+    if not kind:
+        raise RuntimeError(f"Unsupported helper: {kind}")
+    raise RuntimeError(f"Helper command is not installed: {kind}")
 
 
 def helper_argv(config: dict[str, str], prompt: str) -> list[str]:

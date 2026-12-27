@@ -1009,6 +1009,10 @@ class DesktopTests(unittest.TestCase):
             binary.touch(mode=0o755)
             for config in ({}, {"HELPER_AGENT": "cursor"}):
                 self.assertEqual(desktop.helper_command(config), ("agent", str(binary)))
+            claude = binary.with_name("claude" + binary.suffix)
+            claude.touch(mode=0o755)
+            self.assertEqual(desktop.helper_command({}), ("claude", str(claude)))
+            self.assertEqual(desktop.helper_command({"HELPER_AGENT": "cursor"}), ("agent", str(binary)))
 
     def test_claude_hooks_preserve_local_settings_and_explicit_settings_argument(self):
         with patch.object(desktop, "helper_command", return_value=("claude", "/bin/claude")):

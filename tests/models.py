@@ -122,6 +122,18 @@ class Models(unittest.TestCase):
                 with self.assertRaisesRegex(route.RouteError, "ambiguous"):
                     route.codex_route(phrase)
 
+    def test_cursor_agent_only_catalog(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, PATH=tmp):
+            binary = Path(tmp) / ("cursor-agent.cmd" if os.name == "nt" else "cursor-agent")
+            row = "gpt-5.6-sol-high-fast - GPT Sol"
+            if os.name == "nt":
+                binary.write_text(f'@echo off\nif "%1"=="--list-models" echo {row}\n')
+            else:
+                binary.write_text(f'#!/bin/sh\n[ "$1" = --list-models ] && echo "{row}"\n')
+                binary.chmod(0o755)
+            self.assertEqual(route.cursor_route("default")["model"], "gpt-5.6-sol-high-fast")
+            self.assertEqual(self.check("cursor", "gpt-5.6-sol-high-fast", "high")[0], 0)
+
     def test_cursor_current_openai_and_grok_ids(self):
         catalog = """Available models
 grok-4.7-high-fast - Grok 4.7 High Fast
