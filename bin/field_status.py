@@ -284,6 +284,7 @@ def rows_for(tabs: list[dict], agents: list[dict], workspaces: list[dict]) -> li
             if not agent:
                 raw_status = "idle"  # A shell is kept, never called done.
             agent_name = agent.get("name") or agent.get("agent") or "shell"
+            agent_identity = clean(agent_name)
             if len(occupants) > 1 and not agent.get("name"):
                 agent_name = f"{agent_name} · {agent.get('pane_id') or occupant_index + 1}"
             rows.append({
@@ -293,6 +294,7 @@ def rows_for(tabs: list[dict], agents: list[dict], workspaces: list[dict]) -> li
                 "workspace": clean(workspace.get("label") or tab.get("workspace_id") or "?"),
                 "tab": clean(tab.get("label") or tab_id),
                 "agent": clean(agent_name),
+                "agent_identity": agent_identity,
                 "raw_status": raw_status,
                 "state_change_seq": agent.get("state_change_seq"),
                 "completion_seq": agent.get("completion_seq"),
@@ -303,12 +305,16 @@ def rows_for(tabs: list[dict], agents: list[dict], workspaces: list[dict]) -> li
     return rows
 
 
+def session_identity(row: dict) -> dict:
+    return {"tab_id": row.get("tab_id"), "terminal_id": row.get("terminal_id"),
+            "agent_session": row.get("agent_session"), "agent": row.get("agent_identity", row.get("agent"))}
+
+
 def reconcile(live: list[dict], previous: dict, now: datetime) -> list[dict]:
     old = {row.get("pane_id"): row for row in previous.get("rows", [])}
     for row in live:
         prior = old.get(row.get("pane_id"), {})
-        same_session = all(row.get(key) == prior.get(key) for key in
-                           ("tab_id", "terminal_id", "agent_session", "agent"))
+        same_session = session_identity(row) == session_identity(prior)
         epoch = prior.get("work_epoch", 0) if same_session else 0
         if not same_session or (row["raw_status"] == "working" and prior.get("raw_status") != "working"):
             epoch += 1
@@ -329,8 +335,9 @@ def acceptance_state(state_dir: Path) -> dict:
 def outcome_token(row: dict, task: dict) -> str:
     # Bind to both the provider turn and the observed work cycle. New task
     # registrations invalidate an outcome even when the provider stays idle.
-    identity = {key: row.get(key) for key in ("tab_id", "pane_id", "terminal_id", "agent_session",
-                "agent", "state_change_seq", "completion_seq", "work_epoch", "session_epoch", "raw_status")}
+    identity = session_identity(row)
+    identity.update({key: row.get(key) for key in ("pane_id", "state_change_seq", "completion_seq",
+                                                  "work_epoch", "session_epoch", "raw_status")})
     if identity["raw_status"] == "idle":
         identity["raw_status"] = "done"  # Legacy Herdr uses idle after someone views the completed turn.
     identity["task"] = task

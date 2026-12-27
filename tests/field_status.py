@@ -752,6 +752,18 @@ class FieldStatusTests(unittest.TestCase):
         status.apply_outcomes(rows, data)
         self.assertEqual(status.section_for(row, {}, ""), "VERIFICATION PENDING")
 
+    def test_second_agent_in_tab_preserves_unnamed_agents_complete_review(self):
+        tabs, agents, workspaces = field("done")
+        agents[-1].pop("name")
+        rows = status.reconcile(status.rows_for(tabs, agents, workspaces), {}, NOW)
+        data = {"tasks": {"w3:p1": {"id": "task"}}, "outcomes": {}}
+        status.apply_outcomes(rows, data)
+        status.record_outcome(rows[-1], data, "task", rows[-1]["outcome_token"], "complete", "proof", "Fixed")
+        agents.append({"tab_id": "review", "pane_id": "w3:p2", "agent": "claude", "agent_status": "working"})
+        shared = status.reconcile(status.rows_for(tabs, agents, workspaces), {"rows": rows}, NOW)
+        status.apply_outcomes(shared, data)
+        self.assertEqual(status.section_for(shared[-2], {}, ""), "DONE")
+
     def test_agent_stopped_with_an_error_waits_for_review_and_cannot_be_complete(self):
         rows = status.reconcile(status.rows_for(*field("error")), {}, NOW)
         row = rows[-1]
