@@ -4,12 +4,6 @@ All notable changes to Lantern, by Elves are documented here.
 
 ## [Unreleased]
 
-### Added
-
-- When you preview which finished helpers to close, Lantern now flags checkouts
-  with uncommitted changes, including untracked files, and says when it could
-  not check.
-
 ## [0.23.0] - 2026-12-16
 
 ### Added
