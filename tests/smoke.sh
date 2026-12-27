@@ -2191,6 +2191,16 @@ if printf '%s\n' "$goals" | grep -q 'draft the invoice'; then
     fail "goals-floor reported an earlier recap"
 fi
 
+printf '%s\n' '❯ Switch tasks' '  recap: Goal: ship invoice export.' \
+    '❯ Update the recap: mention tests' >>"$fake/read.txt"
+goals=$($smoke_python "$root/bin/goals-floor" --herdr "$fake_herdr_arg") || fail "updated goal"
+printf '%s\n' "$goals" | grep -q 'ship invoice export' || fail "prompt replaced the latest recap"
+printf '%s\n' "$goals" | grep -q 'needs_you 0' || fail "superseded recap still needs approval"
+
+printf '%s\n' 'May I merge?' '※ recap: Goal: finish tests.' >>"$fake/read.txt"
+goals=$($smoke_python "$root/bin/goals-floor" --herdr "$fake_herdr_arg") || fail "separate request"
+printf '%s\n' "$goals" | grep -q 'needs_you 1' || fail "missed approval request outside recaps"
+
 printf '%s\n' '{"result":{"agents":[null]}}' >"$fake/list.json"
 if goals=$($smoke_python "$root/bin/goals-floor" --herdr "$fake_herdr_arg"); then
     fail "malformed list reported an empty floor"
