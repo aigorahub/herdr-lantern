@@ -1304,6 +1304,11 @@ run_open || fail "open with a helper.conf should succeed"
 logged 'tab rename w9:t2 home · claude · opus · high' ||
     fail "the chat tab should say which CLI and model it runs"
 reset_open
+printf '%s\n' 'HELPER_EXTRA_ARGS="--effort low"' >>"$open_dir/conf/helper.conf"
+run_open || fail "open with a Claude effort override"
+logged 'tab rename w9:t2 home · claude · opus · low' ||
+    fail "the chat tab should use the last Claude effort flag"
+reset_open
 printf '%s\n' 'HELPER_AGENT="pi"' 'HELPER_PROVIDER="google"' \
     'HELPER_MODEL="gemini-2.5-pro"' >"$open_dir/conf/helper.conf"
 OPEN_CONF_DIR=$open_dir/conf
@@ -2377,14 +2382,20 @@ HELPER_CWD="~"' ' [--model] [gpt-x] [--config] [model_reasoning_effort="high"] [
 argv_is "grok" 'HELPER_AGENT="grok"
 HELPER_MODEL="grok-x"
 HELPER_EFFORT="high"
-HELPER_CWD="~"' ' [--model] [grok-x] [--reasoning-effort] [high] [--no-subagents]'
+HELPER_EXTRA_ARGS="--reasoning-effort low"
+HELPER_CWD="~"' ' [--model] [grok-x] [--reasoning-effort] [high] [--no-subagents] [--reasoning-effort] [low]'
+grep -qF 'This chat runs grok · grok-x · low' "$argv_dir/state/workdir/AGENTS.md" ||
+    fail "chat identity should use the last Grok effort flag"
 
 # Pi: provider before model (pi's own option order), effort is --thinking.
 argv_is "pi" 'HELPER_AGENT="pi"
 HELPER_PROVIDER="anthropic"
 HELPER_MODEL="claude-sonnet-4"
 HELPER_EFFORT="high"
-HELPER_CWD="~"' ' [--provider] [anthropic] [--model] [claude-sonnet-4] [--thinking] [high]'
+HELPER_EXTRA_ARGS="--thinking low"
+HELPER_CWD="~"' ' [--provider] [anthropic] [--model] [claude-sonnet-4] [--thinking] [high] [--thinking] [low]'
+grep -qF 'This chat runs pi · anthropic/claude-sonnet-4 · low' "$argv_dir/state/workdir/AGENTS.md" ||
+    fail "chat identity should use the last Pi effort flag"
 
 argv_is "pi model only" 'HELPER_AGENT="pi"
 HELPER_MODEL="m"

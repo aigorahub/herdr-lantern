@@ -524,6 +524,15 @@ helper_effective_model() {
     helper_effective_flag model "$1" "$2"
 }
 
+helper_effective_effort() {
+    case $1 in
+    claude) helper_effective_flag effort "$2" "$3" ;;
+    grok) helper_effective_flag reasoning-effort "$2" "$3" ;;
+    pi) helper_effective_flag thinking "$2" "$3" ;;
+    *) printf '%s' "$2" ;;
+    esac
+}
+
 helper_version_is_xyz() {
     # True when $1 is exactly three dot-separated numbers. The dot count
     # is checked as a shape first, because cut passes a line through whole
