@@ -2818,6 +2818,11 @@ class ReapTests(unittest.TestCase):
             terminals["t6"] = {"address": "t6", "state": "live", "parent": "t2"}
             for pane, directory in (checkouts or {}).items():
                 terminals[panes[pane]]["cwd"] = str(directory)
+            if scenario == "preview":
+                terminals["t1"]["cwd"] = str(state / "missing")
+                shared = terminals[panes["shared"]]
+                shared["foreground"]["cwd"] = shared["cwd"]
+                shared["cwd"] = str(checkouts["clean"])
             if scenario == "wrapper":
                 terminals["t1"]["foreground"].update(
                     name="zsh", argv=["/bin/zsh", "-ic", '"$@"; exec "$0" -i', "/bin/zsh", "codex", "--no-daemon"])
@@ -2906,12 +2911,14 @@ class ReapTests(unittest.TestCase):
             tracked.touch()
             subprocess.run(["git", "add", "tracked"], cwd=tracked.parent, check=True)
             subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.org",
-                            "commit", "-qm", "fixture"], cwd=tracked.parent, check=True)
+                            "commit", "--no-gpg-sign", "-qm", "fixture"], cwd=tracked.parent, check=True)
             tracked.write_text("edited", encoding="utf-8")
             (checkouts["untracked"] / "new").touch()
             checkouts["shared"] = tracked.parent / "subdir"
             checkouts["shared"].mkdir()
-            with patch.object(subprocess, "run", wraps=subprocess.run) as calls:
+            with patch.dict(os.environ, GIT_DIR=str(checkouts["clean"] / ".git"),
+                            GIT_WORK_TREE=str(checkouts["clean"])), \
+                    patch.object(subprocess, "run", wraps=subprocess.run) as calls:
                 reply, closes = self.desktop_reap("preview", ("reap",), checkouts)
             self.assertEqual(reply.returncode, 0, reply.stderr)
             self.assertEqual(closes, [])

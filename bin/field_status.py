@@ -17,7 +17,7 @@ import tempfile
 import textwrap
 import threading
 import time
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import TYPE_CHECKING, NamedTuple, Optional
@@ -1113,7 +1113,9 @@ def reap_plan(field: Field, keep: dict) -> list[tuple[dict, str, str]]:
     plan = []
     for row in field.rows:
         if row["has_agent"]:
-            reason = reap_skip_reason(row, agents.get(row["pane_id"], {}), field, keep, children)
+            agent = agents.get(row["pane_id"], {})
+            reason = reap_skip_reason(row, agent, field, keep, children)
+            row = dict(row, cwd=agent.get("foreground_cwd") or agent.get("cwd"))
             plan.append((row, "skip" if reason else "close", reason))
     return plan
 
@@ -1212,15 +1214,19 @@ def checkout_hint(cwd: object, timeout: float, hints: dict[str, str]) -> str:
     if cwd in hints:
         return hints[cwd]
     root = cwd
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
     try:
-        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=cwd,
+        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=cwd, env=env,
                              capture_output=True, check=True, timeout=timeout)
         root = os.fsdecode(top.stdout.removesuffix(b"\n"))
         if root not in hints:
-            changes = subprocess.run(["git", "--no-optional-locks", "status", "--porcelain",
-                                      "--untracked-files=normal"], cwd=root,
+            changes = subprocess.run(["git", "--no-optional-locks", "-c", "core.fsmonitor=false",
+                                      "status", "--porcelain", "--untracked-files=normal"], cwd=root, env=env,
                                      capture_output=True, check=True, timeout=timeout)
-            hints[root] = ": uncommitted changes in checkout" if changes.stdout else ""
+            if changes.stdout:
+                hints[root] = ": uncommitted changes in checkout"
+            else:
+                hints[root] = unavailable if changes.stderr else ""
     except (OSError, ValueError, subprocess.SubprocessError):
         hints[root] = unavailable
     hints[cwd] = hints[root]
@@ -1231,6 +1237,7 @@ def reap(state_dir: Path, binary: str, timeout: float, panes: list[str], yes: bo
     with state_lock(state_dir):
         field = live_field(state_dir, binary, timeout, datetime.now(timezone.utc))
         plan = reap_plan(field, notes(state_dir)["keep"])
+    with state_lock(state_dir) if yes else nullcontext():
         warning = machine_warning(field.rows)
         if warning:
             print(warning)
@@ -1238,7 +1245,6 @@ def reap(state_dir: Path, binary: str, timeout: float, panes: list[str], yes: bo
         print(f"finished agents open: {finished}")
 
         requested = dict.fromkeys(panes)
-        directories = {agent.get("pane_id"): agent.get("cwd") for agent in field.agents}
         hints = {}
         listed_panes = set()
         failed = False
@@ -1249,7 +1255,7 @@ def reap(state_dir: Path, binary: str, timeout: float, panes: list[str], yes: bo
             if verdict == "skip":
                 print(f"skipped {pane if pane in requested else label}: {reason}")
             elif not yes or (requested and pane not in requested):
-                hint = checkout_hint(directories.get(pane), timeout, hints)
+                hint = checkout_hint(row["cwd"], timeout, hints) if not yes else ""
                 print(f"would close {label}{hint}")
             else:
                 try:
