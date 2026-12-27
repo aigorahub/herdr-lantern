@@ -2898,12 +2898,15 @@ class ReapTests(unittest.TestCase):
 
     def test_reap_only_accepts_node_launching_codex_alongside_native_codex(self):
         import desktop
+        import kata_runtime
 
         run, data, update, closed = self.legacy(self.eligible)
         processes = data["foreground"]["w1:p1"]
         launcher = {"pid": 12, "name": "node"}
         processes.insert(0, launcher)
         with patch.object(desktop.runtime, "child_pids", side_effect=lambda pid: {11} if pid == 12 else set()), \
+                patch.object(kata_runtime, "windows_parent", side_effect=lambda pid: 12 if pid == 11 else None), \
+                patch.object(desktop.runtime, "windows_program", return_value="vendor/codex.exe"), \
                 patch.object(desktop.runtime, "process_start", return_value="live-child"), \
                 patch.object(desktop, "process_argv", return_value=["/opt/vendor/codex"]):
             for argv, pid in ((["node", "worker.js", "/bin/codex"], 11), (["node", "/repo/codex.js"], 13)):
@@ -2919,6 +2922,30 @@ class ReapTests(unittest.TestCase):
             reply = run("reap", "--yes", in_process=True)
         self.assertEqual(reply.returncode, 0, reply.stderr)
         self.assertEqual(closed.read_text(encoding="utf-8").splitlines(), ["w1:p1"])
+
+    def test_windows_reap_requires_the_listed_codex_child_and_forwarded_arguments(self):
+        import desktop
+        import kata_runtime
+
+        current = status.Field([], field("done")[1], "", "", None)
+        launcher = dict(pid=12, name="node.exe", argv=["node.exe", "npm/codex.js", "--no-daemon"])
+        child = dict(pid=11, name="codex.exe", argv=["codex.exe", "--no-daemon"])
+        info = {"foreground_processes": [launcher, child]}
+        with patch.object(sys, "platform", "win32"), \
+                patch.object(status, "control", return_value={"process_info": info}), \
+                patch.object(desktop.runtime, "process_start", return_value="live-child"), \
+                patch.object(kata_runtime, "windows_parent", return_value=12) as parent, \
+                patch.object(desktop.runtime, "windows_program", return_value="vendor/codex.exe") as program:
+            for ppid, image, args, expected in (
+                (12, "vendor/codex.exe", ["--no-daemon"], True),
+                (13, "vendor/codex.exe", ["--no-daemon"], False),
+                (12, "worker.exe", ["--no-daemon"], False),
+                (12, "vendor/codex.exe", [], False),
+            ):
+                with self.subTest(ppid=ppid, image=image, args=args):
+                    parent.return_value, program.return_value = ppid, image
+                    child["argv"] = ["codex.exe", *args]
+                    self.assertEqual(status.foreground_matches(current, "herdr", "w3:p1", 1), expected)
 
     def test_reap_yes_skips_a_pane_that_changed_since_listing(self):
         run, data, update, closed = self.legacy(self.eligible)
@@ -3008,8 +3035,9 @@ class ReapTests(unittest.TestCase):
                         desktop.runtime, "child_pids", side_effect=lambda pid: children if pid == parent else set()))
                     processes.enter_context(patch.object(
                         desktop.runtime, "process_start", side_effect=lambda pid: "live-child" if pid == 200 else ""))
+                    child_args = [child] if scenario == "npm-missing-arg" else [child, "--no-daemon"]
                     processes.enter_context(patch.object(
-                        desktop, "process_argv", side_effect=lambda pid: [child, "--no-daemon"] if pid == 200 else None))
+                        desktop, "process_argv", side_effect=lambda pid: child_args if pid == 200 else None))
                 for pane in panes:
                     self.reviewed(run, state, pane, "complete")
                 if scenario == "pending":
@@ -3027,6 +3055,7 @@ class ReapTests(unittest.TestCase):
             ("npm", 0, ["target"], "closed target "),
             ("npm-alone", 0, [], "foreground is not the agent"),
             ("npm-other", 0, [], "foreground is not the agent"),
+            ("npm-missing-arg", 0, [], "foreground is not the agent"),
             ("cursor", 0, ["target"], "closed target "),
             ("moved", 0, [], "changed since listing"),
             ("missing-spaces", 1, ["next"], "failed target "),

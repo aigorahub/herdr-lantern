@@ -1170,19 +1170,43 @@ def identities(process: dict) -> set[str]:
 def codex_launcher_matches(process: dict, processes: list[dict], desktop_pane: bool) -> bool:
     import desktop
 
+    def executable(value: str) -> str:
+        name = Path(value).name
+        return name.lower().removesuffix(".exe") if sys.platform == "win32" else name
+
     argv = process.get("argv")
     if (not isinstance(argv, list) or len(argv) < 2 or not all(isinstance(arg, str) for arg in argv)
-            or Path(argv[0]).name != "node" or Path(argv[1]).name not in {"codex", "codex.js"}):
+            or executable(argv[0]) != "node" or os.path.normcase(Path(argv[1]).name) not in {"codex", "codex.js"}):
         return False
 
     def native_codex(args: list[str]) -> bool:
-        return Path(args[0]).name == "codex" and args[1:] == argv[2:]
+        return executable(args[0]) == "codex" and args[1:] == argv[2:]
 
     # Desktop reports only the launcher. Legacy must report the same child we verify.
     if desktop_pane:
         return desktop.matching_child(process.get("pid"), native_codex) is not None
-    listed = {p["pid"] for p in processes if type(p.get("pid")) is int and identities(p) == {"codex"}}
-    return bool(listed) and desktop.matching_child(process.get("pid"), native_codex) in listed
+    parent = process.get("pid")
+    listed = [p for p in processes if identities(p) == {"codex"}]
+    if sys.platform != "win32":
+        pids = {p["pid"] for p in listed if type(p.get("pid")) is int}
+        return bool(pids) and desktop.matching_child(parent, native_codex) in pids
+
+    # Windows cannot read live argv. Bind Herdr's listed arguments to one verified child.
+    from kata_runtime import windows_parent
+
+    if len(listed) != 1 or type(parent) is not int or parent <= 0:
+        return False
+    pid, args = listed[0].get("pid"), listed[0].get("argv")
+    if (type(pid) is not int or pid <= 0 or pid == parent or not isinstance(args, list)
+            or not args or not isinstance(args[0], str) or not native_codex(args)):
+        return False
+    try:
+        start = desktop.runtime.process_start(pid)
+        return (bool(start) and windows_parent(pid) == parent
+                and executable(desktop.runtime.windows_program(pid)) == "codex"
+                and desktop.runtime.process_start(pid) == start)
+    except (OSError, RuntimeError, ValueError, OverflowError):
+        return False
 
 
 def foreground_matches(field: Field, binary: str, pane: str, timeout: float) -> bool:
