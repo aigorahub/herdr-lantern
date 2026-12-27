@@ -560,13 +560,15 @@ def done_summary(row: dict, note_data: dict) -> str:
 
 
 def append_note_section(lines: list[str], title: str, actions: dict, shade: str,
-                        width: int, colors: bool, extra=(), columns=88) -> None:
+                        colors: bool, extra=(), columns=88) -> None:
     lines.append(color(title, shade, colors))
     if not actions and not extra:
         lines.append("• None")
     for action in actions.values():
-        lines.extend(textwrap.wrap("• " + clean(action, 180), width=width,
-                                   subsequent_indent="  ", break_long_words=False))
+        prefix = "• "
+        for part in wrap_cells(clean(action, 180), max(2, columns - 2)):
+            lines.append(prefix + part)
+            prefix = "  "
     lines.extend(fit_cells("• " + row, columns) for row in extra or ())
     lines.append("")
 
@@ -602,8 +604,8 @@ def render(rows: list[dict], note_data: dict, now: datetime, colors: bool = True
     lines.append("")
     important = dict(note_data.get("important", {}))
     important.update(enumerate(alerts))
-    append_note_section(lines, "IMPORTANT", important, "red", width, colors)
-    append_note_section(lines, "NEEDS YOU", note_data.get("needs_you", {}), "purple", width, colors, inbox, columns)
+    append_note_section(lines, "IMPORTANT", important, "red", colors, columns=columns)
+    append_note_section(lines, "NEEDS YOU", note_data.get("needs_you", {}), "purple", colors, inbox, columns)
     if schedules is not None:
         lines.append(color("SCHEDULES", "blue", colors))
         if not schedules:

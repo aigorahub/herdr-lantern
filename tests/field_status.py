@@ -382,6 +382,18 @@ class FieldStatusTests(unittest.TestCase):
         self.assertIn("VERIFICATION PENDING\n• Plugin Update\n  Review\n  Outcome not yet verified", output)
         self.assertIn("• Choose whether to merge", output)
         self.assertIn("  update", output)
+        from terminal_readout import page
+
+        note = "本番環境のリリース前に次の変更内容を確認してください：承認不要"
+        for columns in (40, 30):
+            output = status.render([], {"needs_you": {"x": note}, "important": {"x": note}},
+                                   NOW, False, width=columns)
+            visible, _ = page(output, 0, columns, 40)
+            for title in ("IMPORTANT", "NEEDS YOU"):
+                with self.subTest(columns=columns, title=title):
+                    section = visible.split(title + "\n")[1].split("\n\n")[0].splitlines()
+                    self.assertTrue(section[0].startswith("• "))
+                    self.assertEqual("".join(line[2:] for line in section), note)
         with patch.dict(os.environ, {"LANTERN_VIEW_SCOPE": "local"}):
             local = status.render(rows, {}, NOW, False, width=38).splitlines()[0]
         self.assertTrue(local.startswith("LOCAL FIELD STATUS"))
