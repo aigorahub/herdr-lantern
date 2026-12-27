@@ -1263,7 +1263,7 @@ def tab_copy_command(args: list[str]) -> dict:
     state = state_dir()
     if action == "status":
         return tab_copy.tab_copy_status(state, run, APP)
-    # Keep layout changes from racing with open while it arranges panes.
+    # Serialize tab-copy changes with each other and with open while it arranges panes.
     lock = runtime.FileLock(state / "open.lock")
     try:
         if not lock.acquire():

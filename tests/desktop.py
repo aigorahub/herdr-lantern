@@ -1539,7 +1539,7 @@ bad process information
                 desktop.ensure_views(home.record, home.state)
             self.assertEqual(home.mutations(), [])
 
-    def test_open_home_preserves_relative_state_config_and_notices_on_launch_and_reuse(self):
+    def test_open_home_preserves_layout_on_first_open_and_reuse(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.addCleanup(os.chdir, Path.cwd())
@@ -1555,7 +1555,8 @@ bad process information
             with self.subTest(reused=reused):
                 state = Path.cwd() / ("reuse" if reused else "new")
                 state.mkdir()
-                (state / "home.json").write_text(json.dumps({"terminal": "t1", "helper_binary": "codex"}))
+                if reused:
+                    (state / "home.json").write_text(json.dumps({"terminal": "t1", "helper_binary": "codex"}))
                 terminals = [{"address": "t1", "state": "live", "foreground": {"name": "codex"}}] if reused else []
                 with patch.dict(os.environ, {"LANTERN_DESKTOP_STATE_DIR": state.name,
                                              "LANTERN_CONFIG_DIR": "./desktop-config",
@@ -1755,6 +1756,9 @@ export default class TerminalsBar extends View {
                         return {"ok": True}
                     raise AssertionError(command)
 
+                if start_layout == "main":
+                    status = desktop.tab_copy.tab_copy_status(state, fake_run, desktop.APP, home=home)
+                    self.assertFalse(status["enabled"])
                 result = desktop.tab_copy.enable_tab_copy(state, fake_run, fake_app, desktop.APP, home=home)
                 self.assertEqual(result["status"], "enabled")
                 if start_layout == "main":
