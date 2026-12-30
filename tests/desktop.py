@@ -1706,27 +1706,37 @@ bad process information
                 desktop.ensure_views(home.record, home.state)
             self.assertEqual(home.mutations(), [])
 
-    def test_open_home_preserves_relative_state_config_and_notices_on_launch_and_reuse(self):
+    def test_open_home_preserves_layout_on_first_open_and_reuse(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.addCleanup(os.chdir, Path.cwd())
         os.chdir(Path(tmp.name).resolve())
         notice = ["Field Status in t2 runs older Lantern code"]
+        home = Path.cwd() / "herdr-app"
+        self.seed_herdr_app_home(home)
+
+        def fake_run(argv):
+            return '{"layout": "main"}' if argv == [desktop.APP, "status"] else '{"spaces": []}'
+
         for reused in (False, True):
             with self.subTest(reused=reused):
                 state = Path.cwd() / ("reuse" if reused else "new")
                 state.mkdir()
-                (state / "home.json").write_text(json.dumps({"terminal": "t1", "helper_binary": "codex"}))
+                if reused:
+                    (state / "home.json").write_text(json.dumps({"terminal": "t1", "helper_binary": "codex"}))
                 terminals = [{"address": "t1", "state": "live", "foreground": {"name": "codex"}}] if reused else []
                 with patch.dict(os.environ, {"LANTERN_DESKTOP_STATE_DIR": state.name,
-                                             "LANTERN_CONFIG_DIR": "./desktop-config"}), \
-                        patch.object(desktop, "run", return_value='{"spaces": []}'), \
+                                             "LANTERN_CONFIG_DIR": "./desktop-config",
+                                             "HERDR_APP_HOME": str(home)}), \
+                        patch.object(desktop, "run", side_effect=fake_run), \
                         patch.object(desktop, "core_calls", return_value=[{"terminals": terminals}]), \
                         patch.object(desktop, "app", return_value={"terminal": "t1"}) as app, \
                         patch.object(desktop, "helper_command", return_value=("codex", "codex")), \
                         patch.object(desktop, "helper_argv", return_value=["codex"]), \
-                        patch.object(desktop, "ensure_views", return_value=notice) as views:
+                        patch.object(desktop, "ensure_views", return_value=notice.copy()) as views:
                     result = desktop.open_home()
+                for call in app.call_args_list:
+                    self.assertNotIn(call.args[0], {"mod.clone", "layout.clone", "layout.switch"})
                 config = Path.cwd() / "desktop-config"
                 self.assertEqual(views.call_args.args[0]["config"], str(config))
                 self.assertEqual(views.call_args.args[1], state)
@@ -1914,6 +1924,12 @@ export default class TerminalsBar extends View {
                         return {"ok": True}
                     raise AssertionError(command)
 
+                if start_layout == "main":
+                    with patch.dict(os.environ, HERDR_APP_HOME=str(home), LANTERN_DESKTOP_STATE_DIR=str(state)), \
+                            patch.multiple(desktop, run=fake_run, app=fake_app):
+                        status = desktop.tab_copy_command([])
+                    self.assertEqual(calls, [])
+                    self.assertFalse(status["enabled"])
                 result = desktop.tab_copy.enable_tab_copy(state, fake_run, fake_app, desktop.APP, home=home)
                 self.assertEqual(result["status"], "enabled")
                 if start_layout == "main":
@@ -1945,8 +1961,6 @@ export default class TerminalsBar extends View {
                 for rel, before in shipped_snapshots.items():
                     self.assertEqual((home / rel).read_text(encoding="utf-8"), before, rel)
                 self.assertEqual((reverted["active_layout"], active["layout"]), (start_layout, start_layout))
-                self.assertEqual(desktop.tab_copy.auto_enable_tab_copy(state, fake_run, fake_app, desktop.APP, home=home), [])
-                self.assertEqual(active["layout"], start_layout)
 
                 reenabled = desktop.tab_copy.enable_tab_copy(state, fake_run, fake_app, desktop.APP, home=home)
                 self.assertIn(reenabled["status"], {"enabled", "already_enabled"})
@@ -1963,8 +1977,8 @@ export default class TerminalsBar extends View {
                     status = desktop.tab_copy.tab_copy_status(state, fake_run, desktop.APP, home=home)
                     self.assertFalse(status["enabled"])
                     self.assertEqual(status["original_layout"], "main")
-                    notices = desktop.tab_copy.auto_enable_tab_copy(state, fake_run, self.fail, desktop.APP, home=home)
-                    self.assertTrue(notices)
+                    with self.assertRaises(desktop.tab_copy.TabCopyUnsupported):
+                        desktop.tab_copy.enable_tab_copy(state, fake_run, self.fail, desktop.APP, home=home)
                     desktop.tab_copy.revert_tab_copy(state, fake_app, home=home, run_fn=fake_run, app_bin=desktop.APP)
                     self.assertEqual(active["layout"], "main")
                     active["layout"] = reenabled["active_layout"]
@@ -1996,8 +2010,8 @@ export default class TerminalsBar extends View {
                                 tabs.write_text(two, encoding="utf-8")
                             desktop.field.write_json(state / "tab-copy.json", latest)
                             active["layout"] = reenabled["active_layout"]
-                            notices = desktop.tab_copy.auto_enable_tab_copy(state, fake_run, self.fail, desktop.APP, home)
-                            self.assertTrue(notices)
+                            with self.assertRaises(desktop.tab_copy.TabCopyUnsupported):
+                                desktop.tab_copy.enable_tab_copy(state, fake_run, self.fail, desktop.APP, home)
                             status = desktop.tab_copy.tab_copy_status(state, fake_run, desktop.APP, home)
                             self.assertFalse(status["enabled"])
                             self.assertEqual(status["original_layout"], "main")
@@ -2167,7 +2181,6 @@ export default class Menu extends View {
             self.assertEqual(status["revert_command"], "herdr-app do layout.switch --name main")
             enabled = desktop.tab_copy.enable_tab_copy(state, fake_run, self.fail, desktop.APP, home=home)
             self.assertEqual(enabled["status"], "already_enabled")
-            self.assertEqual(desktop.tab_copy.auto_enable_tab_copy(state, fake_run, self.fail, desktop.APP, home=home), [])
 
     def test_tab_copy_patches_braced_tab_case_with_preamble(self):
         source = """import { View, div } from "gpui-kit";
@@ -2204,16 +2217,6 @@ export default class Menu extends View {
         self.assertIn("const address = tabAddress(tg.id);", patched)
         self.assertIn('"Copy terminal ID"', patched)
         self.assertEqual(desktop.tab_copy.patch_menu_js(patched), patched)
-
-    def test_tab_copy_open_reports_a_desktop_timeout_as_a_notice(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            home = Path(tmp)
-            self.seed_herdr_app_home(home)
-            def timeout(argv):
-                raise subprocess.TimeoutExpired(argv, 15)
-            notices = desktop.tab_copy.auto_enable_tab_copy(home / "state", timeout, self.fail,
-                                                            desktop.APP, home=home)
-            self.assertEqual(len(notices), 1)
 
     @unittest.skipUnless(shutil.which("herdr-app") and (Path.home() / ".config/herdr-app/mods/menu/main.js").is_file(),
                          "Installed Herdr desktop mods required")
