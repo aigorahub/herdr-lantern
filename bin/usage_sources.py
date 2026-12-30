@@ -40,6 +40,7 @@ CODEXBAR_PLATFORM = "CodexBar has no build for this system"
 DEPENDENCY_STATES = (CODEXBAR_MISSING, CODEXBAR_SETTING, CODEXBAR_WINDOWS, CODEXBAR_PLATFORM)
 FUGU_KEY_MISSING = "Sakana API key missing"
 NEEDS_PYTHON = "Needs Python 3.11 or newer"
+RESET_NEEDS_TZDATA = "Reset time needs the tzdata Python package"
 NPM_CMD_PATH = "npm's claude.cmd can't run from a path with & ^ % or !; pin claude.exe or move npm"
 AUTO_INSTALL_LOCK = threading.Lock()
 AUTO_INSTALL_TRIED: set[str] = set()
@@ -1262,11 +1263,23 @@ def parse_claude(payload: object, observed: float, auth: dict) -> dict:
         model = None if session or match[2].lower() == "all models" else match[2]
         reset_text = (match[4] or "").strip()
         reset_at = None
+        zone = None
+        needs_tzdata = False
         dated = re.fullmatch(r"([A-Za-z]{3}) (\d{1,2}) at (\d{1,2})(?::(\d{2}))?(am|pm) \(([^)]+)\)", reset_text)
         if dated and 1 <= int(dated[3]) <= 12:
+            from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
             try:
-                from zoneinfo import ZoneInfo
                 zone = ZoneInfo(dated[6])
+            except ZoneInfoNotFoundError:
+                # An unknown zone name raises the same error as a missing database.
+                try:
+                    ZoneInfo("America/New_York")
+                except ZoneInfoNotFoundError:
+                    zone, needs_tzdata = timezone.utc, True  # Validate the date without assuming its time zone.
+            except ValueError:
+                pass
+        if zone is not None:
+            try:
                 current = datetime.fromtimestamp(observed, zone)
                 hour = int(dated[3]) % 12 + (12 if dated[5] == "pm" else 0)
                 reset = datetime.strptime(f"{current.year} {dated[1]} {dated[2]}", "%Y %b %d").replace(
@@ -1279,8 +1292,10 @@ def parse_claude(payload: object, observed: float, auth: dict) -> dict:
         key = "primary" if session else "secondary" if model is None else "claude-weekly-scoped-" + model.lower()
         windows.append({"id": key, "label": "Session" if session else model + " only" if model else "Weekly",
                         "minutes": 300 if session else 10080, "remaining": round(100 - used, 6),
-                        "reset_at": reset_at, "reset_text": reset_text,
+                        "reset_at": None if needs_tzdata else reset_at, "reset_text": reset_text,
                         "scope": "model" if model else "service"})
+        if needs_tzdata and reset_at is not None and not session:
+            windows[-1]["reset_needs_tzdata"] = True
     if not windows:
         raise SourceError("Limits unavailable")
     return {"account": runtime.digest(["claude", auth["email"].lower(), auth.get("orgId") or ""]),

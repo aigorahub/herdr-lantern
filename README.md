@@ -616,7 +616,8 @@ Native Codex, Claude, Antigravity, and open Fugu tabs require a readable
 process environment. On Windows, Lantern reads it only from 64-bit agents that
 run as the same user. It finds each agent's home the way the agent does: Codex
 from the Windows profile folder, Claude from `USERPROFILE`. Claude's reset
-time there needs Python's `tzdata` package; without it the reset shows `--`. The configured
+time there needs Python's `tzdata` package. If it is missing, the Week
+resets column says `Reset time needs the tzdata Python package`. The configured
 Fugu profile read does not require a process environment.
 A pinned npm `claude.cmd` in a folder whose path has `&`, `^`, `%`, or `!` is
 refused with a message: npm's own launcher can't run there.

@@ -16,6 +16,8 @@ All notable changes to Lantern, by Elves are documented here.
 
 ### Fixed
 
+- When Python's time zone data is missing on Windows, Plan Usage now says
+  Claude's reset time needs the `tzdata` Python package (#128).
 - `codex-headless` sends the prompt to Codex as UTF-8 and reads it from
   standard input as UTF-8. Under a Windows code page, a character such as `→`
   crashed the run and blocked its job name, and `é` arrived as a wrong byte
