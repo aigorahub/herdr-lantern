@@ -768,18 +768,12 @@ def tab_copy_status(state: Path, run_fn: Callable[[list[str]], str], app_bin: st
 
 def enable_tab_copy(state: Path, run_fn: Callable[[list[str]], str],
                     app_fn: Callable[..., dict], app_bin: str,
-                    home: Path | None = None, *, auto: bool = False) -> dict | None:
+                    home: Path | None = None) -> dict:
     home = home or app_home()
-    if auto and not (home / "layouts").is_dir():
-        return None
     record = field.read_json(state / "tab-copy.json", {})
-    if auto and record.get("disabled"):
-        return {"status": "disabled"}
 
     status = read_app_status(run_fn, app_bin)
     if status is None:
-        if auto:
-            return None
         raise RuntimeError("Herdr desktop status did not report an active layout")
 
     active_layout = status["layout"]
@@ -792,7 +786,7 @@ def enable_tab_copy(state: Path, run_fn: Callable[[list[str]], str],
     installed = _installation(active_layout, source_tab_mod, tab_js, source_menu_mod, menu_js,
                               shipped_layouts, shipped_mods)
     if installed == "enabled":
-        if record.get("disabled") and not auto:
+        if record.get("disabled"):
             record["disabled"] = False
             field.write_json(state / "tab-copy.json", record)
         original = _original(record, active_layout, source_tab_mod, source_menu_mod, tree)
@@ -936,18 +930,3 @@ def revert_tab_copy(state: Path, app_fn: Callable[..., dict],
     record["disabled"] = True
     field.write_json(state / "tab-copy.json", record)
     return {"status": "reverted", "active_layout": target, "disabled": True}
-
-
-def auto_enable_tab_copy(state: Path, run_fn: Callable[[list[str]], str],
-                         app_fn: Callable[..., dict], app_bin: str,
-                         home: Path | None = None) -> list[str]:
-    home = home or app_home()
-    try:
-        enable_tab_copy(state, run_fn, app_fn, app_bin, home=home, auto=True)
-        return []
-    except TabCopyUnsupported as exc:
-        if "has no tabs block" in str(exc):
-            return []
-        return [f"Tab terminal ID copy was skipped: {exc}"]
-    except (RuntimeError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
-        return [f"Tab terminal ID copy was not applied: {field.clean(exc, 240)}"]
