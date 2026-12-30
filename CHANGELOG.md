@@ -17,6 +17,11 @@ All notable changes to Lantern, by Elves are documented here.
   restores the original layout. `lantern-app tab-copy` with no action now shows
   the status instead of enabling the copy (#129).
 
+### Fixed
+
+- When Python's time zone data is missing on Windows, Plan Usage now says
+  Claude's reset time needs the `tzdata` Python package (#128).
+
 ## [0.23.0] - 2026-12-16
 
 ### Added
