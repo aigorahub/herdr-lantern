@@ -284,11 +284,19 @@ def main(argv: Sequence[str] | None = None) -> int:
     prompt = args.prompt
     if prompt is None:
         # Windows decodes a pipe with the ANSI code page unless told otherwise.
-        sys.stdin.reconfigure(encoding="utf-8", errors="strict")
+        if hasattr(sys.stdin, "reconfigure"):
+            sys.stdin.reconfigure(encoding="utf-8", errors="strict")
         try:
             prompt = sys.stdin.read()
         except UnicodeDecodeError:
             print("codex-headless: the prompt on stdin is not UTF-8", file=sys.stderr)
+            return 2
+    elif os.name == "posix" and re.search(r"[\udc80-\udcff]", prompt):
+        # In an ASCII locale, Python preserves non-ASCII argv bytes as surrogate escapes.
+        try:
+            prompt = os.fsencode(prompt).decode("utf-8")
+        except UnicodeError:
+            print("codex-headless: the prompt argument is not UTF-8", file=sys.stderr)
             return 2
     try:
         report = run_job(

@@ -332,16 +332,21 @@ t.jobs.run_job = functools.partial(
     t.jobs.run_job, route_module=t.route_module(), checker_module=t.checker_module(),
     resolver=lambda command: [sys.executable, "-c", child, command[command.index("-o") + 1]])
 argv = ["research", "--cwd", sys.argv[2], "--state-dir", sys.argv[3], "--job", "one"]
-sys.exit(t.jobs.main(argv + [ascii_prompt.encode().decode("unicode_escape")
-                             for ascii_prompt in sys.argv[4:]]))
+sys.exit(t.jobs.main(argv + sys.argv[4:]))
 """
         # Windows ignores LC_ALL and uses its ANSI code page.
         env = {**os.environ, "LC_ALL": "C", "PYTHONUTF8": "0", "PYTHONCOERCECLOCALE": "0"}
         env.pop("PYTHONIOENCODING", None)
-        escaped = prompt.encode("unicode_escape").decode("ascii")
-        for source, extra, stdin, status in (("argument", [escaped], b"", 0),
-                                             ("stdin", [], prompt.encode("utf-8"), 0),
-                                             ("stdin that is not UTF-8", [], b"caf\xe9", 2)):
+        # POSIX passes raw bytes to the interpreter. Windows passes Unicode.
+        argument = prompt.encode("utf-8") if os.name == "posix" else prompt
+        cases = [
+            ("argument", [argument], b"", 0),
+            ("stdin", [], prompt.encode("utf-8"), 0),
+            ("stdin that is not UTF-8", [], b"caf\xe9", 2),
+        ]
+        if os.name == "posix":
+            cases.append(("argument that is not UTF-8", [b"caf\xe9"], b"", 2))
+        for source, extra, stdin, status in cases:
             with self.subTest(source=source), tempfile.TemporaryDirectory() as root:
                 cwd, state = Path(root) / "repo", Path(root) / "state"
                 cwd.mkdir()
@@ -353,6 +358,9 @@ sys.exit(t.jobs.main(argv + [ascii_prompt.encode().decode("unicode_escape")
                 if status == 0:
                     received = (state / "headless" / "one.md").read_bytes()
                     self.assertIn(prompt.encode("utf-8"), received)
+                else:
+                    self.assertIn(b"UTF-8", done.stderr)
+                    self.assertFalse((state / "headless").exists())
 
     def test_cli_requires_cwd_and_names_the_removed_profile(self):
         cases = (
