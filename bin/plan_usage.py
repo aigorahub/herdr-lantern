@@ -662,6 +662,9 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
         return f"{remaining:g}%" + ("*" if stale else ""), code
 
     def reset_time(resets: set) -> str:
+        # The marker outranks any tied time, and must be found before times are compared.
+        if sources.RESET_NEEDS_TZDATA in resets:
+            return sources.RESET_NEEDS_TZDATA
         if not resets or None in resets or any(value <= now for value in resets):
             return "--"
         if len(resets) > 1:
@@ -722,6 +725,8 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
                 for value in candidates:
                     reset = value.get("reset_at")
                     outdated = row_stale or bool(reset and reset <= now)
+                    if value.get("reset_needs_tzdata"):
+                        reset = sources.RESET_NEEDS_TZDATA
                     previous = selected.get(label)
                     if previous is None or value["remaining"] < previous[0]["remaining"]:
                         selected[label] = (value, outdated, {reset})
@@ -753,6 +758,8 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
                     reset = value.get("reset_at")
                     outdated = (now - row.get("observed_at", 0) >= 120 or row.get("state") != "Measured"
                                 or snapshot.get("scan_failed") or bool(reset and reset <= now))
+                    if value.get("reset_needs_tzdata"):
+                        reset = sources.RESET_NEEDS_TZDATA
                     if old is None or value["remaining"] < old[0]["remaining"]:
                         model_windows[label] = (value, outdated, {reset})
                     elif value["remaining"] == old[0]["remaining"]:
@@ -761,7 +768,9 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
                 stale = stale or outdated
                 left, _ = allowance(value, outdated)
                 reset = reset_time(resets)
-                infos.append(f"Claude {label}: {left} week left; resets {reset}.")
+                if reset != sources.RESET_NEEDS_TZDATA:
+                    reset = f"resets {reset}"
+                infos.append(f"Claude {label}: {left} week left; {reset}.")
         saved = saved_by_service[name]
         stale = stale or bool(saved and saved["stale"])
         if reset_columns:
