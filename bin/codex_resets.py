@@ -161,15 +161,20 @@ def register(args, world: desktop.World, root: Path) -> dict:
             if row["workspace_id"] != args.space:
                 raise Refusal("Team seats must be in the same Herdr space")
             seats[address] = seat_identity(current)
-        # A foreground process can change while the registered terminal still exists.
-        if run and not any(
-                world.terminals.get(address, {}).get("state") == "live"
-                and world.terminals[address]["created_ms"] == identity[0]
-                for address, identity in run["seats"].items()):
+        # A superseded terminal keeps the cap and account pin alive, but only
+        # the current seats can authorize spending. Foreground processes can change.
+        known = run.get("prior_terminals", {})
+        if run:
+            known.update((address, identity[0]) for address, identity in run["seats"].items())
+        live = {address: created for address, created in known.items()
+                if world.terminals.get(address, {}).get("state") == "live"
+                and world.terminals[address]["created_ms"] == created}
+        if run and not live:
             run = {"generation": str(uuid.uuid4())}
         elif run and run.get("team") != str(team):
             raise Refusal("A different team is already registered in this space")
         record = {"server": world.server, "space": args.space, "team": str(team), "lead": args.lead,
+                  "prior_terminals": {address: created for address, created in live.items() if address not in seats},
                   "seats": seats, "account": run.get("account"), "generation": run.get("generation")}
         save_record(path, record)
     return {"outcome": "registered", "space": args.space}
@@ -505,15 +510,32 @@ def settle_pending(world: desktop.World, original: Path, path: Path, ledger: dic
     if run and run["server"]["key"] != world.server["key"]:
         # Another server cannot verify the original assignment.
         return dict(summary(reading, limits), outcome="pending", resume=False)
-    if not run or not same_run(intent, original, run):
-        return close("void", {})
+    seat, stage, boundary, expected = (intent[key] for key in ("seat", "stage", "boundary", "evidence"))
+
+    def observe_only() -> dict:
+        # A replacement can observe recovery on the same account, but it cannot
+        # replay the original key or presume that the debit failed.
+        try:
+            pool_id, pool = active_pool(limits, expected["model"])
+        except Refusal:
+            return dict(response(intent, reading, limits, {}), resume=False)
+        item = saved_window(intent, pool) if pool_id == intent["pool"] else None
+        if item and item["reset_at"] is not None:
+            if item["reset_at"] > intent["resets_at"]:
+                return close("expired", pool)
+            if item["reset_at"] == intent["resets_at"] and recovered(intent, limits, pool):
+                return dict(close("restored", pool), resume=False)
+        return dict(response(intent, reading, limits, pool), resume=False)
+
+    if (not run or not same_run(intent, original, run) or seat not in run["seats"]
+            or intent.get("assignment") != assignment_id(run, seat)):
+        return observe_only()
     try:
         grant = team_grant(Path(run["team"]))
     except (Refusal, ValueError):
         return close("void", {})
     if not grant["cap"] or reserved_slots(ledger, original, run) > grant["cap"]:
         return close("void", {})
-    seat, stage, boundary, expected = (intent[key] for key in ("seat", "stage", "boundary", "evidence"))
     account = reading["account"]
     try:
         original_run, _, _ = assignment(world, original, seat)
@@ -541,7 +563,7 @@ def settle_pending(world: desktop.World, original: Path, path: Path, ledger: dic
             state = trigger(limits, pool, stage)
             if state == "blocked":
                 return dict(summary(reading, limits), outcome="pending", resume=False)
-            if state != "eligible" or intent.get("assignment") != assignment_id(original_run, seat):
+            if state != "eligible":
                 return close("unresolved", pool)
             latest, grant = preflight(seat, stage, boundary, latest, checked, original, account,
                                       expected, intent["assignment"], retry=True)
@@ -563,7 +585,7 @@ def settle_pending(world: desktop.World, original: Path, path: Path, ledger: dic
             return send_reset(request, path, ledger, intent, reading, limits, pool, scope,
                               lambda: scope_current(latest, seat, checked))
     except Refusal:
-        return close("void", {})
+        return observe_only()
     except (OSError, RuntimeError, ValueError, TypeError, KeyError, subprocess.SubprocessError):
         if intent["status"] != "pending":
             raise

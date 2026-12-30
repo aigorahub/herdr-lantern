@@ -239,7 +239,11 @@ class Collector:
         confirmation_failed = confirmation_timed_out = False
         sub_agent_notices = []
         try:
-            self.preferences = field.read_json(self.shared / "usage-preferences.json", {})
+            path = self.shared / "usage-preferences.json"
+            preferences = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
+            if not isinstance(preferences, dict):
+                raise ValueError
+            self.preferences = preferences
             self.preferences_error = None
         # The stored warning must not quote the file or its path, so no exception text goes in it.
         except json.JSONDecodeError as exc:
@@ -803,7 +807,7 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
                 stale = stale or outdated
                 left, _ = allowance(value, outdated)
                 reset = reset_time(resets)
-                infos.append(f"Claude {label}: {left} week left; resets {reset}.")
+                infos.append(f"Claude {field.clean(label)}: {left} week left; resets {reset}.")
         saved = saved_by_service[name]
         stale = stale or bool(saved and saved["stale"])
         if reset_columns:

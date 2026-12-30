@@ -1265,16 +1265,17 @@ def parse_claude(payload: object, observed: float, auth: dict) -> dict:
                 zone = ZoneInfo(dated[6])
                 current = datetime.fromtimestamp(observed, zone)
                 hour = int(dated[3]) % 12 + (12 if dated[5] == "pm" else 0)
-                candidates = []
                 for year in (current.year, current.year - 1, current.year + 1):
                     try:
                         reset = datetime.strptime(f"{year} {dated[1]} {dated[2]}", "%Y %b %d").replace(
                             hour=hour, minute=int(dated[4] or 0), tzinfo=zone)
                     except ValueError:
                         continue
-                    candidates.append(reset)
-                reset = min(candidates, key=lambda date: abs(date.timestamp() - observed))
-                reset_at = reset.timestamp()
+                    # At most one year fits this range. A distant leap day is not a weekly reset.
+                    candidate = reset.timestamp()
+                    if abs(candidate - observed) <= 180 * 86400:
+                        reset_at = candidate
+                        break
             except (ValueError, KeyError):
                 pass
         key = "primary" if session else "secondary" if model is None else "claude-weekly-scoped-" + model.lower()

@@ -237,11 +237,12 @@ for line in sys.stdin:
         pool = {"primary": {"usedPercent": 99.9}}
         self.assertFalse(resets.recovered(intent, {"ordinaryUsageAllowed": True}, pool))
 
-    def successor(self):
-        self.settings.with_name("beta.json").write_text("{}")
+    def successor(self, team="beta"):
+        if team == "beta":
+            self.settings.with_name("beta.json").write_text("{}")
         self.seat("nextlead", "space1", "claude", os.getppid())
         self.seat("nextseat", "space1", "codex", os.getpid())
-        return ("register", "--team", "beta", "--space", "space1", "--lead", "nextlead", "--seat", "nextseat")
+        return ("register", "--team", team, "--space", "space1", "--lead", "nextlead", "--seat", "nextseat")
 
     def retire(self, address, *, closed):
         self.world.view["panes"] = [row for row in self.world.view["panes"] if row["terminal_id"] != address]
@@ -272,7 +273,32 @@ for line in sys.stdin:
         self.assertEqual(self.attempt()["outcome"], "reset")
         self.assertEqual(len(self.calls()), 2)
 
-    def test_closed_teams_lost_reply_is_void_before_successor_spends_a_new_key(self):
+    def test_returning_live_roster_keeps_its_cap_after_failed_handoff(self):
+        self.register()
+        self.assertEqual(self.attempt()["outcome"], "reset")
+        self.assertEqual(self.run_cli(*self.successor("team"))["outcome"], "registered")
+        self.write_limits(refill=self.refill + 10080 * 60)
+        self.assertEqual(self.attempt()["outcome"], "refused")
+        for address in ("nextlead", "nextseat"):
+            self.retire(address, closed=True)
+        self.register()
+        self.assertEqual(self.attempt()["outcome"], "cap_reached")
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_revised_roster_can_observe_recovery_but_not_replay_or_resume_a_lost_reply(self):
+        self.register()
+        self.mode.write_text('{"drop":true}')
+        self.assertEqual(self.attempt()["outcome"], "pending")
+        self.assertEqual(self.run_cli(*self.successor("team"))["outcome"], "registered")
+        consume = ("consume", "--seat", "nextseat", "--stage", "spent")
+        self.assertEqual(self.run_cli(*consume)["outcome"], "pending")
+        self.write_limits(used=10, ordinary=True)
+        result = self.run_cli(*consume)
+        self.assertEqual(result["outcome"], "restored")
+        self.assertFalse(result["resume"])
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_closed_teams_lost_reply_blocks_successor_until_window_rolls(self):
         self.register()
         self.mode.write_text('{"drop":true}')
         self.assertEqual(self.attempt()["outcome"], "pending")
@@ -280,14 +306,20 @@ for line in sys.stdin:
         for address in ("lead1", "seat1"):
             self.assertEqual(self.run_cli(*args)["outcome"], "refused")
             self.retire(address, closed=True)
+        self.register("2")
+        peer = self.run_cli("consume", "--seat", "seat2", "--stage", "spent")
+        self.assertEqual(peer["outcome"], "pending")
         self.assertEqual(self.run_cli(*args)["outcome"], "registered")
         self.mode.write_text("{}")
         self.turn(spent=True, turn_id="next-turn")
         consume = ("consume", "--seat", "nextseat", "--stage", "spent")
-        result = self.run_cli(*consume)
-        self.assertEqual(result["outcome"], "void")
-        self.assertTrue(result["reservation_kept"])
-        self.assertFalse(result["resume"])
+        for _ in range(2):
+            result = self.run_cli(*consume)
+            self.assertEqual(result["outcome"], "pending")
+            self.assertTrue(result["reservation_kept"])
+            self.assertFalse(result["resume"])
+        self.write_limits(refill=self.refill + 10080 * 60)
+        self.assertEqual(self.run_cli(*consume)["outcome"], "expired")
         self.assertEqual(len(self.calls()), 1)
         self.assertEqual(self.run_cli(*consume)["outcome"], "reset")
         self.assertEqual(len(self.calls()), 2)
@@ -1450,6 +1482,16 @@ class UsageTests(unittest.TestCase):
         self.assertEqual([(w["id"], w["remaining"]) for w in windows],
                          [("primary", 0), ("secondary", 80), ("claude-weekly-scoped-fable", 90)])
 
+    def test_claude_crlf_model_label_cannot_clear_the_usage_display(self):
+        payload = {"is_error": False, "num_turns": 0, "subtype": "success",
+                   "result": "Current week (Fable\x1b[2J): 10% used\r\n"}
+        auth = {"loggedIn": True, "email": "test@example.invalid"}
+        row = dict(sources.parse_claude(payload, 1794869400, auth), state="Measured")
+        output = usage.render({"rows": [row]}, now=1794869400, width=80)
+        self.assertNotIn("\x1b", output)
+        self.assertIn("Claude Fable", output)
+        self.assertIn("90% week left", output)
+
     def test_excluded_fugu_is_not_probed_and_pinned_services_need_no_agent(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -2066,8 +2108,33 @@ class UsageTests(unittest.TestCase):
         payload = {"is_error": False, "num_turns": 0, "subtype": "success"}
         december = dict(payload, result="Current week (all models): 67% used · resets Dec 31 at 9am (UTC)")
         january = dict(payload, result="Current week (all models): 67% used · resets Jan 1 at 9am (UTC)")
-        self.assertEqual(sources.parse_claude(december, 1798761600, auth)["windows"][0]["reset_at"], 1798707600)
+        row = dict(sources.parse_claude(december, 1798761600, auth), state="Measured")
+        self.assertEqual(row["windows"][0]["reset_at"], 1798707600)
+        output = usage.render({"rows": [row]}, now=1798761600, width=61, zone=timezone.utc)
+        self.assertIn("33%* --", " ".join(output.split()))
+        self.assertIn("Waiting for fresh limits: Claude", output)
         self.assertEqual(sources.parse_claude(january, 1798707600, auth)["windows"][0]["reset_at"], 1798794000)
+
+    def test_claude_new_year_and_leap_day_resets_in_the_reported_zone(self):
+        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+        auth = {"loggedIn": True, "email": "test@example.invalid"}
+        for zone, reset, observed, expected in (
+            ("Pacific/Kiritimati", "Dec 31 at 11:30pm", 1798713000, 1798709400),
+            ("America/Los_Angeles", "Jan 1 at 12:30am", 1798788600, 1798792200),
+            ("America/New_York", "Feb 29 at 4am", 1803805200, None),  # Feb 28, 2027
+            ("America/New_York", "Feb 29 at 4am", 1835341200, 1835427600),  # Feb 28, 2028
+            ("America/New_York", "Feb 29 at 4am", 1835514000, 1835427600),  # Mar 1, 2028
+        ):
+            with self.subTest(zone=zone, observed=observed):
+                try:
+                    ZoneInfo(zone)
+                except ZoneInfoNotFoundError:
+                    expected = None
+                payload = {"is_error": False, "num_turns": 0, "subtype": "success",
+                           "result": f"Current week (all models): 67% used · resets {reset} ({zone})"}
+                week = sources.parse_claude(payload, observed, auth)["windows"][0]
+                self.assertEqual(week["reset_at"], expected)
 
     def test_claude_reads_its_own_usage_on_every_system(self):
         # Claude doesn't need CodexBar, so Windows reads it the same way: npm's claude.cmd launcher, a home from
@@ -2631,7 +2698,7 @@ with Readout(horizontal=True) as r:
                         self.assertIn(warning, output)
                         self.assertIn("79%", output)
                         self.assertNotIn("Herdr scan failed", output)
-                        field.write_json(preferences, {})
+                        preferences.write_text("{}", encoding="utf-8-sig")
                         collector.scan()
                         collector.schedule(force=True)
                         self.assertEqual(list(collector.pending), ["k"])

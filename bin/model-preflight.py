@@ -215,10 +215,15 @@ def read_claude_usage() -> ClaudeUsage:
     if limit:
         reset = limit.group(2).strip() if limit.group(2) else ""
         buckets.append(UsageBucket(f"Limit: {limit.group(1).strip()}", 100, reset))
+    invalid_percent = False
     for match in model_catalog.claude_usage_matches(result):
-        buckets.append(UsageBucket(match[1], float(match[3]), (match[4] or "").strip()))
-    if not buckets and not claude_cost_usage(result):
-        return ClaudeUsage([], "usage read returned unrecognized text")
+        percent = float(match[3])
+        if 0 <= percent <= 100:
+            buckets.append(UsageBucket(match[1], percent, (match[4] or "").strip()))
+        else:
+            invalid_percent = True
+    if invalid_percent or (not buckets and not claude_cost_usage(result)):
+        return ClaudeUsage(buckets, "usage read returned unrecognized text")
     return ClaudeUsage(buckets)
 
 
@@ -451,8 +456,6 @@ def check(kind: str, model: str, effort: str) -> int:
                 f"Claude effort {effort} is absent from the Claude initialization catalog",
                 claude_substitute(model, buckets, models),
             )
-        if usage.note:
-            return report_available(kind, model, effort, quota="unknown", quota_note=usage.note)
         exhausted = exhausted_bucket(models[model.lower()][0], buckets)
         if exhausted:
             return report_unavailable(
@@ -462,6 +465,8 @@ def check(kind: str, model: str, effort: str) -> int:
                 claude_substitute(model, buckets, models),
                 quota="unavailable",
             )
+        if usage.note:
+            return report_available(kind, model, effort, quota="unknown", quota_note=usage.note)
         return report_available(kind, model, effort, quota="unknown" if not buckets else "available")
     if kind == "cursor":
         models = cursor_models()

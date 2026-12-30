@@ -388,6 +388,8 @@ claude-opus-5-5-high-fast - Claude Opus 5.5 1M High Fast
             ("none", cost_only, 2, "not logged in", None),
             ("login-source", json.dumps({"result": "Current session: 0% used"}), 0, None, None),
             ("login-source", json.dumps({"result": "Current session: 100% used"}), 3, "100% used", None),
+            ("login-source", json.dumps({"result": "Current week (all models): 101% used\nCurrent session: 100% used"}),
+             3, "Current session is 100% used", None),
             (None, cost_only, 0, "unknown", "unrecognized text"),
             ("", cost_only, 0, "unknown", "unrecognized text"),
             ("   ", cost, 0, "unknown", None),
@@ -507,6 +509,10 @@ claude-opus-5-5-high-fast - Claude Opus 5.5 1M High Fast
             ("garbage-json", "not json", "usage read returned unparseable JSON"),
             ("error-flag", json.dumps({"result": "Current session: 100% used", "is_error": True}), "usage read reported an error"),
             ("unrecognized", json.dumps({"result": "hello from claude"}), "usage read returned unrecognized text"),
+            ("out-of-range week", json.dumps({"result": "Current week (all models): 101% used · day 6 of 7"}),
+             "usage read returned unrecognized text"),
+            ("partly invalid", json.dumps({"result": "Current session: 12% used\nCurrent week (all models): 101% used"}),
+             "usage read returned unrecognized text"),
         )
         self.cursor_error = None
         for label, usage, note in samples:
