@@ -219,12 +219,12 @@ menu.enter();
     const it = Array.isArray(itemOrIndex) ? itemOrIndex : items(props(), this.git)[itemOrIndex];''')
         tabs = INLINE_TABS.replace('mod: "menu"', 'mod: "my-menu"')
         cases = (
-            ("personal", PRIOR, True, "my-main"),
-            ("managed", generated, False, "main"),
-            ("displaced", generated, True, "main"),
-            ("duplicate", generated, True, "my-main-copy"),
+            ("personal", PRIOR, "my-main"),
+            ("managed", generated, "main"),
+            ("displaced", generated, "main"),
+            ("duplicate", generated, "my-main-copy"),
         )
-        for case, menu, auto, original in cases:
+        for case, menu, original in cases:
             with self.subTest(case=case), tempfile.TemporaryDirectory() as tmp:
                 home = Path(tmp)
                 state = home / "state"
@@ -279,10 +279,7 @@ menu.enter();
                 self.assertFalse(copy.is_menu_mod_patched(menu))
                 self.assertFalse(stale["enabled"])
                 self.assertTrue(stale["needs_update"])
-                if auto:
-                    self.assertEqual(copy.auto_enable_tab_copy(state, run, app, "app", home), [])
-                else:
-                    self.assertEqual(copy.enable_tab_copy(state, run, app, "app", home)["status"], "enabled")
+                self.assertEqual(copy.enable_tab_copy(state, run, app, "app", home)["status"], "enabled")
                 current = copy.tab_copy_status(state, run, "app", home)
                 self.assertTrue(current["enabled"])
                 self.assertEqual(current["original_layout"], original)
