@@ -16,6 +16,16 @@ All notable changes to Lantern, by Elves are documented here.
   checks for Python before the audit (#186) and recognizes Claude when its
   process name is a version number (#180).
 
+### Changed
+
+- `lantern-app open` no longer sets up **Copy terminal ID** or changes your
+  desktop layout, tab bar or menus. Run `lantern-app tab-copy enable` to add
+  it. Existing copies stay active, but `open` no longer upgrades older ones. If
+  `lantern-app tab-copy status` shows `"needs_update": true`, run
+  `lantern-app tab-copy enable` to update. `lantern-app tab-copy revert`
+  restores the original layout. `lantern-app tab-copy` with no action now shows
+  the status instead of enabling the copy (#129).
+
 ## [0.23.0] - 2026-12-16
 
 ### Added

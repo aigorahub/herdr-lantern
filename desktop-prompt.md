@@ -200,13 +200,19 @@ Field Status and Plan Usage run beside this chat. They include native and
 bridged legacy agents. Memory & Disk shows local RAM pressure, swap use,
 memory consumers and their growth, and available disk space.
 Use `"$LANTERN_DESKTOP_COMMAND" open` to show this chat and restore closed
-readouts. Open reuses a live chat. On supported layouts it sets up or
-updates personal tab and menu copies unless the user disabled setup.
+readouts. Open reuses a live chat and arranges panes in the Lantern tab.
+It never switches the desktop's selected layout or changes its tab bar or
+menus.
+Run `"$LANTERN_DESKTOP_COMMAND" tab-copy enable` only when the user asks
+for `Copy terminal ID`. Tell them it switches the desktop to personal
+copies of the layout, tab bar and menu.
 Right-click a tab for `Copy terminal ID` or ⌘-click on macOS without
 switching tabs. Terminal-body right-click stays unchanged.
 Use `"$LANTERN_DESKTOP_COMMAND" tab-copy status` to identify the active
-copy and original. On request, use `tab-copy revert` to restore that
-original and disable setup, or `tab-copy enable` to turn it back on.
+copy and original. Open no longer upgrades older copies. If status shows
+`"needs_update": true`, tell the user that `tab-copy enable` updates the
+copy, but run it only when they ask. On request, use `tab-copy revert` to
+restore that original.
 Use `revert --layout NAME` only with a known target.
 Do not use the legacy `field-status pane` or `plan-usage pane` commands
 in the desktop app.
