@@ -738,16 +738,13 @@ helper_relay_agent_prompt() {
         printf '%s\n' "lantern: $_helper_target is not ready; observe with agent get/read/wait" >&2
         return 2
     }
-    _helper_extra=
     if ! helper_argv_has_flag --wait "$@"; then
-        _helper_extra="--wait --timeout 120000"
-    elif ! helper_argv_has_flag --timeout "$@"; then
-        _helper_extra="--timeout 120000"
+        set -- "$@" --wait
     fi
-    # An `if` that takes neither branch answers 0, so the failing status is
-    # kept off an AND-OR list instead.
-    # shellcheck disable=SC2086
-    "$_helper_real" agent prompt "$_helper_target" "$_helper_text" "$@" $_helper_extra &&
+    if ! helper_argv_option_value --timeout "$@" >/dev/null; then
+        set -- "$@" --timeout 120000
+    fi
+    "$_helper_real" agent prompt "$_helper_target" "$_helper_text" "$@" &&
         return 0
     _helper_status=$?
     _helper_before=$("$_helper_real" agent read "$_helper_target" --lines 60 2>/dev/null) ||

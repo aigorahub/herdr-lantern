@@ -2068,8 +2068,14 @@ class UsageTests(unittest.TestCase):
                 row["windows"].reverse()
                 self.assertEqual(usage.render({"rows": [row]}, now=now, width=61, zone=timezone.utc), output)
 
-    @unittest.skipIf(os.name == "nt", "Windows Python has no time zone data without tzdata, so the reset stays unknown")
     def test_claude_absent_session_does_not_copy_weekly_limit(self):
+        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+        try:
+            ZoneInfo("America/New_York")
+            expected_reset = 1795338000
+        except ZoneInfoNotFoundError:
+            expected_reset = None
         now = 1794869400
         auth = {"loggedIn": True, "email": "test@example.invalid", "orgId": "org", "subscriptionType": "max"}
         payload = {"is_error": False, "num_turns": 0, "subtype": "success", "result":
@@ -2078,7 +2084,7 @@ class UsageTests(unittest.TestCase):
         row = dict(sources.parse_claude(payload, now, auth), state="Measured")
         self.assertEqual(len(row["windows"]), 2)
         self.assertFalse(any(w["id"] == "primary" for w in row["windows"]))
-        self.assertEqual(row["windows"][0]["reset_at"], 1795338000)
+        self.assertEqual(row["windows"][0]["reset_at"], expected_reset)
         output = usage.render({"rows": [row]}, now=now, width=61, zone=timezone.utc)
         line = next(line for line in output.splitlines() if line.startswith("Claude ") and "week left" not in line)
         self.assertIn("--", line)
@@ -2096,7 +2102,38 @@ class UsageTests(unittest.TestCase):
         # Claude Code 2.1.345 puts the week's day between the use and the reset.
         dated = dict(payload, result="Current week (all models): 68% used · day 1 of 7 · resets Nov 22 at 4am (America/New_York)")
         week = sources.parse_claude(dated, now, auth)["windows"][0]
-        self.assertEqual((week["id"], week["remaining"], week["reset_at"]), ("secondary", 32, 1795338000))
+        self.assertEqual((week["id"], week["remaining"], week["reset_at"]), ("secondary", 32, expected_reset))
+
+        note = "Reset time needs the tzdata Python package"
+        with patch("zoneinfo.ZoneInfo", side_effect=ZoneInfoNotFoundError):
+            missing = dict(sources.parse_claude(payload, now, auth), state="Measured")
+            self.assertIsNone(missing["windows"][1]["reset_at"])
+            output = usage.render({"rows": [missing]}, now=now, width=61)
+            table, models = output.split("Claude Fable:")
+            self.assertIn("39% " + note, " ".join(table.split()))
+            self.assertIn("0% week left; " + note, " ".join(models.split()))
+
+            for invalid in ("Feb 31 at 4am", "Nov 22 at 4:99am"):
+                with self.subTest(reset=invalid):
+                    malformed = dict(dated, result=dated["result"].replace("Nov 22 at 4am", invalid))
+                    row = dict(sources.parse_claude(malformed, now, auth), state="Measured")
+                    self.assertIn("32% --", " ".join(usage.render({"rows": [row]}, now=now, width=61).split()))
+
+            session = "Current session: 12% used · resets Nov 22 at 4am (America/New_York)\n"
+            winner = dict(sources.parse_claude(dict(legacy, result=session + legacy["result"]), now, auth),
+                          state="Measured")
+            self.assertIsNone(winner["windows"][0]["reset_at"])
+            other = dict(sources.parse_claude(dated, now, dict(auth, email="other@example.invalid")), state="Measured")
+            output = usage.render({"rows": [winner, other]}, now=now, width=61)
+            self.assertIn("18% --", " ".join(output.split()))
+            self.assertNotIn("tzdata", output)
+
+        unknown = dict(dated, result=dated["result"].replace("America/New_York", "Unknown/Zone"))
+        with patch("zoneinfo.ZoneInfo", side_effect=lambda key: timezone.utc if key == "America/New_York" else ZoneInfo(key)):
+            row = dict(sources.parse_claude(unknown, now, auth), state="Measured")
+        output = usage.render({"rows": [row]}, now=now, width=61)
+        self.assertIn("32% --", " ".join(output.split()))
+        self.assertNotIn("tzdata", output)
         for mutation in ({"is_error": True}, {"num_turns": 1}, {"num_turns": False}, {"subtype": "error"},
                          {"result": "Current week (all models): 101% used"}, {"result": "Total cost: $0.00"}):
             with self.subTest(mutation=mutation), self.assertRaises(sources.SourceError):
