@@ -1469,8 +1469,12 @@ case "$1 $2" in
         printf 'no such agent: %s\n' "$3" >&2
         exit 3
     fi
+    if [ "$5" = --queue ]; then
+        [ -z "${FAKE_REDRAW:-}" ] || printf '%s\n' "$FAKE_REDRAW" >"$FAKE_PANE"
+        exit 1
+    fi
     if [ "$5" = --wait ]; then
-        printf '> %s\n' "$4" >>"$FAKE_PANE"
+        printf '%s%s\n' "${FAKE_PROMPT_PREFIX:-> }" "$4" >>"$FAKE_PANE"
         exit 1
     fi
     shift 4
@@ -1478,6 +1482,7 @@ case "$1 $2" in
     exit 0
     ;;
 "agent read")
+    if [ -n "${FAKE_INITIAL_FAIL:-}" ] && [ ! -s "$FAKE_PANE" ]; then exit 1; fi
     if [ -n "${FAKE_READ_FAIL:-}" ] && grep -q submitted "$FAKE_PANE"; then exit 1; fi
     cat "$FAKE_PANE" 2>/dev/null
     exit 0
@@ -1511,13 +1516,15 @@ out=$(sh "$root/bin/herdr" agent prompt w1:p1 "hello there" --timeout=600000) ||
 if FAKE_READ_FAIL=1 sh "$root/bin/herdr" agent prompt w1:p1 "verify once" >/dev/null 2>&1; then
     fail "unreadable post-send pane accepted as delivery"
 fi
-: >"$FAKE_PANE"
-out=$(sh "$root/bin/herdr" agent prompt w1:p1 "hello there") ||
-    fail "prompt relay should succeed after Enter fallback"
-printf '%s\n' "$out" | grep -q 'agent send-keys w1:p1 Enter' ||
-    fail "prompt relay did not send Enter fallback"
-printf '%s\n' "$out" | grep -q 'agent wait w1:p1' ||
-    fail "prompt relay did not wait after Enter"
+for prefix in '> ' '│ → '; do
+    : >"$FAKE_PANE"
+    out=$(FAKE_PROMPT_PREFIX="$prefix" sh "$root/bin/herdr" agent prompt w1:p1 "hello there") ||
+        fail "prompt relay should succeed after Enter fallback for $prefix"
+    printf '%s\n' "$out" | grep -q 'agent send-keys w1:p1 Enter' ||
+        fail "prompt relay did not send Enter fallback for $prefix"
+    printf '%s\n' "$out" | grep -q 'agent wait w1:p1' ||
+        fail "prompt relay did not wait after Enter for $prefix"
+done
 
 # Enter is for the stall and nothing else. A prompt that failed for its own
 # reason — unknown target, herdr not running, a flag herdr rejected — leaves
@@ -1530,6 +1537,66 @@ if out=$(sh "$root/bin/herdr" agent prompt gone "unrelated failure" 2>"$err"); t
 fi
 if printf '%s\n' "$out" | grep -q 'agent send-keys'; then
     fail "a prompt failure that is not a stall must not press Enter"
+fi
+
+printf '%s\n' '> continue' '> unsent draft' >"$FAKE_PANE"
+if out=$(sh "$root/bin/herdr" agent prompt w1:p1 continue --queue 2>"$err"); then
+    fail "old pane text counted as delivery after a rejected flag"
+fi
+if printf '%s\n' "$out" | grep -q 'agent send-keys'; then
+    fail "rejected prompt submitted an unrelated draft"
+fi
+
+for input in '> unsent draft' '>'; do
+    printf '%s\n' '> continue' "$input" >"$FAKE_PANE"
+    out=$(sh "$root/bin/herdr" agent prompt w1:p1 continue) ||
+        fail "a repeated prompt should recover from a stall"
+    printf '%s\n' "$out" | grep -q 'agent send-keys w1:p1 Enter' ||
+        fail "old pane text prevented Enter for a new prompt"
+done
+
+printf '%s\n' '> continue drafting' >"$FAKE_PANE"
+if out=$(FAKE_REDRAW='> continue
+> continue drafting' sh "$root/bin/herdr" agent prompt w1:p1 continue --queue 2>"$err"); then
+    fail "redraw above a matching draft counted as delivery"
+fi
+if printf '%s\n' "$out" | grep -q 'agent send-keys'; then
+    fail "redraw submitted a draft sharing the prompt prefix"
+fi
+
+for redraw in 'hint: continue later
+> draft' '> continue later
+> draft' '> continue later
+>'; do
+    printf '%s\n' '> draft' >"$FAKE_PANE"
+    if out=$(FAKE_REDRAW="$redraw" sh "$root/bin/herdr" agent prompt w1:p1 continue --queue 2>"$err"); then
+        fail "output above the input counted as delivery: $redraw"
+    fi
+    if printf '%s\n' "$out" | grep -q 'agent send-keys'; then
+        fail "output above the input caused Enter: $redraw"
+    fi
+done
+
+printf '%s\n' '> continue' '>' >"$FAKE_PANE"
+if out=$(FAKE_REDRAW='> continue' sh "$root/bin/herdr" agent prompt w1:p1 continue --queue 2>"$err"); then
+    fail "redrawing an old match counted as a new prompt"
+fi
+if printf '%s\n' "$out" | grep -q 'agent send-keys'; then
+    fail "redrawing an old match caused Enter"
+fi
+
+: >"$FAKE_PANE"
+out=$(sh "$root/bin/herdr" agent prompt w1:p1 '  continue') ||
+    fail "leading blanks prevented stall recovery"
+grep -qx '>   continue' "$FAKE_PANE" || fail "prompt lost its leading blanks"
+
+: >"$FAKE_PANE"
+if out=$(FAKE_INITIAL_FAIL=1 sh "$root/bin/herdr" agent prompt w1:p1 continue 2>"$err"); then
+    fail "prompt stall accepted after a failed initial read"
+fi
+grep -qF '> continue' "$FAKE_PANE" || fail "failed initial read prevented the prompt"
+if printf '%s\n' "$out" | grep -q 'agent send-keys'; then
+    fail "failed initial read allowed Enter"
 fi
 
 # The stall path, with a pane that swallows the Enter. `agent wait` answers
@@ -1572,7 +1639,7 @@ for task_text in 'Fix login in /tmp/login-service' 'Review sign in and select ac
     printf '%s\n' "$out" | grep -q 'agent send-keys w1:p1 Enter' ||
         fail "login task text prevented Enter fallback"
 done
-for login_screen in 'Sign in to continue. Yes, continue' 'Select an account. Start a new chat? [y/n]' 'Choose login method. Yes, I trust this folder' 'Sign in with ChatGPT' 'Login' 'Authentication method:'; do
+for login_screen in 'Sign in to continue. Yes, continue' 'Select an account. Start a new chat? [y/n]' 'Choose login method. Yes, I trust this folder' 'Sign in with ChatGPT' 'Login' 'Authentication method:' '│ → Sign in to continue'; do
     helper_pane_has_login_picker "$login_screen" || fail "login screen was not detected"
     printf '%s\n' "$login_screen" >"$FAKE_PANE"
     if out=$(sh "$root/bin/herdr" agent prompt w1:p1 "hello there" 2>"$err"); then
@@ -2545,12 +2612,7 @@ printf 'ok: launch.sh argv for every helper CLI\n'
 # in through PATH would not work: this machine has a genuine python3 in one of
 # the directories that function puts in front. Non-zero on purpose — that is
 # the one answer that is neither a Microsoft Store alias nor a working python.
-nopy_dir=$argv_home/.grok/bin
-mkdir -p "$nopy_dir"
-for stub_bin in python3 python py; do
-    printf '%s\n' '#!/bin/sh' 'exit 1' >"$nopy_dir/$stub_bin"
-    chmod +x "$nopy_dir/$stub_bin"
-done
+sh "$root/tests/fixtures/no-python.sh" "$argv_home/.grok/bin"
 rm -rf "$argv_dir/state"
 mkdir -p "$argv_dir/state/workdir"
 stale_workdir=$argv_dir/state/workdir

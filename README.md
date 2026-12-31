@@ -1378,9 +1378,10 @@ A switch requires a session ID or a terminal ID with a turn sequence.
 Legacy lists without these fields support inspection only. Lantern reserves
 the offer before tab creation. It checks the exact replacement and its
 visible input prompt before sending one workspace brief and task reference.
-A failed read after the send leaves delivery unconfirmed. The offer stays
-used. Inspect the returned tab label or pane ID and
-the saved offer before continuing. Never repeat an uncertain prompt.
+The command returns as soon as Herdr sees the new agent start a turn.
+If Herdr cannot confirm that start, delivery stays unconfirmed and the
+offer stays used. Inspect the returned tab label or pane ID and the saved
+offer before continuing. Never repeat an uncertain prompt.
 
 State uses `LANTERN_HERD_STATE_DIR`. Outside Lantern, pass `--state-dir <path>`
 before the command. Use `--herdr <path>` to select the Herdr wrapper.

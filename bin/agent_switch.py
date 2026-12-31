@@ -70,6 +70,8 @@ def invoke(binary: str, args: list[str], *, mutate: bool = False) -> str:
     env = field.herdr_environment(binary)
     if mutate:
         env["HERDR_HELPER_OK"] = "1"
+    if args[:2] == ["agent", "prompt"]:
+        env["LANTERN_SWITCH_PROMPT"] = "1"
     proc = subprocess.run(field.herdr_command(binary, args), capture_output=True, text=True,
                           encoding="utf-8", errors="replace", timeout=90, env=env)
     if proc.returncode:
@@ -99,10 +101,10 @@ def verify_destination(binary: str, pane: str, slug: str, kind: str) -> None:
     screen = invoke(binary, ["agent", "read", pane, "--lines", "60", "--format", "text"])
     screen = re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]", "", screen)
     dialog = re.search(
-        r"(?im)^[ \t│>❯›❱]*(?:please )?(?:sign[ -]?in|log[ -]?in|authentication method|"
+        r"(?im)^[ \t│>❯›❱→]*(?:please )?(?:sign[ -]?in|log[ -]?in|authentication method|"
         r"(?:select|choose) (?:an? |your )?(?:account|login method|authentication method|theme)|"
         r"(?:do you )?trust (?:this|the)|approve|allow access|press enter|confirm)(?=[\s:?.!]|$)", screen)
-    if dialog or not re.search(r"(?m)^[ \t│]*[>❯›❱](?:[ \t]|$)", screen):
+    if dialog or not re.search(r"(?m)^[ \t│]*[>❯›❱→](?:[ \t]|$)", screen):
         raise ValueError("No usable input prompt. Inspect the replacement pane.")
     after = ready()
     if any(before.get(key) != after.get(key) for key in ("terminal_id", "agent_session", "completion_seq")):
@@ -239,7 +241,14 @@ def main() -> int:
                   "Do not stop, close, or send messages to that agent. "
                   "Decode this base64 UTF-8 absolute path and read its JSON context field "
                   "for the complete task and progress. Context file path (base64 UTF-8): " + encoded_path)
-        invoke(binary, ["agent", "prompt", pane, prompt, "--wait"], mutate=True)
+        try:
+            invoke(binary, ["agent", "prompt", pane, prompt, "--wait", "--until", "working",
+                            "--until", "idle", "--until", "done", "--until", "blocked",
+                            "--timeout", "30000"], mutate=True)
+        except (ValueError, subprocess.TimeoutExpired) as exc:
+            reason = str(exc).replace(prompt, "[redacted]") if isinstance(exc, ValueError) else "timed out"
+            raise ValueError(f"Replacement started, but delivery is unconfirmed ({reason}). "
+                             "Inspect the pane and saved offer. Do not repeat the prompt.") from None
         print(json.dumps({"source_pane": args.pane, "replacement_pane": pane,
                           "route": args.route, "model": resolved["model"],
                           "original_preserved": True}))

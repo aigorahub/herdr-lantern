@@ -705,14 +705,13 @@ helper_is_agent_start() {
     return 0
 }
 
-helper_pane_holds_text() {
-    # True when pane text ($2) is showing the start of message ($1).
-    #
-    # A short probe on purpose: a pane wraps, and the input field carries a
-    # prefix, so anything longer is split across lines and never matches.
-    _helper_probe=$(printf '%s\n' "$1" | sed -n '1p' | cut -c1-24)
-    [ -n "$_helper_probe" ] || return 1
-    printf '%s\n' "$2" | grep -qF -- "$_helper_probe"
+helper_prompt_count() {
+    printf '%s\n' "$1" | PROBE="$_helper_probe" awk -v mode="$2" '
+        sub(/^([[:blank:]]|│)*(>|❯|›|❱|→)([[:blank:]]+|$)/, "") {
+            last = (index($0, ENVIRON["PROBE"]) == 1)
+            count += last
+        }
+        END { if (mode == "baseline" ? !last : last) print count + 0 }'
 }
 
 helper_prompt_seat_is_ready() {
@@ -727,7 +726,18 @@ helper_pane_has_login_picker() {
     # Match login headings and choices at line starts. Paths and task text
     # can contain login or account words without being an auth screen.
     printf '%s\n' "$1" | tr '\r' '\n' | grep -qiE \
-        '^[[:space:]>]*((please[[:space:]]+)?(sign[ -]?in|log[ -]?in)([[:space:]]+(to continue|with|using)([[:space:].:]|$)|[[:space:]]*[:?.!]?[[:space:]]*$)|(please[[:space:]]+)?(choose|select)[[:space:]]+((an?|your)[[:space:]]+)?(account|login method|authentication method)([[:space:].:?]|$)|(login|authentication)[[:space:]]+method([[:space:].:?]|$))'
+        '^([[:space:]>]|│|→)*((please[[:space:]]+)?(sign[ -]?in|log[ -]?in)([[:space:]]+(to continue|with|using)([[:space:].:]|$)|[[:space:]]*[:?.!]?[[:space:]]*$)|(please[[:space:]]+)?(choose|select)[[:space:]]+((an?|your)[[:space:]]+)?(account|login method|authentication method)([[:space:].:?]|$)|(login|authentication)[[:space:]]+method([[:space:].:?]|$))'
+}
+
+helper_prepare_agent_prompt() {
+    helper_prompt_seat_is_ready "$_helper_got" || return 1
+    _helper_matches=
+    [ "${LANTERN_SWITCH_PROMPT:-}" != 1 ] || return 0
+    _helper_probe=$(printf '%s\n' "$_helper_text" | sed -n '1s/^[[:blank:]]*//p' | cut -c1-24)
+    if [ -n "$_helper_probe" ] &&
+        _helper_initial=$("$_helper_real" agent read "$_helper_target" --lines 60 2>/dev/null); then
+        _helper_matches=$(helper_prompt_count "$_helper_initial" baseline)
+    fi
 }
 
 helper_relay_agent_prompt() {
@@ -743,7 +753,7 @@ helper_relay_agent_prompt() {
     _helper_text=$4
     shift 4
     _helper_got=$("$_helper_real" agent get "$_helper_target" 2>/dev/null) || return $?
-    helper_prompt_seat_is_ready "$_helper_got" || {
+    helper_prepare_agent_prompt || {
         printf '%s\n' "lantern: $_helper_target is not ready; observe with agent get/read/wait" >&2
         return 2
     }
@@ -756,19 +766,19 @@ helper_relay_agent_prompt() {
     "$_helper_real" agent prompt "$_helper_target" "$_helper_text" "$@" &&
         return 0
     _helper_status=$?
+    # A draft already matching the probe leaves no safe baseline for Enter.
+    [ -n "$_helper_matches" ] || return "$_helper_status"
     _helper_before=$("$_helper_real" agent read "$_helper_target" --lines 60 2>/dev/null) ||
-        _helper_before=
-    helper_pane_holds_text "$_helper_text" "$_helper_before" ||
-        return $_helper_status
+        return "$_helper_status"
+    _helper_current=$(helper_prompt_count "$_helper_before" current)
+    [ "${_helper_current:-0}" -gt "$_helper_matches" ] || return "$_helper_status"
     helper_pane_has_login_picker "$_helper_before" && return "$_helper_status"
     _helper_got=$("$_helper_real" agent get "$_helper_target" 2>/dev/null) || return $?
     helper_prompt_seat_is_ready "$_helper_got" || return "$_helper_status"
     "$_helper_real" agent send-keys "$_helper_target" Enter || return $?
     "$_helper_real" agent wait "$_helper_target" --timeout 120000 || return $?
-    # The wait proves nothing by itself: a pane that swallowed the Enter is
-    # idle already, so it returns at once and the caller is told the message
-    # went in. A pane that has not moved at all is the one answer that means
-    # it did not.
+    # A pane that swallowed Enter is already idle, so the wait can return
+    # immediately without the message ever leaving the input field.
     _helper_after=$("$_helper_real" agent read "$_helper_target" --lines 60 2>/dev/null) ||
         return "$_helper_status"
     if [ -z "$_helper_after" ] || [ "$_helper_after" = "$_helper_before" ]; then
