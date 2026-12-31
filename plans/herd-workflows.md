@@ -21,7 +21,9 @@ progress. The driver owns run records, changes, review, and authorized merge.
   pickers without input keys. Keep competing drivers stopped.
 - List close candidates only with merge, main, and deploy evidence or a
   stated deployment block. Close only user named targets. Keep home open.
-- Resolve Astra phrases and all six live efforts. Use medium by default.
+- Resolve Astra phrases and all seven live efforts, including persistent when
+  the catalog advertises it. Use persistent for an Astra coordinator when no
+  explicit effort is set, while workers and reviewers keep medium by default.
   Reject bare gpt-6. Pass Fast only on request and with live tier evidence.
 - Resolve Claude Fable 5.1 from the live initialization catalog. Keep family quota
   checks and substitute consent. Resolve Cursor Fable 5.1 from exact live
@@ -38,7 +40,9 @@ and Elves 2.36.0 from the local installed skill.
 
 `codex debug models` now lists Astra and the priority Fast tier. The kickoff
 catalog had no Fast tier. Tests must cover both catalogs. Astra has low,
-medium, high, xhigh, max, and ultra. Its default is medium.
+medium, high, xhigh, max, ultra, and persistent when advertised. Its ordinary
+default is medium, while the Lantern coordinator opts into persistent only
+when the catalog confirms it.
 
 `claude --help` gives claude-fable-5 as an example. It is not a model
 allowlist. The installed Claude binary contains the Fable 5.1 model record.

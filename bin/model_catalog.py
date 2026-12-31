@@ -15,17 +15,19 @@ def fugu_efforts(levels: list) -> set[str]:
             and isinstance(row.get("effort"), str) and row["effort"].strip()}
 
 
-def listed_codex_models(text: str) -> list[dict[str, object]]:
+def codex_catalog(text: str) -> tuple[list[dict[str, object]], set[str]]:
     try:
         catalog = json.loads(text)
         rows = catalog["models"]
         if not isinstance(rows, list):
             raise ValueError("models is not a list")
-        models = []
+        models, hidden = [], set()
         for model in rows:
             if not isinstance(model, dict):
                 raise ValueError("model is not an object")
             if model.get("visibility") != "list":
+                if isinstance(model.get("slug"), str):
+                    hidden.add(model["slug"])
                 continue
             if not isinstance(model.get("slug"), str) or not model["slug"]:
                 raise ValueError("model has no slug")
@@ -39,9 +41,13 @@ def listed_codex_models(text: str) -> list[dict[str, object]]:
             if not isinstance(model.get("additional_speed_tiers", []), list):
                 raise ValueError("model has invalid speed tiers")
             models.append(model)
-        return models
+        return models, hidden
     except (ValueError, KeyError, TypeError) as error:
         raise ValueError(f"Codex returned an unparseable catalog ({error})") from error
+
+
+def listed_codex_models(text: str) -> list[dict[str, object]]:
+    return codex_catalog(text)[0]
 
 
 _TERMINAL_CONTROL = re.compile(

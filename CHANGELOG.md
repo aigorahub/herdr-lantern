@@ -12,6 +12,10 @@ All notable changes to Lantern, by Elves are documented here.
 
 ### Changed
 
+- Codex Astra coordinators use persistent mode when the installed catalog
+  advertises it and no explicit effort is configured. Worker and reviewer
+  defaults remain unchanged, and `astra persistent` is now a valid route.
+
 - In Kata record mode, every assignment needs a live timed claim before an
   agent starts. Field Status refuses to register an unclaimed issue or a local
   work key. The chat is told to renew its claims during monitor passes and
