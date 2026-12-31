@@ -46,7 +46,7 @@ elif args[:2] == ['agent', 'get']:
     value = {'agent': {'pane_id': fixture.get('pane', 'p2'), 'agent': 'codex',
                        'agent_status': 'idle', 'interactive_ready': True}}
 elif args[:2] == ['agent', 'read']:
-    print(fixture.get('screen', '> '))
+    sys.stdout.buffer.write(fixture.get('screen', '> ').encode('utf-8') + b'\\n')
     sys.exit(0)
 elif args[:2] == ['agent', 'prompt']:
     if fixture.get('rejection'):
@@ -170,6 +170,7 @@ sys.exit(0 if fixture['available'] else 3)
         return patch.object(self, 'herdr', ROOT / 'bin' / 'herdr')
 
     def test_switch_through_lantern_wrapper_waits_for_turn_start(self):
+        self.change(screen='│ → ')
         with self.wrapper():
             code, result = self.start(self.configure_offer())
         self.assertEqual(code, 0, result)
@@ -225,7 +226,7 @@ sys.exit(0 if fixture['available'] else 3)
         self.assert_no_replay(offer)
 
     def test_wrong_pane_or_login_requires_inspection_without_replay(self):
-        screens = (("other", "> "), ("p2", "Sign in to continue\n> "),
+        screens = (("other", "> "), ("p2", "Sign in to continue\n> "), ("p2", "│ → Confirm"),
                    ("p2", "Authentication method:\n> ChatGPT"), ("p2", "Choose login method\n> Browser"))
         for pane, screen in screens:
             with self.subTest(pane=pane):

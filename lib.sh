@@ -707,7 +707,7 @@ helper_is_agent_start() {
 
 helper_prompt_count() {
     printf '%s\n' "$1" | PROBE="$_helper_probe" awk -v mode="$2" '
-        sub(/^([[:blank:]]|│)*(>|❯|›|❱)([[:blank:]]+|$)/, "") {
+        sub(/^([[:blank:]]|│)*(>|❯|›|❱|→)([[:blank:]]+|$)/, "") {
             last = (index($0, ENVIRON["PROBE"]) == 1)
             count += last
         }
@@ -726,7 +726,7 @@ helper_pane_has_login_picker() {
     # Match login headings and choices at line starts. Paths and task text
     # can contain login or account words without being an auth screen.
     printf '%s\n' "$1" | tr '\r' '\n' | grep -qiE \
-        '^[[:space:]>]*((please[[:space:]]+)?(sign[ -]?in|log[ -]?in)([[:space:]]+(to continue|with|using)([[:space:].:]|$)|[[:space:]]*[:?.!]?[[:space:]]*$)|(please[[:space:]]+)?(choose|select)[[:space:]]+((an?|your)[[:space:]]+)?(account|login method|authentication method)([[:space:].:?]|$)|(login|authentication)[[:space:]]+method([[:space:].:?]|$))'
+        '^([[:space:]>]|│|→)*((please[[:space:]]+)?(sign[ -]?in|log[ -]?in)([[:space:]]+(to continue|with|using)([[:space:].:]|$)|[[:space:]]*[:?.!]?[[:space:]]*$)|(please[[:space:]]+)?(choose|select)[[:space:]]+((an?|your)[[:space:]]+)?(account|login method|authentication method)([[:space:].:?]|$)|(login|authentication)[[:space:]]+method([[:space:].:?]|$))'
 }
 
 helper_prepare_agent_prompt() {

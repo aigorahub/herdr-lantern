@@ -1474,7 +1474,7 @@ case "$1 $2" in
         exit 1
     fi
     if [ "$5" = --wait ]; then
-        printf '> %s\n' "$4" >>"$FAKE_PANE"
+        printf '%s%s\n' "${FAKE_PROMPT_PREFIX:-> }" "$4" >>"$FAKE_PANE"
         exit 1
     fi
     shift 4
@@ -1516,13 +1516,15 @@ out=$(sh "$root/bin/herdr" agent prompt w1:p1 "hello there" --timeout=600000) ||
 if FAKE_READ_FAIL=1 sh "$root/bin/herdr" agent prompt w1:p1 "verify once" >/dev/null 2>&1; then
     fail "unreadable post-send pane accepted as delivery"
 fi
-: >"$FAKE_PANE"
-out=$(sh "$root/bin/herdr" agent prompt w1:p1 "hello there") ||
-    fail "prompt relay should succeed after Enter fallback"
-printf '%s\n' "$out" | grep -q 'agent send-keys w1:p1 Enter' ||
-    fail "prompt relay did not send Enter fallback"
-printf '%s\n' "$out" | grep -q 'agent wait w1:p1' ||
-    fail "prompt relay did not wait after Enter"
+for prefix in '> ' '│ → '; do
+    : >"$FAKE_PANE"
+    out=$(FAKE_PROMPT_PREFIX="$prefix" sh "$root/bin/herdr" agent prompt w1:p1 "hello there") ||
+        fail "prompt relay should succeed after Enter fallback for $prefix"
+    printf '%s\n' "$out" | grep -q 'agent send-keys w1:p1 Enter' ||
+        fail "prompt relay did not send Enter fallback for $prefix"
+    printf '%s\n' "$out" | grep -q 'agent wait w1:p1' ||
+        fail "prompt relay did not wait after Enter for $prefix"
+done
 
 # Enter is for the stall and nothing else. A prompt that failed for its own
 # reason — unknown target, herdr not running, a flag herdr rejected — leaves
@@ -1637,7 +1639,7 @@ for task_text in 'Fix login in /tmp/login-service' 'Review sign in and select ac
     printf '%s\n' "$out" | grep -q 'agent send-keys w1:p1 Enter' ||
         fail "login task text prevented Enter fallback"
 done
-for login_screen in 'Sign in to continue. Yes, continue' 'Select an account. Start a new chat? [y/n]' 'Choose login method. Yes, I trust this folder' 'Sign in with ChatGPT' 'Login' 'Authentication method:'; do
+for login_screen in 'Sign in to continue. Yes, continue' 'Select an account. Start a new chat? [y/n]' 'Choose login method. Yes, I trust this folder' 'Sign in with ChatGPT' 'Login' 'Authentication method:' '│ → Sign in to continue'; do
     helper_pane_has_login_picker "$login_screen" || fail "login screen was not detected"
     printf '%s\n' "$login_screen" >"$FAKE_PANE"
     if out=$(sh "$root/bin/herdr" agent prompt w1:p1 "hello there" 2>"$err"); then

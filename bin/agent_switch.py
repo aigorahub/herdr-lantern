@@ -101,10 +101,10 @@ def verify_destination(binary: str, pane: str, slug: str, kind: str) -> None:
     screen = invoke(binary, ["agent", "read", pane, "--lines", "60", "--format", "text"])
     screen = re.sub(r"\x1b\[[0-9;?]*[ -/]*[@-~]", "", screen)
     dialog = re.search(
-        r"(?im)^[ \t│>❯›❱]*(?:please )?(?:sign[ -]?in|log[ -]?in|authentication method|"
+        r"(?im)^[ \t│>❯›❱→]*(?:please )?(?:sign[ -]?in|log[ -]?in|authentication method|"
         r"(?:select|choose) (?:an? |your )?(?:account|login method|authentication method|theme)|"
         r"(?:do you )?trust (?:this|the)|approve|allow access|press enter|confirm)(?=[\s:?.!]|$)", screen)
-    if dialog or not re.search(r"(?m)^[ \t│]*[>❯›❱](?:[ \t]|$)", screen):
+    if dialog or not re.search(r"(?m)^[ \t│]*[>❯›❱→](?:[ \t]|$)", screen):
         raise ValueError("No usable input prompt. Inspect the replacement pane.")
     after = ready()
     if any(before.get(key) != after.get(key) for key in ("terminal_id", "agent_session", "completion_seq")):
