@@ -570,6 +570,43 @@ Changed keys or profile files hide prior values. The reader converts used
 percentages to percentages left and shows the weekly reset in local time.
 It makes no model calls. The API key never enters the shared cache.
 
+### VibePulse spend and limits
+
+On macOS, Plan Usage can also show today's estimated spend per agent and limits
+for services Lantern doesn't read itself, both from
+[VibePulse](https://github.com/kenn-io/vibepulse). This is off by default. It
+needs a VibePulse build that includes the `vibepulse-export` helper, and that
+build must have refreshed at least once.
+
+Add the helper's absolute path to `usage-preferences.json`, next to any
+settings already there:
+
+```json
+{"vibepulse_export": "/absolute/path/to/vibepulse-export"}
+```
+
+The path, after following symlinks, must be an executable file named exactly
+`vibepulse-export`. Lantern shows a note and runs nothing otherwise, so a path
+to the VibePulse app never opens it. Remove the setting to turn this off.
+
+- **Estimated spend** is what today's tokens would cost at per-token prices, not
+  what a subscription billed. Each agent has one line however many tabs it has,
+  covering all accounts and machines in VibePulse's source. The heading says
+  whether that source is `local` or `server`. The line below gives the day,
+  time zone, read time, and whether automated sessions count. `Unknown` means
+  some usage has no known price or couldn't be read. `USD 0.00` is a real zero.
+- **VibePulse limits** shows the percentage left. Lantern skips the services it
+  reads itself and those in `excluded_providers`. Exclusions don't hide spend.
+
+Lantern reads the helper every 60 seconds, even with no agent tabs open. The
+helper prints VibePulse's last results and never contacts a provider. An
+asterisk marks a value older than twice VibePulse's refresh interval, or one
+VibePulse couldn't refresh. Amounts disappear when their day ends, and a
+percentage disappears once its reset time passes. If the time zone changes, the
+helper refuses the old spend until VibePulse refreshes. Spend and limits fail
+separately: a failure adds a `VibePulse:` note, keeps that part's last good
+value, and leaves the other rows alone.
+
 ### TeamClaude proxy quota
 
 For a remote TeamClaude server (including an Umbrel install), opt in by setting

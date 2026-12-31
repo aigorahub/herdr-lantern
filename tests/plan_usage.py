@@ -21,6 +21,7 @@ from concurrent.futures import Future, ThreadPoolExecutor
 from datetime import timedelta, timezone
 from pathlib import Path
 from unittest.mock import MagicMock, Mock, patch
+from zoneinfo import ZoneInfo
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "bin"))
@@ -1449,6 +1450,390 @@ class ConfiguredFuguTests(unittest.TestCase):
                 with self.assertRaises(sources.SourceError) as failure:
                     sources.configured_fugu_scope(self.env)
                 self.assertEqual(failure.exception.provider, "fugu")
+
+
+@unittest.skipIf(os.name == "nt", "VibePulse exports use a POSIX helper")
+class VibePulseTests(unittest.TestCase):
+    now = 1798300800
+
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name).resolve()
+        stack = contextlib.ExitStack()
+        self.addCleanup(stack.close)
+        env = {"HOME": str(self.root), "CFFIXED_USER_HOME": str(self.root), "PATH": os.defpath}
+        stack.enter_context(patch.dict(os.environ, env, clear=True))
+        self.server = {"key": "fixture", "lifetime": "one"}
+        stack.enter_context(patch.object(runtime, "server_identity", return_value=self.server))
+        self.tabs = stack.enter_context(patch.object(field, "snapshot", return_value=([], [], [])))
+        self.shared = runtime.shared_dir(self.server)
+        self.prefs = self.shared / "usage-preferences.json"
+        self.helper = self.root / "vibepulse-export"
+        self.helper.write_text(f"#!{sys.executable}\n" + """import sys, time
+from pathlib import Path
+root = Path(__file__).parent
+(root / "called").touch()
+kind, flag = sys.argv[1:]
+assert flag == "--json"
+path = root / kind
+if not path.exists():
+    sys.exit(3)
+data = path.read_text()
+if data == "timeout":
+    time.sleep(60)
+print(data)
+""")
+        self.helper.chmod(0o700)
+        self.spend = dict(schemaVersion=1, refreshSeconds=300, day="2026-12-26", dayEnd=1798347600,
+                          timeZone="America/New_York", scope="local", currency="USD", includeAutomated=True,
+                          observedAt=self.now, agents=[
+                              dict(id="codex", label="Codex", cost=3.1, observedAt=self.now),
+                              dict(id="pi", label="Pi", cost=None, observedAt=None),
+                              dict(id="zero", label="Zero", cost=0, observedAt=self.now - 601)])
+        self.reading = dict(provider="example", accountKey="opaque:AB", observedAt=self.now, stale=False,
+                            windows=[dict(name="5-hour", usedPercent=28, windowMinutes=300, resetsAt=self.now + 600)])
+        self.limits = dict(schemaVersion=1, refreshSeconds=300, readings=[self.reading])
+        field.write_json(self.prefs, {"vibepulse_export": str(self.helper)})
+        # Renders name a zone so reset times don't depend on the machine's.
+        self.zone = ZoneInfo(self.spend["timeZone"])
+        self.localtime = stack.enter_context(patch.object(Path, "readlink",
+            return_value=Path("/var/db/timezone/zoneinfo/America/New_York")))
+        self.collector = usage.Collector(self.root / "state", self.shared, "herdr", self.server)
+        self.addCleanup(self.collector.close)
+
+    def collect(self):
+        self.collector.scan()
+        self.collector.schedule()
+        for future in self.collector.in_flight():
+            future.exception(timeout=8)
+        self.collector.drain()
+        return self.collector.write()
+
+    def test_default_and_wrong_helper_never_launch(self):
+        self.prefs.unlink()
+        self.assertEqual(usage.render(self.collect()), "No open service plans.\n")
+        field.write_json(self.prefs, {"vibepulse_export": os.path.relpath(self.helper)})
+        self.assertIn("VibePulse:", usage.render(self.collect()))
+        gui = self.helper.rename(self.root / "VibePulse")
+        self.helper.symlink_to(gui)
+        for path in (gui, self.helper, self.root / "missing"):
+            field.write_json(self.prefs, {"vibepulse_export": str(path)})
+            self.assertIn("VibePulse:", usage.render(self.collect()))
+        self.assertFalse((self.root / "called").exists())
+
+    def test_failed_herdr_scan_still_collects_exports(self):
+        self.tabs.side_effect = RuntimeError("scan timed out")
+        field.write_json(self.root / "limits", self.limits)
+        snapshot = self.collect()
+        self.assertTrue(snapshot["scan_failed"])
+        self.assertEqual(snapshot["vibepulse_limits"], self.limits)
+
+    def test_invalid_preferences_pause_due_exports_until_repaired(self):
+        limits = dict(self.limits, readings=[self.reading, dict(self.reading, provider="hidden")])
+        field.write_json(self.root / "limits", limits)
+        field.write_json(self.prefs, {"vibepulse_export": str(self.helper), "excluded_providers": ["hidden"]})
+        self.collect()
+        called = self.root / "called"
+        called.unlink()
+        self.prefs.write_text("{", encoding="utf-8")
+        with patch.object(usage.time, "time", return_value=time.time() + 61):
+            paused = self.collect()
+            self.assertIn("preferences_error", paused)
+            self.assertEqual(paused["vibepulse_limits"], self.limits)
+            with patch.object(runtime, "server_identity", return_value=dict(self.server, lifetime="two")):
+                self.assertEqual(self.collect()["vibepulse_limits"], self.limits)
+            self.assertFalse(called.exists())
+            field.write_json(self.prefs, {"vibepulse_export": str(self.helper)})
+            repaired = self.collect()
+            self.assertNotIn("preferences_error", repaired)
+            self.assertEqual(repaired["vibepulse_limits"], limits)
+            self.assertTrue(called.exists())
+
+    def test_cached_exports_follow_bom_preferences_and_survive_invalid_edits(self):
+        field.write_json(self.root / "spend", self.spend)
+        field.write_json(self.root / "limits", self.limits)
+        self.collect()
+        for content in (b"{", b"[]", b"\xff"):
+            with self.subTest(content=content):
+                self.prefs.write_bytes(content)
+                cached = usage.cached_snapshot(self.shared, self.server)
+                self.assertEqual(cached["vibepulse_spend"], self.spend)
+                self.assertEqual(cached["vibepulse_limits"], self.limits)
+        preferences = {"vibepulse_export": str(self.helper), "excluded_providers": ["example"]}
+        self.prefs.write_text(json.dumps(preferences), encoding="utf-8-sig")
+        cached = usage.cached_snapshot(self.shared, self.server)
+        self.assertEqual(cached["vibepulse_spend"], self.spend)
+        self.assertEqual(cached["vibepulse_limits"]["readings"], [])
+
+    def test_restart_with_invalid_preferences_keeps_only_valid_cached_exports(self):
+        field.write_json(self.root / "spend", self.spend)
+        field.write_json(self.root / "limits", self.limits)
+        snapshot = self.collect()
+        self.collector.close()
+        (self.root / "called").unlink()
+        self.prefs.write_text("{", encoding="utf-8")
+        field.write_json(self.shared / "snapshot.json", dict(snapshot, vibepulse_spend={"agents": [None]}))
+        self.collector = usage.Collector(self.root / "state", self.shared, "herdr", self.server)
+        self.addCleanup(self.collector.close)
+        for cached in (usage.cached_snapshot(self.shared, self.server), self.collect()):
+            self.assertEqual(cached["vibepulse_limits"], self.limits)
+            self.assertNotIn("vibepulse_spend", cached)
+        self.assertFalse((self.root / "called").exists())
+        self.prefs.unlink()
+        self.assertNotIn("vibepulse_limits", self.collect())
+
+    def test_missing_nullable_fields_reject_the_export(self):
+        for kind, document, row, keys in (
+            ("spend", self.spend, self.spend["agents"][1], ("cost", "observedAt")),
+            ("limits", self.limits, self.reading["windows"][0], ("windowMinutes", "resetsAt")),
+        ):
+            for key in keys:
+                with self.subTest(kind=kind, key=key), patch.dict(row):
+                    row[key] = None
+                    sources.vibepulse_document(kind, document)
+                    del row[key]
+                    with self.assertRaises((KeyError, ValueError)):
+                        sources.vibepulse_document(kind, document)
+
+    def test_same_offset_zone_change_hides_live_and_cached_spend(self):
+        field.write_json(self.root / "spend", self.spend)
+        self.assertIn("vibepulse_spend", self.collect())
+        self.localtime.return_value = Path("/var/db/timezone/zoneinfo/America/Lima")
+        for snapshot in (usage.cached_snapshot(self.shared, self.server), self.collect()):
+            self.assertNotIn("vibepulse_spend", snapshot)
+            self.assertNotIn("Estimated spend", usage.render(snapshot, now=self.now))
+
+        self.localtime.return_value = Path("/var/db/timezone/zoneinfo/UTC")
+        field.write_json(self.root / "spend", dict(self.spend, timeZone="GMT", dayEnd=1798329600))
+        with patch.object(usage.time, "time", return_value=time.time() + 61):
+            self.assertIn("vibepulse_spend", self.collect())
+
+    def test_spend_without_tabs_distinguishes_zero_unknown_and_midnight(self):
+        self.spend["agents"].append(dict(id="tiny", label="Small amount", cost=.004, observedAt=self.now))
+        field.write_json(self.root / "spend", self.spend)
+        snapshot = self.collect()
+        output = usage.render(snapshot, now=self.now, zone=self.zone)
+        self.assertRegex(output, r"Zero +USD 0\.00\*")
+        self.assertRegex(output, r"Pi +Unknown")
+        self.assertIn("Stale", output)
+        self.assertNotIn("VibePulse:", output)
+        self.assertNotIn("No open", output)
+        narrow = usage.render(snapshot, now=self.now, width=20, zone=self.zone)
+        self.assertIn("< USD 0.01", narrow)
+        self.assertLessEqual(max(map(len, narrow.splitlines())), 20)
+        # Wide characters take two cells each, and the pane clips by cell, in rows and in the stale note.
+        for label in ("助手", "助手" * 8):
+            wide = dict(self.spend["agents"][0], label=label, cost=12.39, observedAt=self.now - 601)
+            agents = [*self.spend["agents"], dict(wide, id="wide")]
+            shown = usage.render(dict(snapshot, vibepulse_spend=dict(self.spend, agents=agents)),
+                                 now=self.now, width=20, zone=self.zone).splitlines()
+            with self.subTest(label=label):
+                self.assertEqual([fit(line, 20) for line in shown], shown)
+                self.assertIn("USD 12.39*", "\n".join(shown))
+                self.assertEqual("".join(shown).count("助"), 2 * label.count("助"))
+        midnight = usage.render(snapshot, now=self.spend["dayEnd"], zone=self.zone)
+        self.assertIn("new day", midnight)
+        self.assertNotIn("USD", midnight)
+        # A clock set back to Dec 25 must not show Dec 26's total, though Tokyo already reads Dec 26.
+        earlier = usage.render(snapshot, now=self.spend["dayEnd"] - 86401, zone=ZoneInfo("Asia/Tokyo"))
+        self.assertNotIn("USD", earlier)
+        self.prefs.unlink()
+        self.assertNotIn("vibepulse_spend", usage.cached_snapshot(self.shared, self.server))
+        self.assertNotIn("vibepulse_spend", self.collect())
+
+    def test_additional_limits_only_keep_newest_per_account_and_expire(self):
+        field.write_json(self.prefs, {"vibepulse_export": str(self.helper), "excluded_providers": ["other"]})
+        self.limits["readings"] += [dict(self.reading, provider=p) for p in
+            ("codex", "claude", "grok", "antigravity", "agy", "fugu", "teamclaude", "teamclaude_codex", "other", "gemini")]
+        self.limits["readings"] += [dict(self.reading, observedAt=self.now - 1),
+                                    dict(self.reading, accountKey="second", stale=True)]
+        field.write_json(self.root / "limits", self.limits)
+        snapshot = self.collect()
+        self.assertEqual(snapshot["vibepulse_limits"]["readings"],
+                         [self.reading, dict(self.reading, provider="gemini"), dict(self.reading, accountKey="second", stale=True)])
+        output = usage.render(snapshot, now=self.now, zone=self.zone)
+        self.assertIn("72% left*", output)
+        self.assertIn("5-hour · resets 11:10 EST", output)
+        narrow = [fit(line, 20) for line in usage.render(snapshot, now=self.now, width=20, zone=self.zone).splitlines()]
+        self.assertIn("72% left*", "\n".join(narrow))
+        self.assertIn("5-hour · resets 11:10 EST", " ".join(" ".join(narrow).replace("72% left*", "").split()))
+        self.assertNotIn("opaque", output)
+        self.assertNotIn("Estimated spend", output)
+        expired = usage.render(snapshot, now=self.now + 600)
+        self.assertIn("reset passed", expired)
+        self.assertNotIn("resets", expired)
+        self.assertNotIn("72%", expired)
+
+    def test_bad_halves_keep_direct_rows_and_last_good_export(self):
+        tabs = [{"tab_id": t} for t in ("a", "b")]
+        self.tabs.return_value = tabs, [dict(t, agent="codex", pane_id=t["tab_id"]) for t in tabs], []
+        scope = {"provider": "codex", "key": "direct"}
+        self.collector.cache["direct"] = {"result": measured(), "state": "Measured", "next_at": time.time() + 3600}
+        field.write_json(self.root / "spend", self.spend)
+        (self.root / "limits").write_text("{")
+        with patch.object(usage, "verified_scope", return_value=scope):
+            first = self.collect()
+            self.assertEqual(first["rows"][0]["tabs"], 2)
+            output = usage.render(first, now=self.now, zone=self.zone)
+            self.assertEqual(output.count("USD 3.10"), 1)
+            self.assertIn("OpenAI", output)
+            self.assertIn("VibePulse:", output)
+            field.write_json(self.root / "limits", self.limits)
+            field.write_json(self.root / "spend", dict(self.spend, schemaVersion=2))
+            with patch.object(usage.time, "time", return_value=time.time() + 61):
+                second = self.collect()
+        self.assertEqual(first["rows"], second["rows"])
+        self.assertEqual(second["vibepulse_spend"], self.spend)
+        self.assertEqual(second["vibepulse_limits"], self.limits)
+        self.assertIn("vibepulse_error", second)
+        self.assertEqual(usage.cached_snapshot(self.shared, self.server)["vibepulse_error"], "Spend unavailable.")
+        field.write_json(self.shared / "snapshot.json", dict(second, vibepulse_spend={"agents": [None]}))
+        cached = usage.cached_snapshot(self.shared, self.server)
+        self.assertEqual(cached["rows"], first["rows"])
+        self.assertNotIn("vibepulse_spend", cached)
+        self.assertIn("72% left", usage.render(cached, now=self.now))
+
+    def test_no_agent_readings_replace_previous_prices_even_when_limits_fail(self):
+        field.write_json(self.root / "spend", self.spend)
+        self.assertIn("USD 3.10", usage.render(self.collect(), now=self.now, zone=self.zone))
+        (self.root / "limits").write_text("{")
+        for tick, agents in enumerate(([self.spend["agents"][1]], []), 1):
+            with self.subTest(agents=agents), patch.object(usage.time, "time", return_value=time.time() + 61 * tick):
+                field.write_json(self.root / "spend", dict(self.spend, agents=agents))
+                snapshot = self.collect()
+                self.assertEqual(snapshot["vibepulse_spend"]["agents"], agents)
+                cached = usage.cached_snapshot(self.shared, self.server)
+                self.assertEqual(cached["vibepulse_error"], "Limits unavailable.")
+                self.assertEqual(cached["vibepulse_spend"]["agents"], agents)
+
+    def test_spend_requires_valid_document_time_even_without_agent_readings(self):
+        for observed in (None, True, self.spend["dayEnd"], self.spend["dayEnd"] + 1):
+            with self.subTest(observed=observed), self.assertRaises(ValueError):
+                sources.vibepulse_document("spend", dict(self.spend, agents=[], observedAt=observed))
+
+    def test_no_published_result_clears_previous_spend_without_error(self):
+        field.write_json(self.root / "spend", self.spend)
+        self.assertIn("vibepulse_spend", self.collect())
+        (self.root / "spend").unlink()
+        with patch.object(usage.time, "time", return_value=time.time() + 61):
+            snapshot = self.collect()
+        for result in (snapshot, usage.cached_snapshot(self.shared, self.server)):
+            self.assertNotIn("vibepulse_spend", result)
+            self.assertNotIn("vibepulse_error", result)
+
+    def test_zone_change_hides_last_good_spend_but_keeps_cached_error(self):
+        field.write_json(self.root / "spend", self.spend)
+        self.collect()
+        (self.root / "spend").write_text("{")
+        with patch.object(usage.time, "time", return_value=time.time() + 61):
+            self.collect()
+        cached = usage.cached_snapshot(self.shared, self.server)
+        self.assertEqual(cached["vibepulse_spend"], self.spend)
+        # The display zone is not the system zone, so it cannot hide figures.
+        self.assertIn("USD 3.10", usage.render(cached, now=self.now, zone=ZoneInfo("America/Toronto")))
+        # Tokyo is already on Dec 27; Chicago is still on Dec 26 but its day has other bounds.
+        for name in ("Asia/Tokyo", "America/Chicago"):
+            with self.subTest(zone=name):
+                self.localtime.return_value = Path(f"/var/db/timezone/zoneinfo/{name}")
+                changed = usage.cached_snapshot(self.shared, self.server)
+                self.assertNotIn("vibepulse_spend", changed)
+                output = usage.render(changed, now=self.now, zone=ZoneInfo(name))
+                self.assertNotIn("USD", output)
+                self.assertNotIn("Estimated spend", output)
+                self.assertIn("Spend unavailable.", output)
+
+    @unittest.skipUnless(hasattr(time, "tzset"), "A process cannot change its own time zone here")
+    def test_shell_time_zone_override_keeps_todays_spend(self):
+        field.write_json(self.root / "spend", self.spend)
+        snapshot = self.collect()
+        # Against New York's Dec 26, UTC differs only in offset and Japan is already on Dec 27.
+        for override in ("UTC0", "JST-9"):
+            with self.subTest(TZ=override):
+                try:
+                    with patch.dict(os.environ, {"TZ": override}):
+                        time.tzset()
+                        output = usage.render(snapshot, now=self.now)
+                finally:
+                    time.tzset()
+                self.assertIn("USD 3.10", output)
+
+    def test_spend_heading_names_every_account_and_machine_of_its_source(self):
+        field.write_json(self.root / "spend", dict(self.spend, scope="server", includeAutomated=False))
+        snapshot = self.collect()
+        self.assertEqual(snapshot["vibepulse_spend"]["scope"], "server")
+        for spend in (self.spend, snapshot["vibepulse_spend"]):
+            scope = spend["scope"]
+            for width in (88, 20):
+                with self.subTest(scope=scope, width=width):
+                    output = usage.render(dict(snapshot, vibepulse_spend=spend),
+                                          now=self.now, width=width, zone=self.zone)
+                    text = " ".join(output.split())
+                    self.assertIn(f"{scope} source", text)
+                    self.assertIn("all its accounts and machines", text)
+                    self.assertIn("Automated sessions on." if scope == "local" else "Automated sessions off.", text)
+                    self.assertLessEqual(max(map(len, output.splitlines())), width)
+
+    def test_nearly_used_limit_is_not_shown_as_empty(self):
+        self.reading["windows"].append(dict(self.reading["windows"][0], name="daily", windowMinutes=1440,
+                                            usedPercent=99.96))
+        field.write_json(self.root / "limits", self.limits)
+        output = usage.render(self.collect(), now=self.now, zone=self.zone)
+        self.assertIn("0.04% left", output)
+        self.assertIn("72% left", output)
+
+    def test_boolean_numbers_are_not_prices_or_percentages(self):
+        self.spend["agents"][0]["cost"] = False
+        self.reading["windows"][0]["usedPercent"] = True
+        for kind, document in (("spend", self.spend), ("limits", self.limits)):
+            with self.subTest(kind=kind), self.assertRaises(ValueError):
+                sources.vibepulse_document(kind, document)
+        field.write_json(self.root / "spend", self.spend)
+        field.write_json(self.root / "limits", self.limits)
+        output = usage.render(self.collect(), now=self.now)
+        self.assertEqual(output.count("VibePulse:"), 1)
+        self.assertNotIn("USD", output)
+        self.assertNotIn("%", output)
+
+    def test_hung_spend_does_not_hide_limits_in_collect_or_watch(self):
+        (self.root / "spend").write_text("timeout")
+        field.write_json(self.root / "limits", self.limits)
+        with contextlib.redirect_stdout(io.StringIO()) as output:
+            usage.run(self.root / "state", "herdr", False, threading.Event(), 1)
+        self.assertIn("VibePulse:", output.getvalue())
+        self.assertIn("VibePulse limits", output.getvalue())
+        (self.shared / "snapshot.json").unlink()
+        stop = threading.Event()
+        limits_drawn = threading.Event()
+        read = sources.vibepulse_read
+
+        def after_limits(path, kind, cancel, owner_fd):
+            # Start the real spend timeout only once the watch has displayed limits.
+            if kind == "spend" and not limits_drawn.wait(30):
+                raise AssertionError("Watch never displayed limits")
+            return read(path, kind, cancel, owner_fd)
+
+        with patch.object(usage, "Readout") as screen, patch.object(sources, "vibepulse_read", after_limits):
+            screen.return_value.wait.side_effect = lambda _: stop.wait(.1)
+
+            def draw(text):
+                self.assertLess(screen.return_value.draw.call_count, 600, "Watch never reported the timeout")
+                if "Herdr scan failed" in text:
+                    stop.set()
+                elif "VibePulse:" in text:
+                    self.prefs.unlink()
+                    runtime.server_identity.side_effect = RuntimeError("Herdr server status timed out")
+                elif "VibePulse limits" in text:
+                    limits_drawn.set()
+
+            screen.return_value.draw.side_effect = draw
+            usage.run(self.root / "state", "herdr", True, stop, .1)
+            frames = [call.args[0] for call in screen.return_value.draw.call_args_list]
+        self.assertIn("VibePulse:", frames[-2])
+        self.assertIn("VibePulse limits", frames[-2])
+        self.assertIn("Herdr scan failed", frames[-1])
+        self.assertNotIn("VibePulse", frames[-1])
+        self.assertTrue(any("VibePulse limits" in frame and "VibePulse:" not in frame for frame in frames))
 
 
 class OldPythonTests(unittest.TestCase):
