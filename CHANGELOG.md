@@ -12,11 +12,13 @@ All notable changes to Lantern, by Elves are documented here.
   claims, what remains, pull requests and the next step for each. It only
   reads. Automatic pickup waits for kenn-io/kata#2638.
 
-- With the optional `vibepulse_export` setting in `usage-preferences.json`,
-  Plan Usage shows VibePulse's spending beside subscription limits (#210).
-- Monitors and scheduled desktop wakes use the cron times reported by Kata,
-  supporting a wider range of cron schedules and one-time reminders. These
-  wakes require Kata 0.28.0 or later (#203).
+- On macOS, with the optional `vibepulse_export` setting in
+  `usage-preferences.json` pointing to a VibePulse build that includes
+  `vibepulse-export`, Plan Usage shows VibePulse's estimated spending beside
+  subscription limits (#210).
+- Monitors, cron schedules and one-time reminders use the times reported by
+  Kata, supporting a wider range of cron schedules. These wakes require Kata
+  0.28.0 or later (#203).
 - The reap preview says whether each finished helper's checkout has
   uncommitted changes or could not be checked (#213).
 
@@ -69,7 +71,7 @@ All notable changes to Lantern, by Elves are documented here.
   endings and day counts, and Plan Usage shows monthly limits (#209).
 - An invalid `usage-preferences.json` now pauses usage requests and shows a
   warning. Codex saved resets keep their per-run limit and unfinished attempts
-  across team changes, and start a new run once every registered terminal has
+  when a team's seats change, and start a new run once every registered terminal has
   closed (#209).
 - Relayed agent prompts keep an explicit timeout instead of adding the default
   timeout after it (#195).
@@ -77,10 +79,11 @@ All notable changes to Lantern, by Elves are documented here.
   upgrades, wraps notes to the terminal width, and can close a verified
   npm-launched Codex process. Goals and Elves run lists show current results
   more accurately (#206).
-- Moving Lantern replaces its stale Claude status hooks. Editing settings
-  preserves symlinks and handles files that start with a byte order mark, chat
-  labels show the effective effort, and doctor detects `cursor-agent` and
-  warns about incomplete Gemini setups (#208).
+- After Lantern is moved, opening the desktop chat with Claude replaces its
+  stale Claude status hooks. Editing settings preserves symlinks and handles
+  files that start with a byte order mark, and chat labels show the effective
+  effort. On desktop, doctor detects `cursor-agent` and warns that Gemini needs
+  the legacy plugin (#208).
 
 ## [0.23.0] - 2026-12-16
 
