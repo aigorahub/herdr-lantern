@@ -7,15 +7,13 @@ All notable changes to Lantern, by Elves are documented here.
 ## [0.24.0] - 2026-12-30
 
 ### Added
-
 - `lantern-app kata recover` lists open assignments after a restart with their
   claims, what remains, pull requests and the next step for each. It only
   reads. Automatic pickup waits for kenn-io/kata#2638.
-
 - On macOS, with the optional `vibepulse_export` setting in
-  `usage-preferences.json` pointing to a VibePulse build that includes
-  `vibepulse-export`, Plan Usage shows VibePulse's estimated spending beside
-  subscription limits (#210).
+  `usage-preferences.json` set to the path of VibePulse's `vibepulse-export`
+  helper, Plan Usage shows VibePulse's estimated spending beside subscription
+  limits (#210).
 - Monitors, cron schedules and one-time reminders use the times reported by
   Kata, supporting a wider range of cron schedules. These wakes require Kata
   0.28.0 or later (#203).
@@ -23,11 +21,9 @@ All notable changes to Lantern, by Elves are documented here.
   uncommitted changes or could not be checked (#213).
 
 ### Changed
-
 - Codex Astra coordinators use persistent mode when the installed catalog
   advertises it and no explicit effort is configured. Worker and reviewer
   defaults remain unchanged, and `astra persistent` is now a valid route.
-
 - In Kata record mode, every assignment needs a live timed claim before an
   agent starts. Field Status refuses to register an unclaimed issue or a local
   work key. The chat is told to renew its claims during monitor passes and
@@ -41,14 +37,13 @@ All notable changes to Lantern, by Elves are documented here.
   `lantern-app tab-copy enable` to update. `lantern-app tab-copy revert`
   restores the original layout. `lantern-app tab-copy` with no action now shows
   the status instead of enabling the copy (#129).
-
 - PROJECT reads the highest-priority Kata issues first, with a fallback for
-  older Kata versions, and keeps older issues that need attention visible (#201).
+  older Kata versions, and keeps older issues that need attention visible
+  (#201).
 - Codex agents launched by the legacy plugin can load the full Lantern
   instructions instead of stopping at Codex's default 32 KiB limit (#147).
 
 ### Fixed
-
 - `agent-switch start` waits for the replacement's first turn to start, so
   a long first turn no longer reports a failure. If confirmation times out,
   the offer stays used and the error asks you to inspect the pane (#181).
@@ -64,15 +59,15 @@ All notable changes to Lantern, by Elves are documented here.
   standard input as UTF-8. Under a Windows code page, a character such as `→`
   crashed the run and blocked its job name, and `é` arrived as a wrong byte
   (#164).
-
-- Claude weekly reset times without a year use the year closest to the current
-  time, so an expired December 31 reset read on January 1 is shown as expired (#166, #209).
+- Claude weekly reset times without a year use the year closest to the
+  current time, so an expired December 31 reset read on January 1 is shown as
+  expired (#166, #209).
 - Claude preflight recognizes more weekly usage lines, including Windows line
   endings and day counts, and Plan Usage shows monthly limits (#209).
 - An invalid `usage-preferences.json` now pauses usage requests and shows a
-  warning. Codex saved resets keep their per-run limit and unfinished attempts
-  when a team's seats change, and start a new run once every registered terminal has
-  closed (#209).
+  warning. Codex saved resets keep their per-run limit and unfinished
+  attempts when a team's seats change, and start a new run once every
+  registered terminal has closed (#209).
 - Relayed agent prompts keep an explicit timeout instead of adding the default
   timeout after it (#195).
 - Field Status keeps migrated review notes and matching reviews across
