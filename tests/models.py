@@ -170,6 +170,18 @@ class Models(unittest.TestCase):
                 with self.assertRaisesRegex(route.RouteError, "ambiguous"):
                     route.codex_route(phrase)
 
+    def test_cursor_agent_only_catalog(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, PATH=tmp):
+            binary = Path(tmp) / ("cursor-agent.cmd" if os.name == "nt" else "cursor-agent")
+            row = "gpt-5.6-sol-high-fast - GPT Sol"
+            if os.name == "nt":
+                binary.write_text(f'@echo off\nif "%1"=="--list-models" echo {row}\n')
+            else:
+                binary.write_text(f'#!/bin/sh\n[ "$1" = --list-models ] && echo "{row}"\n')
+                binary.chmod(0o755)
+            self.assertEqual(route.cursor_route("default")["model"], "gpt-5.6-sol-high-fast")
+            self.assertEqual(self.check("cursor", "gpt-5.6-sol-high-fast", "high")[0], 0)
+
     def test_cursor_current_openai_and_grok_ids(self):
         catalog = """Available models
 grok-4.7-high-fast - Grok 4.7 High Fast
@@ -436,6 +448,8 @@ claude-opus-5-5-high-fast - Claude Opus 5.5 1M High Fast
             ("none", cost_only, 2, "not logged in", None),
             ("login-source", json.dumps({"result": "Current session: 0% used"}), 0, None, None),
             ("login-source", json.dumps({"result": "Current session: 100% used"}), 3, "100% used", None),
+            ("login-source", json.dumps({"result": "Current week (all models): 101% used\nCurrent session: 100% used"}),
+             3, "Current session is 100% used", None),
             (None, cost_only, 0, "unknown", "unrecognized text"),
             ("", cost_only, 0, "unknown", "unrecognized text"),
             ("   ", cost, 0, "unknown", None),
@@ -555,6 +569,10 @@ claude-opus-5-5-high-fast - Claude Opus 5.5 1M High Fast
             ("garbage-json", "not json", "usage read returned unparseable JSON"),
             ("error-flag", json.dumps({"result": "Current session: 100% used", "is_error": True}), "usage read reported an error"),
             ("unrecognized", json.dumps({"result": "hello from claude"}), "usage read returned unrecognized text"),
+            ("out-of-range week", json.dumps({"result": "Current week (all models): 101% used · day 6 of 7"}),
+             "usage read returned unrecognized text"),
+            ("partly invalid", json.dumps({"result": "Current session: 12% used\nCurrent week (all models): 101% used"}),
+             "usage read returned unrecognized text"),
         )
         self.cursor_error = None
         for label, usage, note in samples:
@@ -565,6 +583,29 @@ claude-opus-5-5-high-fast - Claude Opus 5.5 1M High Fast
                 self.assertTrue(payload["available"])
                 self.assertEqual(payload["quota"], "unknown")
                 self.assertEqual(payload["quota_note"], note)
+
+    def test_claude_exhausted_week_with_day_count(self):
+        usage = json.dumps({"result": "Current session: 12% used\n"
+                            "Current week (all models): 100% used · day 6 of 7 · resets Dec 25 at 6am (UTC)"})
+        with patch.object(preflight, "run", side_effect=self.claude_run(usage)):
+            code, payload = self.check("claude", "claude-fable-5-1", "high")
+        self.assertEqual((code, payload["available"], payload["quota"]), (3, False, "unavailable"))
+        self.assertIn("Dec 25 at 6am (UTC)", payload["reason"])
+
+    def test_claude_exhausted_decimal_week_with_day_count(self):
+        usage = json.dumps({"result": "Current session: 12% used\n"
+                            "Current week (all models): 100.0% used · day 6 of 7"})
+        with patch.object(preflight, "run", side_effect=self.claude_run(usage)):
+            code, payload = self.check("claude", "claude-fable-5-1", "high")
+        self.assertEqual((code, payload["available"], payload["quota"]), (3, False, "unavailable"))
+        self.assertIn("Current week (all models) is 100% used", payload["reason"])
+
+    def test_claude_exhausted_session_without_reset_on_crlf(self):
+        usage = json.dumps({"result": "Current session: 100% used\r\nCurrent week (all models): 20% used\r\n"
+                            "Current week (Fable): 10% used"})
+        with patch.object(preflight, "run", side_effect=self.claude_run(usage)):
+            code, payload = self.check("claude", "claude-fable-5-1", "high")
+        self.assertEqual((code, payload["available"], payload["quota"]), (3, False, "unavailable"))
 
     def test_claude_exhausted_bucket_keeps_substitute(self):
         usage = json.dumps({

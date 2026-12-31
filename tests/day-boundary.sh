@@ -50,8 +50,10 @@ case "${1:-} ${2:-}" in
         printf 'handoff-id: %s\n' "$LANTERN_EVENING_ID" >"$LANTERN_EVENING_HANDOFF"
     elif [ "${FAKE_SKIP_HANDOFF:-}" != 1 ]; then
         {
-            printf 'handoff-id: %s\n' "$LANTERN_EVENING_ID"
-            printf '%s\n' \
+            cr=
+            if [ "${FAKE_CRLF:-}" = 1 ]; then cr=$(printf '\r'); fi
+            printf "%s$cr\n" \
+                "handoff-id: $LANTERN_EVENING_ID" \
                 'utc: 2026-09-25T00:00:00Z' \
                 'active: preserved w2' \
                 'closed-temporary: w3' \
@@ -97,6 +99,17 @@ state=$tmp/state
 mkdir -p "$state"
 printf '%s\n' w9 >"$state/workspace.id"
 printf '%s\n' w9:p9 >"$state/pane.id"
+sh "$root/tests/fixtures/no-python.sh" "$tmp/no-python"
+if PATH="$tmp/no-python:$PATH" FAKE_HERDR_LOG=$tmp/no-python.log FAKE_PANE_CLOSED=$closed \
+    HERDR_PLUGIN_ROOT=$root HERDR_PLUGIN_STATE_DIR=$state HERDR_BIN_PATH=$fake \
+    sh "$root/evening.sh" 2>"$tmp/no-python.err"; then
+    fail "evening succeeded without Python"
+fi
+if grep -qF '<agent prompt' "$tmp/no-python.log" 2>/dev/null; then
+    fail "evening started the audit without Python"
+fi
+grep -qF 'Python 3' "$tmp/no-python.err" || fail "missing Python was not diagnosed"
+
 native_writer=
 native_expected=
 case $(uname -s 2>/dev/null || printf unknown) in
@@ -206,7 +219,7 @@ printf '%s\n' w9 >"$state_claude/workspace.id"
 printf '%s\n' w9:p9 >"$state_claude/pane.id"
 before_delete=$(wc -l <"$codex_log")
 rm -f "$closed"
-FAKE_HELPER_KIND=claude FAKE_HERDR_LOG=$log FAKE_PANE_CLOSED=$closed \
+FAKE_CRLF=1 FAKE_HELPER_KIND=claude FAKE_HERDR_LOG=$log FAKE_PANE_CLOSED=$closed \
     HERDR_PLUGIN_ROOT=$root HERDR_PLUGIN_STATE_DIR=$state_claude \
     HERDR_BIN_PATH=$fake sh "$root/evening.sh" >"$tmp/claude.out" ||
     fail "non-Codex evening cleanup"

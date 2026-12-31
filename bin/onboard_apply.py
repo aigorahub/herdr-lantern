@@ -1,6 +1,7 @@
 """Serialize edits across all state roots that share one config."""
 from __future__ import annotations
 
+from codecs import BOM_UTF8
 import subprocess
 import sys
 import tempfile
@@ -33,12 +34,15 @@ def config_lock(conf: Path):
 
 def edit_config(conf: Path, pairs: dict[str, str], guard=None, *, shell="sh", remove=()) -> None:
     with config_lock(conf):
-        original = conf.read_bytes() if conf.exists() else None
+        target = conf.resolve()
+        original = target.read_bytes() if target.exists() else None
         # Only the lock owner can publish. A shell that outlives this process
         # can finish editing its private copy without changing the live file.
-        with tempfile.TemporaryDirectory(dir=conf.parent) as directory:
+        with tempfile.TemporaryDirectory(dir=target.parent) as directory:
             draft = Path(directory) / "helper.conf"
             source = original if original is not None else (ROOT / "helper.conf.example").read_bytes()
+            # Key replacement and removal match at byte zero.
+            source = source.removeprefix(BOM_UTF8)
             if remove:
                 keys = tuple(key.encode() + b"=" for key in remove)
                 source = b"\n".join(line for line in source.split(b"\n") if not line.startswith(keys))
@@ -56,9 +60,10 @@ def edit_config(conf: Path, pairs: dict[str, str], guard=None, *, shell="sh", re
                 draft.write_bytes(draft.read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
             if pairs or remove or original is None:
                 # A manual editor does not take apply.lock.
-                if (conf.read_bytes() if conf.exists() else None) != original:
+                current = target.read_bytes() if target.exists() else None
+                if current != original or conf.resolve() != target:
                     raise RuntimeError("helper.conf changed during the edit. Retry with the new settings.")
-                draft.replace(conf)
+                draft.replace(target)
 
 
 if __name__ == "__main__":

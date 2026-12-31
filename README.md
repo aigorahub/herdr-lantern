@@ -687,7 +687,9 @@ quota, payment, or requests outside that scope. Cutoff recovery for an
 existing run keeps its separate login restart procedure.
 
 Seat language selects the CLI and model separately. "Cursor" uses `--kind
-cursor` with the live Cursor Sol default. Bare "Grok", "Grok Build", and
+cursor` with Sol high Fast when the live catalog lists it, otherwise the
+first high and fast entry that is not `auto`, Composer, or Grok. If none
+remains, Lantern refuses the request. Bare "Grok", "Grok Build", and
 "SuperGrok" use `--kind grok`. The Grok default is `grok-4.7-build-fast` at
 medium effort. "In Cursor with Grok" uses `--kind cursor`. "Fugu" uses
 `--kind codex` with the `codex-fugu` profile (`-p fugu`) and a model from
@@ -1105,7 +1107,9 @@ access; native CLI remapping remains explicit. See [Gemini routing](docs/gemini-
   high, xhigh, and max. It keeps the Fable quota check and substitute consent.
 - Cursor: `fable 5.1 high` and `fable 5.1 thinking high` select the exact
   `claude-fable-5-1-*` entries. Cursor Astra remains unavailable unless
-  `agent --list-models` adds it. The Cursor default remains live Sol high Fast.
+  `agent --list-models` adds it. The Cursor default is Sol high Fast
+  when it is listed, otherwise the first high and fast entry that is not
+  `auto`, Composer, or Grok. If none remains, the request is refused.
 
 The 2026-09-05 check differs from the kickoff catalog. Codex now lists Astra
 Fast with tier ID `priority`. The default keeps it off. A Fast request needs
@@ -1380,9 +1384,10 @@ A switch requires a session ID or a terminal ID with a turn sequence.
 Legacy lists without these fields support inspection only. Lantern reserves
 the offer before tab creation. It checks the exact replacement and its
 visible input prompt before sending one workspace brief and task reference.
-A failed read after the send leaves delivery unconfirmed. The offer stays
-used. Inspect the returned tab label or pane ID and
-the saved offer before continuing. Never repeat an uncertain prompt.
+The command returns as soon as Herdr sees the new agent start a turn.
+If Herdr cannot confirm that start, delivery stays unconfirmed and the
+offer stays used. Inspect the returned tab label or pane ID and the saved
+offer before continuing. Never repeat an uncertain prompt.
 
 State uses `LANTERN_HERD_STATE_DIR`. Outside Lantern, pass `--state-dir <path>`
 before the command. Use `--herdr <path>` to select the Herdr wrapper.

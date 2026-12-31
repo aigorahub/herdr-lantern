@@ -205,6 +205,7 @@ if [ -n "${HERDR_PLUGIN_CONFIG_DIR:-}" ]; then
         HELPER_AGENT=$(helper_detect_agent) || HELPER_AGENT=
     fi
     if [ -n "$conf_ok" ]; then
+        HELPER_EFFORT=$(helper_effective_effort "$HELPER_AGENT" "$HELPER_EFFORT" "$HELPER_EXTRA_ARGS")
         case $HELPER_AGENT in
         codex | claude | grok | devin | agent | cursor | pi)
             label_model=$(helper_effective_model "$HELPER_MODEL" "$HELPER_EXTRA_ARGS")

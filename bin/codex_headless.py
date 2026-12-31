@@ -202,6 +202,8 @@ def run_reserved(mode, cwd, job, model_phrase, prompt, route_module, checker_mod
                 argv,
                 input=PROMPT_PREFIX + prompt.strip() + "\n",
                 text=True,
+                encoding="utf-8",
+                errors="replace",
                 check=False,
             )
         except OSError as error:
@@ -279,7 +281,23 @@ def main(argv: Sequence[str] | None = None) -> int:
             print("codex-headless: LANTERN_HERD_STATE_DIR is not set", file=sys.stderr)
             return 2
         state_dir = Path(value)
-    prompt = args.prompt if args.prompt is not None else sys.stdin.read()
+    prompt = args.prompt
+    if prompt is None:
+        # Windows decodes a pipe with the ANSI code page unless told otherwise.
+        if hasattr(sys.stdin, "reconfigure"):
+            sys.stdin.reconfigure(encoding="utf-8", errors="strict")
+        try:
+            prompt = sys.stdin.read()
+        except UnicodeDecodeError:
+            print("codex-headless: the prompt on stdin is not UTF-8", file=sys.stderr)
+            return 2
+    elif os.name == "posix" and re.search(r"[\udc80-\udcff]", prompt):
+        # In an ASCII locale, Python preserves non-ASCII argv bytes as surrogate escapes.
+        try:
+            prompt = os.fsencode(prompt).decode("utf-8")
+        except UnicodeError:
+            print("codex-headless: the prompt argument is not UTF-8", file=sys.stderr)
+            return 2
     try:
         report = run_job(
             mode=args.mode,

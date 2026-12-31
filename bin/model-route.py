@@ -55,6 +55,9 @@ def run_catalog(
 ) -> str:
     command_name = command[0]
     executable = shutil.which(command_name)
+    if executable is None and command_name == "agent":
+        command_name = "cursor-agent"
+        executable = shutil.which(command_name)
     if os.name == "nt" and executable is not None:
         suffix = os.path.splitext(executable)[1].lower()
         if suffix not in {".exe", ".com", ".cmd", ".bat"}:

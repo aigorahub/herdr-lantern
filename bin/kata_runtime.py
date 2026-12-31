@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import threading
 import time
+from codecs import BOM_UTF8
 from contextlib import contextmanager
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -85,7 +86,7 @@ def configured(path, *, tracked=False):
         return False
     keys = (b"HELPER_KATA_PROJECT", b"HELPER_KATA_RUNTIME")
     values = {}
-    for line in content.split(b"\n"):
+    for line in content.removeprefix(BOM_UTF8).split(b"\n"):
         key, _, value = line.rstrip(b"\r").partition(b"=")
         if key in keys:
             if len(value) >= 2 and value[:1] in (b'"', b"'") and value[:1] == value[-1:]:
