@@ -1011,6 +1011,24 @@ class DesktopTests(unittest.TestCase):
             self.assertIn("--no-daemon", args)
             self.assertIn("--dangerously-bypass-approvals-and-sandbox", args)
 
+    def test_codex_launch_preserves_listed_hidden_and_unlisted_model_ids(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, PATH=tmp):
+            shutil.copyfile(Path(__file__).parent / "fixtures/codex-helper-models.json", Path(tmp) / "models.json")
+            command = Path(tmp) / ("codex.cmd" if os.name == "nt" else "codex")
+            if os.name == "nt":
+                command.write_text('@type "%~dp0models.json"\n')
+            else:
+                command.write_text('#!/bin/sh\n/bin/cat "${0%/*}/models.json"\n')
+                command.chmod(0o700)
+            for model in ("gpt-5.1-codex-max", "gpt-5.6-sol", "sol", "gpt-5.6"):
+                with self.subTest(model=model):
+                    args = desktop.helper_argv({"HELPER_AGENT": "codex", "HELPER_MODEL": model}, "prompt")
+                    self.assertEqual(args[args.index("--model") + 1], model)
+                    self.assertNotIn('model_reasoning_effort="max"', args)
+            args = desktop.helper_argv({"HELPER_AGENT": "codex", "HELPER_MODEL": "astra high"}, "prompt")
+            self.assertEqual(args[args.index("--model") + 1], "gpt-6.3-astra")
+            self.assertIn('model_reasoning_effort="high"', args)
+
     def test_codex_coordinator_uses_catalog_persistent_when_no_effort_is_set(self):
         with patch.object(desktop, "helper_command", return_value=("codex", "codex")), \
                 patch.object(desktop, "codex_route_info",

@@ -562,7 +562,7 @@ helper_codex_route() {
     # $_helper_cc_python is split on purpose: Windows uses `py -3`.
     # shellcheck disable=SC2086
     _helper_cc_route=$(
-        set -- "$_helper_cc_root/bin/model-route.py"
+        set -- "$_helper_cc_root/bin/model-route.py" --helper-model
         [ "$_helper_cc_coordinator" = 1 ] && set -- "$@" --coordinator
         [ "$_helper_cc_ignore_effort" = 1 ] && set -- "$@" --ignore-effort
         [ "$_helper_cc_ignore_fast" = 1 ] && set -- "$@" --ignore-fast
@@ -575,8 +575,14 @@ helper_codex_route() {
     *'"kind":"codex"'*'"model":"'*'"service_tier":"'*) ;;
     *) return 1 ;;
     esac
-    _helper_cc_resolved_model=${_helper_cc_route#*'"model":"'}
-    _helper_cc_resolved_model=${_helper_cc_resolved_model%%'"'*}
+    # Shell slicing cannot decode JSON escapes in a configured ID.
+    case $_helper_cc_route in
+    *'"exact_model":true'*) _helper_cc_resolved_model=$_helper_cc_model ;;
+    *)
+        _helper_cc_resolved_model=${_helper_cc_route#*'"model":"'}
+        _helper_cc_resolved_model=${_helper_cc_resolved_model%%'"'*}
+        ;;
+    esac
     _helper_cc_effort=
     case $_helper_cc_route in
     *'"effort":"'*)

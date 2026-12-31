@@ -13,7 +13,7 @@ import sys
 from dataclasses import dataclass
 
 import model_catalog
-from model_catalog import claude_model_catalog, listed_codex_models, model_words
+from model_catalog import claude_model_catalog, model_words
 
 
 EFFORT_ALIASES = {
@@ -141,33 +141,47 @@ def choose(candidates: list[tuple[str, set[str]]], terms: tuple[str, ...]) -> st
     return names[0]
 
 
-def codex_route(
-    phrase: str,
-    *,
-    coordinator: bool = False,
-    ignore_effort: bool = False,
-    ignore_fast: bool = False,
-) -> dict[str, object]:
+def parse_codex_phrase(phrase: str) -> ParsedPhrase:
     if phrase.strip().lower() == "default":
         phrase = "astra"
     parsed = parse_phrase(phrase, keep_effort=False, effort_aliases=CODEX_EFFORT_ALIASES)
     if set(parsed.terms) <= {"gpt", "codex", "6"} and "6" in parsed.terms:
         fail("model phrase is ambiguous: name astra, sol, or luna")
+    return parsed
+
+
+def codex_route(
+    phrase: str,
+    *,
+    helper_model: bool = False,
+    coordinator: bool = False,
+    ignore_effort: bool = False,
+    ignore_fast: bool = False,
+) -> dict[str, object]:
+    parsed = None if helper_model else parse_codex_phrase(phrase)
     try:
-        models = listed_codex_models(run_catalog(["codex", "debug", "models"]))
+        models, hidden = model_catalog.codex_catalog(run_catalog(["codex", "debug", "models"]))
     except ValueError as error:
         fail(str(error))
-    model_id = choose(
-        [
-            (
-                str(model.get("slug", "")),
-                candidate_tokens(str(model.get("slug", "")), str(model.get("display_name", ""))),
-            )
-            for model in models
-        ],
-        parsed.terms,
-    )
-    model = next(item for item in models if item.get("slug") == model_id)
+    if helper_model and any(model["slug"] == phrase for model in models):
+        # An ID suffix such as -max is part of the configured model name.
+        model_id = phrase
+        parsed = ParsedPhrase((), None, False)
+    else:
+        if helper_model:
+            # Both launchers keep HELPER_MODEL verbatim when no route is available.
+            looks_like_id = not re.search(r"\s", phrase) and re.search(r"[\d._:/-]", phrase)
+            if phrase in hidden or looks_like_id:
+                fail("configured model ID is not listed")
+        parsed = parsed or parse_codex_phrase(phrase)
+        model_id = choose(
+            [
+                (str(model["slug"]), candidate_tokens(str(model["slug"]), str(model.get("display_name", ""))))
+                for model in models
+            ],
+            parsed.terms,
+        )
+    model = next(item for item in models if item["slug"] == model_id)
     efforts = {str(item.get("effort")) for item in model.get("supported_reasoning_levels", [])}
     requested_effort = None if ignore_effort else parsed.effort
     if requested_effort and requested_effort not in efforts:
@@ -470,7 +484,7 @@ def main() -> int:
     arguments = [
         argument
         for argument in sys.argv[1:]
-        if argument not in {"--coordinator", "--ignore-effort", "--ignore-fast"}
+        if argument not in {"--helper-model", "--coordinator", "--ignore-effort", "--ignore-fast"}
     ]
     coordinator = "--coordinator" in flags
     ignore_effort = "--ignore-effort" in flags
@@ -495,10 +509,13 @@ def main() -> int:
         if arguments[0] == "codex":
             route = routes[arguments[0]](
                 phrase,
+                helper_model="--helper-model" in flags,
                 coordinator=coordinator,
                 ignore_effort=ignore_effort,
                 ignore_fast=ignore_fast,
             )
+            if "--helper-model" in flags:
+                route["exact_model"] = route["model"] == phrase
         else:
             route = routes[arguments[0]](phrase)
     except RouteError as error:

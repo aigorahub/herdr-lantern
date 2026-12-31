@@ -649,7 +649,7 @@ def codex_route_info(
     """Return the catalog model and only explicitly eligible Codex settings."""
     if not model:
         return "", "", "", "", False
-    command = [sys.executable, str(ROOT / "bin/model-route.py")]
+    command = [sys.executable, str(ROOT / "bin/model-route.py"), "--helper-model"]
     if coordinator:
         command.append("--coordinator")
     if ignore_effort:

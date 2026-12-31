@@ -2477,10 +2477,11 @@ for stub_bin in agent devin claude codex grok pi herdr; do
         'printf "\n"' 'exit 0' >"$argv_bin/$stub_bin"
     chmod +x "$argv_bin/$stub_bin"
 done
+cp "$root/tests/fixtures/codex-helper-models.json" "$argv_bin/models.json"
 cat >"$argv_bin/codex" <<'EOF'
 #!/bin/sh
 if [ "$1 $2" = "debug models" ]; then
-    printf '%s\n' '{"models":[{"slug":"gpt-6.3-astra","display_name":"GPT-6.3-Astra","visibility":"list","default_reasoning_level":"medium","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},{"effort":"max"},{"effort":"ultra"},{"effort":"persistent"}],"service_tiers":[],"additional_speed_tiers":[]}]}'
+    cat "${0%/*}/models.json"
     exit 0
 fi
 printf 'ARGV:'
@@ -2492,7 +2493,7 @@ chmod +x "$argv_bin/codex"
 cat >"$argv_bin/codex.cmd" <<'EOF'
 @echo off
 if "%1 %2"=="debug models" (
-    echo {"models":[{"slug":"gpt-6.3-astra","display_name":"GPT-6.3-Astra","visibility":"list","default_reasoning_level":"medium","supported_reasoning_levels":[{"effort":"low"},{"effort":"medium"},{"effort":"high"},{"effort":"xhigh"},{"effort":"max"},{"effort":"ultra"},{"effort":"persistent"}],"service_tiers":[],"additional_speed_tiers":[]}]}
+    type "%~dp0models.json"
     exit /b 0
 )
 set "line=ARGV:"
@@ -2675,6 +2676,12 @@ argv_is "codex" 'HELPER_AGENT="codex"
 HELPER_MODEL="gpt-x"
 HELPER_EFFORT="high"
 HELPER_CWD="~"' ' [--model] [gpt-x] [--config] [model_reasoning_effort="high"] [--dangerously-bypass-approvals-and-sandbox]'
+
+for model_id in gpt-5.1-codex-max gpt-5.6-sol café-max; do
+    argv_is "codex exact $model_id" "HELPER_AGENT=codex
+HELPER_MODEL=$model_id
+HELPER_CWD=~" " [--model] [$model_id] [--dangerously-bypass-approvals-and-sandbox]"
+done
 
 argv_is "codex Astra persistent" 'HELPER_AGENT="codex"
 HELPER_MODEL="astra"
