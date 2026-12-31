@@ -376,6 +376,8 @@ def snapshot(inventory: dict, terminals: dict[str, dict], sources: dict[str, dic
                     row.update(legacy_binary=binary, legacy_pane_id=original["pane_id"])
                 elif status.get("app"):
                     row["agent"] = APP_AGENT_NAMES.get(status["app"], status["app"])
+                    if cwd := (terminal.get("foreground") or {}).get("cwd"):
+                        row["foreground_cwd"] = cwd
                 if row.get("agent"):
                     result["agents"].append(row)
                 result["panes"].append(row)

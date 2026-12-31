@@ -2999,7 +2999,7 @@ class ReapTests(unittest.TestCase):
         self.assertIn("skipped w1:p1 Sol Reviewer: changed since listing", reply.stdout)
         self.assertEqual(closed.read_text(encoding="utf-8"), "")
 
-    def desktop_reap(self, scenario, command):
+    def desktop_reap(self, scenario, command, checkouts=None):
         import desktop
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -3008,6 +3008,8 @@ class ReapTests(unittest.TestCase):
             panes = {"target": "t1", "parent": "t2", "bridge": "t3", "home": "t4", "other-home": "t5"}
             if scenario in {"missing-spaces", "null-spaces", "missing-tab", "null-close"}:
                 panes["next"] = "t7"
+            if checkouts:
+                panes.update({pane: f"extra-{pane}" for pane in checkouts})
             terminals = {}
             for pid, address in enumerate(panes.values(), 100):
                 terminals[address] = {"address": address, "pid": pid, "cwd": cwd, "state": "live",
@@ -3016,6 +3018,13 @@ class ReapTests(unittest.TestCase):
             terminals["t3"]["foreground"]["argv"] = [str(state.resolve() / "herdr"), "terminal", "attach", "legacy"]
             terminals["t5"]["labels"] = {"lantern.desktop": "home"}
             terminals["t6"] = {"address": "t6", "state": "live", "parent": "t2"}
+            for pane, directory in (checkouts or {}).items():
+                terminals[panes[pane]]["cwd"] = str(directory)
+            if scenario == "preview":
+                terminals["t1"]["cwd"] = str(state / "missing")
+                shared = terminals[panes["shared"]]
+                shared["foreground"]["cwd"] = shared["cwd"]
+                shared["cwd"] = str(checkouts["clean"])
             if scenario == "wrapper":
                 terminals["t1"]["foreground"].update(
                     name="zsh", argv=["/bin/zsh", "-ic", '"$@"; exec "$0" -i', "/bin/zsh", "codex", "--no-daemon"])
@@ -3090,6 +3099,48 @@ class ReapTests(unittest.TestCase):
                 else:
                     reply = run(*command)
             return reply, closes
+
+    def test_reap_preview_checks_shared_checkout_once_and_distinguishes_unavailable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            checkouts = {name: root / name for name in ("clean", "staged", "unstaged", "untracked")}
+            env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+            env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+            for directory in checkouts.values():
+                subprocess.run(["git", "init", "-q", str(directory)], env=env, check=True)
+            (checkouts["staged"] / "new").touch()
+            subprocess.run(["git", "add", "new"], cwd=checkouts["staged"], env=env, check=True)
+            tracked = checkouts["unstaged"] / "tracked"
+            tracked.touch()
+            subprocess.run(["git", "add", "tracked"], cwd=tracked.parent, env=env, check=True)
+            subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.org",
+                            "commit", "--no-gpg-sign", "-qm", "fixture"], cwd=tracked.parent, env=env, check=True)
+            tracked.write_text("edited", encoding="utf-8")
+            (checkouts["untracked"] / "new").touch()
+            checkouts["shared"] = tracked.parent / "subdir"
+            checkouts["shared"].mkdir()
+            with patch.dict(os.environ, GIT_DIR=str(checkouts["clean"] / ".git"),
+                            GIT_WORK_TREE=str(checkouts["clean"])), \
+                    patch.object(subprocess, "run", wraps=subprocess.run) as calls:
+                reply, closes = self.desktop_reap("preview", ("reap",), checkouts)
+            self.assertEqual(reply.returncode, 0, reply.stderr)
+            self.assertEqual(closes, [])
+            lines = reply.stdout.splitlines()
+            self.assertIn("would close clean codex", lines)
+            for pane in ("staged", "unstaged", "untracked", "shared"):
+                self.assertTrue(any(line.startswith(f"would close {pane} codex")
+                                    and "uncommitted changes in checkout" in line for line in lines), lines)
+            self.assertTrue(any(line.startswith("would close target codex")
+                                and "could not check for uncommitted changes" in line for line in lines), lines)
+            self.assertEqual(sum("status" in call.args[0] for call in calls.call_args_list), 4)
+
+            with patch.object(subprocess, "run", wraps=subprocess.run) as calls:
+                reply, closes = self.desktop_reap("preview", ("reap", "--pane", "clean", "--yes"), checkouts)
+            self.assertEqual(reply.returncode, 0, reply.stderr)
+            self.assertEqual(closes, ["clean"])
+            self.assertIn("would close staged codex: uncommitted changes in checkout", reply.stdout)
+            self.assertIn("would close target codex: could not check for uncommitted changes", reply.stdout)
+            self.assertEqual(sum("status" in call.args[0] for call in calls.call_args_list), 3)
 
     def test_reap_desktop_closes_with_pane_close_and_protects_home_children_and_bridges(self):
         cases = (

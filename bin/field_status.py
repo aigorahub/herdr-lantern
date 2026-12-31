@@ -1164,7 +1164,9 @@ def reap_plan(field: Field, keep: dict) -> list[tuple[dict, str, str]]:
     plan = []
     for row in field.rows:
         if row["has_agent"]:
-            reason = reap_skip_reason(row, agents.get(row["pane_id"], {}), field, keep, children)
+            agent = agents.get(row["pane_id"], {})
+            reason = reap_skip_reason(row, agent, field, keep, children)
+            row = dict(row, cwd=agent.get("foreground_cwd") or agent.get("cwd"))
             plan.append((row, "skip" if reason else "close", reason))
     return plan
 
@@ -1304,28 +1306,57 @@ def reap_candidate(state_dir: Path, binary: str, timeout: float, listed: dict) -
     return ""
 
 
+def checkout_hint(cwd: object, timeout: float, hints: dict[str, str]) -> str:
+    unavailable = ": could not check for uncommitted changes"
+    if not isinstance(cwd, str) or not os.path.isabs(cwd):
+        return unavailable
+    if cwd in hints:
+        return hints[cwd]
+    root = cwd
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    try:
+        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=cwd, env=env,
+                             capture_output=True, check=True, timeout=timeout)
+        root = os.fsdecode(top.stdout.removesuffix(b"\n"))
+        if root not in hints:
+            changes = subprocess.run(["git", "--no-optional-locks", "-c", "core.fsmonitor=false",
+                                      "status", "--porcelain", "--untracked-files=normal"], cwd=root, env=env,
+                                     capture_output=True, check=True, timeout=timeout)
+            if changes.stdout:
+                hints[root] = ": uncommitted changes in checkout"
+            else:
+                hints[root] = unavailable if changes.stderr else ""
+    except (OSError, ValueError, subprocess.SubprocessError):
+        hints[root] = unavailable
+    hints[cwd] = hints[root]
+    return hints[cwd]
+
+
 def reap(state_dir: Path, binary: str, timeout: float, panes: list[str], yes: bool) -> int:
     with state_lock(state_dir):
         field = live_field(state_dir, binary, timeout, datetime.now(timezone.utc))
         plan = reap_plan(field, notes(state_dir)["keep"])
-        warning = machine_warning(field.rows)
-        if warning:
-            print(warning)
-        finished = sum(row["has_agent"] and row["raw_status"] == "done" for row in field.rows)
-        print(f"finished agents open: {finished}")
+    warning = machine_warning(field.rows)
+    if warning:
+        print(warning)
+    finished = sum(row["has_agent"] and row["raw_status"] == "done" for row in field.rows)
+    print(f"finished agents open: {finished}")
 
-        requested = dict.fromkeys(panes)
-        listed_panes = set()
-        failed = False
-        for row, verdict, reason in plan:
-            pane = row["pane_id"]
-            listed_panes.add(pane)
-            label = f'{pane} {row["agent"]}'
-            if verdict == "skip":
-                print(f"skipped {pane if pane in requested else label}: {reason}")
-            elif not yes or (requested and pane not in requested):
-                print(f"would close {label}")
-            else:
+    requested = dict.fromkeys(panes)
+    hints = {}
+    listed_panes = set()
+    failed = False
+    for row, verdict, reason in plan:
+        pane = row["pane_id"]
+        listed_panes.add(pane)
+        label = f'{pane} {row["agent"]}'
+        if verdict == "skip":
+            print(f"skipped {pane if pane in requested else label}: {reason}")
+        elif not yes or (requested and pane not in requested):
+            hint = checkout_hint(row["cwd"], timeout, hints)
+            print(f"would close {label}{hint}")
+        else:
+            with state_lock(state_dir):
                 try:
                     reason = reap_candidate(state_dir, binary, timeout, row)
                 except (RuntimeError, OSError, ValueError, KeyError, TypeError, IndexError,
@@ -1334,12 +1365,12 @@ def reap(state_dir: Path, binary: str, timeout: float, panes: list[str], yes: bo
                     failed = True
                 else:
                     print(f"skipped {label}: {reason}" if reason else f"closed {label}")
-        for pane in requested:
-            if pane not in listed_panes:
-                print(f"skipped {pane}: not found")
-        if not any(verdict == "close" for _, verdict, _ in plan):
-            print("nothing to close")
-        return int(failed)
+    for pane in requested:
+        if pane not in listed_panes:
+            print(f"skipped {pane}: not found")
+    if not any(verdict == "close" for _, verdict, _ in plan):
+        print("nothing to close")
+    return int(failed)
 
 
 def main() -> int:
