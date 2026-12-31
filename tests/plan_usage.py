@@ -1529,6 +1529,60 @@ print(data)
         self.assertTrue(snapshot["scan_failed"])
         self.assertEqual(snapshot["vibepulse_limits"], self.limits)
 
+    def test_invalid_preferences_pause_due_exports_until_repaired(self):
+        limits = dict(self.limits, readings=[self.reading, dict(self.reading, provider="hidden")])
+        field.write_json(self.root / "limits", limits)
+        field.write_json(self.prefs, {"vibepulse_export": str(self.helper), "excluded_providers": ["hidden"]})
+        self.collect()
+        called = self.root / "called"
+        called.unlink()
+        self.prefs.write_text("{", encoding="utf-8")
+        with patch.object(usage.time, "time", return_value=time.time() + 61):
+            paused = self.collect()
+            self.assertIn("preferences_error", paused)
+            self.assertEqual(paused["vibepulse_limits"], self.limits)
+            with patch.object(runtime, "server_identity", return_value=dict(self.server, lifetime="two")):
+                self.assertEqual(self.collect()["vibepulse_limits"], self.limits)
+            self.assertFalse(called.exists())
+            field.write_json(self.prefs, {"vibepulse_export": str(self.helper)})
+            repaired = self.collect()
+            self.assertNotIn("preferences_error", repaired)
+            self.assertEqual(repaired["vibepulse_limits"], limits)
+            self.assertTrue(called.exists())
+
+    def test_cached_exports_follow_bom_preferences_and_survive_invalid_edits(self):
+        field.write_json(self.root / "spend", self.spend)
+        field.write_json(self.root / "limits", self.limits)
+        self.collect()
+        for content in (b"{", b"[]", b"\xff"):
+            with self.subTest(content=content):
+                self.prefs.write_bytes(content)
+                cached = usage.cached_snapshot(self.shared, self.server)
+                self.assertEqual(cached["vibepulse_spend"], self.spend)
+                self.assertEqual(cached["vibepulse_limits"], self.limits)
+        preferences = {"vibepulse_export": str(self.helper), "excluded_providers": ["example"]}
+        self.prefs.write_text(json.dumps(preferences), encoding="utf-8-sig")
+        cached = usage.cached_snapshot(self.shared, self.server)
+        self.assertEqual(cached["vibepulse_spend"], self.spend)
+        self.assertEqual(cached["vibepulse_limits"]["readings"], [])
+
+    def test_restart_with_invalid_preferences_keeps_only_valid_cached_exports(self):
+        field.write_json(self.root / "spend", self.spend)
+        field.write_json(self.root / "limits", self.limits)
+        snapshot = self.collect()
+        self.collector.close()
+        (self.root / "called").unlink()
+        self.prefs.write_text("{", encoding="utf-8")
+        field.write_json(self.shared / "snapshot.json", dict(snapshot, vibepulse_spend={"agents": [None]}))
+        self.collector = usage.Collector(self.root / "state", self.shared, "herdr", self.server)
+        self.addCleanup(self.collector.close)
+        for cached in (usage.cached_snapshot(self.shared, self.server), self.collect()):
+            self.assertEqual(cached["vibepulse_limits"], self.limits)
+            self.assertNotIn("vibepulse_spend", cached)
+        self.assertFalse((self.root / "called").exists())
+        self.prefs.unlink()
+        self.assertNotIn("vibepulse_limits", self.collect())
+
     def test_missing_nullable_fields_reject_the_export(self):
         for kind, document, row, keys in (
             ("spend", self.spend, self.spend["agents"][1], ("cost", "observedAt")),

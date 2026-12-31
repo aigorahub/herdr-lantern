@@ -176,6 +176,14 @@ def desktop_confirmation_timeout(error: field.HerdrTimeout, checked: dict) -> fi
     return result
 
 
+def read_preferences(shared: Path) -> dict:
+    path = shared / "usage-preferences.json"
+    preferences = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
+    if not isinstance(preferences, dict):
+        raise ValueError
+    return preferences
+
+
 def current_spend_zone(spend: dict) -> bool:
     # macOS updates this link while the watcher runs. Equal offsets need not mean the same zone.
     try:
@@ -191,13 +199,17 @@ class VibePulse:
     errors = {("spend",): "Spend unavailable.", ("limits",): "Limits unavailable.",
               ("limits", "spend"): "Spend and limits unavailable."}
 
-    def __init__(self, path=None, cached=None):
-        self.path = path
+    def __init__(self, path=None, cached=None, *, cache_only=False):
+        self.path = None if cache_only else path
+        self.source = runtime.digest(path) if path is not None else None
+        if cache_only and cached:
+            # A broken edit preserves the last filtered readings, never an executable path.
+            self.source = cached.get("vibepulse_source")
         self.pending = {}
         self.next_at = {}
         self.results = {}
         self.failed = set()
-        if path is not None and cached and cached.get("vibepulse_source") == runtime.digest(path):
+        if self.source and cached and cached.get("vibepulse_source") == self.source:
             for kinds, note in self.errors.items():
                 if cached.get("vibepulse_error") == note:
                     self.failed.update(kinds)
@@ -228,9 +240,9 @@ class VibePulse:
                     self.failed.add(kind)
 
     def snapshot(self, excluded):
-        if self.path is None:
+        if not self.source:
             return {}
-        result = {"vibepulse_source": runtime.digest(self.path)}
+        result = {"vibepulse_source": self.source}
         spend = self.results.get("spend")
         if spend and current_spend_zone(spend):
             result["vibepulse_spend"] = spend
@@ -309,11 +321,7 @@ class Collector:
         confirmation_failed = confirmation_timed_out = False
         sub_agent_notices = []
         try:
-            path = self.shared / "usage-preferences.json"
-            preferences = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
-            if not isinstance(preferences, dict):
-                raise ValueError
-            self.preferences = preferences
+            self.preferences = read_preferences(self.shared)
             self.preferences_error = None
         # The stored warning must not quote the file or its path, so no exception text goes in it.
         except json.JSONDecodeError as exc:
@@ -328,12 +336,15 @@ class Collector:
             return {v for v in values if isinstance(v, str)} if isinstance(values, list) else set()
         excluded = providers("excluded_providers")
         pinned = providers("pinned_providers") - excluded
-        path = preferences.get("vibepulse_export")
-        if path != self.vibepulse.path:
-            self.vibepulse = VibePulse(path, self.export_cache)
-        self.export_cache = None
-        self.excluded = excluded
-        self.vibepulse.schedule(self.pool, self.cancel, self.owner_fd)
+        if not self.preferences_error:
+            self.excluded = excluded
+            path = preferences.get("vibepulse_export")
+            if self.export_cache is not None or path != self.vibepulse.path:
+                self.vibepulse = VibePulse(path, self.export_cache)
+                self.export_cache = None
+            self.vibepulse.schedule(self.pool, self.cancel, self.owner_fd)
+        elif self.export_cache and self.export_cache.get("server") == self.server:
+            self.vibepulse = VibePulse(cached=self.export_cache, cache_only=True)
         if tabs is None:
             self.scan_error = True
             return
@@ -659,11 +670,13 @@ class Collector:
 def recheck_vibepulse(shared: Path, value: dict) -> dict:
     if any(key.startswith("vibepulse_") for key in value):
         try:
-            preferences = field.read_json(shared / "usage-preferences.json", {})
+            preferences = read_preferences(shared)
         except (OSError, ValueError):
-            preferences = {}
-        source = VibePulse(preferences.get("vibepulse_export"), value)
-        excluded = preferences.get("excluded_providers")
+            source = VibePulse(cached=value, cache_only=True)
+            excluded = []
+        else:
+            source = VibePulse(preferences.get("vibepulse_export"), value)
+            excluded = preferences.get("excluded_providers")
         value = {k: v for k, v in value.items() if not k.startswith("vibepulse_")}
         value.update(source.snapshot({v for v in excluded if isinstance(v, str)} if isinstance(excluded, list) else set()))
     return value
