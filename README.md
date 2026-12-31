@@ -82,16 +82,20 @@ Run `lantern-app open` to add the pane to an existing Lantern tab. If that
 tab has extra panes, move them to another tab first. Use Up and Down Arrow to
 scroll a readout. In Memory & Disk, use Left and Right Arrow to see long names.
 
+To add **Copy terminal ID** to desktop tabs, run
+`lantern-app tab-copy enable`. On a supported layout, it copies the layout,
+tab bar and menu, adds the item to the copies and switches the desktop to
+them. The originals stay intact. `lantern-app open` leaves your selected
+layout, tab bar and menus alone.
+
 Right-click a desktop tab and choose **Copy terminal ID**. On macOS,
 Command-click copies the ID without switching tabs. Lantern copies the
 focused terminal in that tab, or the first terminal if none has focus.
 Right-clicks inside the terminal still open the usual menu.
 
-On a supported layout, `lantern-app open` makes personal copies of the
-layout, tab bar and menu. The originals stay intact. Run
-`lantern-app tab-copy status` to see the active setup.
-`lantern-app tab-copy revert` restores the original layout and turns off
-automatic setup. Use `lantern-app tab-copy enable` to turn it back on.
+`lantern-app tab-copy status` shows `"enabled": false` on a layout without
+the item. Run `enable` again to update an older copy or to add the item to
+another layout. `lantern-app tab-copy revert` restores the original layout.
 If you have changed layouts, use `lantern-app tab-copy revert --layout NAME`
 to choose the layout to restore.
 
@@ -649,7 +653,8 @@ Native Codex, Claude, Antigravity, and open Fugu tabs require a readable
 process environment. On Windows, Lantern reads it only from 64-bit agents that
 run as the same user. It finds each agent's home the way the agent does: Codex
 from the Windows profile folder, Claude from `USERPROFILE`. Claude's reset
-time there needs Python's `tzdata` package; without it the reset shows `--`. The configured
+time there needs Python's `tzdata` package. If it is missing, the Week
+resets column says `Reset time needs the tzdata Python package`. The configured
 Fugu profile read does not require a process environment.
 A pinned npm `claude.cmd` in a folder whose path has `&`, `^`, `%`, or `!` is
 refused with a message: npm's own launcher can't run there.
@@ -719,7 +724,9 @@ quota, payment, or requests outside that scope. Cutoff recovery for an
 existing run keeps its separate login restart procedure.
 
 Seat language selects the CLI and model separately. "Cursor" uses `--kind
-cursor` with the live Cursor Sol default. Bare "Grok", "Grok Build", and
+cursor` with Sol high Fast when the live catalog lists it, otherwise the
+first high and fast entry that is not `auto`, Composer, or Grok. If none
+remains, Lantern refuses the request. Bare "Grok", "Grok Build", and
 "SuperGrok" use `--kind grok`. The Grok default is `grok-4.7-build-fast` at
 medium effort. "In Cursor with Grok" uses `--kind cursor`. "Fugu" uses
 `--kind codex` with the `codex-fugu` profile (`-p fugu`) and a model from
@@ -1131,7 +1138,9 @@ access; native CLI remapping remains explicit. See [Gemini routing](docs/gemini-
   high, xhigh, and max. It keeps the Fable quota check and substitute consent.
 - Cursor: `fable 5.1 high` and `fable 5.1 thinking high` select the exact
   `claude-fable-5-1-*` entries. Cursor Astra remains unavailable unless
-  `agent --list-models` adds it. The Cursor default remains live Sol high Fast.
+  `agent --list-models` adds it. The Cursor default is Sol high Fast
+  when it is listed, otherwise the first high and fast entry that is not
+  `auto`, Composer, or Grok. If none remains, the request is refused.
 
 The 2026-09-05 check differs from the kickoff catalog. Codex now lists Astra
 Fast with tier ID `priority`. The default keeps it off. A Fast request needs

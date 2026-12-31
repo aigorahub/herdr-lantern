@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import os
 import shutil
@@ -273,6 +274,8 @@ class Collector:
         self.configured_keys = set()
         self.notices = {}
         self.scan_error = False
+        self.preferences = {}  # The last readable selection applies while the file is broken.
+        self.preferences_error = None
         self.validated = False
         self.cancel = threading.Event()
         self.vibepulse = VibePulse()
@@ -305,9 +308,23 @@ class Collector:
         associations = {}
         confirmation_failed = confirmation_timed_out = False
         sub_agent_notices = []
-        preferences = field.read_json(self.shared / "usage-preferences.json", {})
+        try:
+            path = self.shared / "usage-preferences.json"
+            preferences = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
+            if not isinstance(preferences, dict):
+                raise ValueError
+            self.preferences = preferences
+            self.preferences_error = None
+        # The stored warning must not quote the file or its path, so no exception text goes in it.
+        except json.JSONDecodeError as exc:
+            self.preferences_error = (f"usage-preferences.json is invalid at line {exc.lineno}, column {exc.colno}. "
+                                      "Usage requests are paused until you fix it.")
+        except ValueError:
+            self.preferences_error = ("usage-preferences.json must be a JSON object in valid UTF-8. "
+                                      "Usage requests are paused until you fix it.")
+        preferences = self.preferences
         def providers(key: str) -> set[str]:
-            values = preferences.get(key, []) if isinstance(preferences, dict) else []
+            values = preferences.get(key, [])
             return {v for v in values if isinstance(v, str)} if isinstance(values, list) else set()
         excluded = providers("excluded_providers")
         pinned = providers("pinned_providers") - excluded
@@ -494,7 +511,9 @@ class Collector:
         self.configured_keys = configured_keys
         self.replace_bindings(bindings)
         self.notices = notices
-        self.cache = {key: self.cache[key] for key in bindings if key in self.cache}
+        # A broken file may hide a pin, so its saved reading is not pruned.
+        if not self.preferences_error:
+            self.cache = {key: self.cache[key] for key in bindings if key in self.cache}
         self.validated, self.scan_error = True, False
         self.prior_rows, self.prior_membership = [], []
 
@@ -513,6 +532,7 @@ class Collector:
         self.replace_bindings({})
         self.associations, self.notices, self.cache = {}, {}, {}
         self.configured_keys.clear()
+        self.preferences = {}
         self.prior_rows, self.prior_membership = [], []
         self.validated = False
         if current["key"] != self.server["key"]:
@@ -554,7 +574,8 @@ class Collector:
         return runtime.digest([self.server, key, tabs, self.epochs.get(key, 0)])
 
     def schedule(self, force: bool = False) -> None:
-        if not self.validated or self.scan_error:
+        # An unreadable preferences file hides which services are excluded.
+        if not self.validated or self.scan_error or self.preferences_error:
             return
         busy = {self.cache.get(key, {}).get("result", {}).get("account") or key for key in self.pending}
         provider_busy = {}
@@ -598,7 +619,10 @@ class Collector:
             result = cached.get("result")
             provider = entry["scope"].get("row", entry["scope"]["provider"])
             if not result:
-                state = cached.get("state", "Reading usage")
+                # Nothing is being read while requests are paused. Pool rows keep the
+                # default because render reports other pool states as failures.
+                paused = self.preferences_error and provider not in TEAMCLAUDE
+                state = cached.get("state", "Limits unavailable" if paused else "Reading usage")
                 group = grouped.setdefault((provider, state), {"provider": provider, "state": state, "tabs": set()})
             else:
                 group_key = (provider, result["account"])
@@ -622,6 +646,8 @@ class Collector:
         snapshot = {**self.vibepulse.snapshot(self.excluded),
                     "schema": 1, "server": self.server, "observed_at": time.time(), "scan_failed": self.scan_error,
                     "rows": rows, "bindings": self.cache, "membership": membership}
+        if self.preferences_error:
+            snapshot["preferences_error"] = self.preferences_error
         field.write_json(self.shared / "snapshot.json", snapshot)
         return snapshot
 
@@ -647,7 +673,7 @@ def cached_snapshot(shared: Path, server: dict) -> dict:
     value = field.read_json(shared / "snapshot.json", {})
     value = recheck_vibepulse(shared, value)
     if value.get("server") != server:
-        return {"rows": [], "scan_failed": True}
+        return {"rows": [], "no_reading": True}
     return value
 
 
@@ -791,6 +817,11 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
     lines = ["Local agents only."] if os.environ.get("LANTERN_VIEW_SCOPE") == "local" else []
     if snapshot.get("scan_failed"):
         lines += [style(line, "33") for line in textwrap.wrap("Herdr scan failed. Plan data is not current.", width)]
+    if snapshot.get("preferences_error"):
+        lines += [style(line, "33") for line in textwrap.wrap(snapshot["preferences_error"], width)]
+    if snapshot.get("no_reading"):
+        hint = "No reading yet. To get one, run: sh bin/plan-usage collect"
+        return "\n".join(lines + textwrap.wrap(hint, width, break_on_hyphens=False)) + "\n"
     services = {}
     for row in snapshot.get("rows", []):
         name = NAMES.get(row["provider"], field.clean(row["provider"]))
@@ -857,10 +888,16 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
     def period(value: dict) -> str | None:
         minutes = value.get("minutes")
         label = str(value.get("label", "")).lower()
-        if minutes == 10080 or "week" in label:
+        # A limit's name can mention another period, so a known duration decides first.
+        if minutes == 43200:
+            return "month"
+        if minutes == 10080:
             return "week"
-        if (isinstance(minutes, (int, float)) and 0 < minutes < 1440
-                or any(term in label for term in ("session", "5 hours", "5h"))
+        if isinstance(minutes, (int, float)) and 0 < minutes < 1440:
+            return "session"
+        if "week" in label:
+            return "week"
+        if (any(term in label for term in ("session", "5 hours", "5h"))
                 or minutes is None and str(value.get("id", "")).endswith("primary")):
             return "session"
         return None
@@ -873,6 +910,9 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
         return f"{remaining:g}%" + ("*" if stale else ""), code
 
     def reset_time(resets: set) -> str:
+        # The marker outranks any tied time, and must be found before times are compared.
+        if sources.RESET_NEEDS_TZDATA in resets:
+            return sources.RESET_NEEDS_TZDATA
         if not resets or None in resets or any(value <= now for value in resets):
             return "--"
         if len(resets) > 1:
@@ -925,7 +965,7 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
             row_stale = age >= 120 or snapshot.get("scan_failed") or row.get("state") != "Measured"
             # Even a higher cached allowance can change which login limits the service.
             stale = stale or row_stale
-            for label in ("session", "week"):
+            for label in ("session", "week", "month"):
                 candidates = [value for value in row["windows"] if period(value) == label]
                 if row["provider"] == "claude":
                     candidates = [value for value in candidates
@@ -933,11 +973,24 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
                 for value in candidates:
                     reset = value.get("reset_at")
                     outdated = row_stale or bool(reset and reset <= now)
+                    if value.get("reset_needs_tzdata"):
+                        reset = sources.RESET_NEEDS_TZDATA
                     previous = selected.get(label)
                     if previous is None or value["remaining"] < previous[0]["remaining"]:
                         selected[label] = (value, outdated, {reset})
                     elif value["remaining"] == previous[0]["remaining"]:
                         selected[label] = (previous[0], previous[1] or outdated, previous[2] | {reset})
+        # The table has no month column, so a monthly limit gets its own line.
+        if "month" in selected:
+            value, outdated, resets = selected["month"]
+            stale = stale or outdated
+            left, _ = allowance(value, outdated)
+            reset = reset_time(resets)
+            if reset not in ("--", "Varies", sources.RESET_NEEDS_TZDATA):
+                reset = day(next(iter(resets)))  # A weekday would not say which week of the month.
+            if reset != sources.RESET_NEEDS_TZDATA:
+                reset = f"resets {reset}"
+            infos.append(f"{name}: {left} month left; {reset}.")
         label = name
         if pooled and len(name) > pool_widths[0]:
             label = "TC Cdx" if name == "TC Codex" else "TC Cld"
@@ -964,6 +1017,8 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
                     reset = value.get("reset_at")
                     outdated = (now - row.get("observed_at", 0) >= 120 or row.get("state") != "Measured"
                                 or snapshot.get("scan_failed") or bool(reset and reset <= now))
+                    if value.get("reset_needs_tzdata"):
+                        reset = sources.RESET_NEEDS_TZDATA
                     if old is None or value["remaining"] < old[0]["remaining"]:
                         model_windows[label] = (value, outdated, {reset})
                     elif value["remaining"] == old[0]["remaining"]:
@@ -972,7 +1027,9 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
                 stale = stale or outdated
                 left, _ = allowance(value, outdated)
                 reset = reset_time(resets)
-                infos.append(f"Claude {label}: {left} week left; resets {reset}.")
+                if reset != sources.RESET_NEEDS_TZDATA:
+                    reset = f"resets {reset}"
+                infos.append(f"Claude {field.clean(label)}: {left} week left; {reset}.")
         saved = saved_by_service[name]
         stale = stale or bool(saved and saved["stale"])
         if reset_columns:

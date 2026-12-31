@@ -446,6 +446,28 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(result, code, output.getvalue())
         return output.getvalue()
 
+    @unittest.skipIf(os.name == "nt", "Creating symlinks can require Windows privileges")
+    def test_edit_config_rejects_retargeted_link_with_identical_contents(self):
+        from onboard_apply import edit_config
+
+        with tempfile.TemporaryDirectory() as tmp:
+            conf = Path(tmp) / "helper.conf"
+            first, second = Path(tmp) / "first", Path(tmp) / "second"
+            original = b'HELPER_MODEL="one"\n'
+            first.write_bytes(original)
+            second.write_bytes(original)
+            conf.symlink_to(first)
+
+            def retarget(draft):
+                conf.unlink()
+                conf.symlink_to(second)
+
+            with self.assertRaisesRegex(RuntimeError, "helper.conf changed"):
+                edit_config(conf, {"HELPER_MODEL": "two"}, guard=retarget)
+            self.assertEqual(conf.resolve(), second.resolve())
+            self.assertEqual(first.read_bytes(), original)
+            self.assertEqual(second.read_bytes(), original)
+
     @patch("kata_runtime.windows_tool", lambda name: name)
     def test_kata_switch(self):
         from onboard_apply import apply
@@ -697,6 +719,8 @@ class DesktopTests(unittest.TestCase):
             with self.subTest("off"), patch.object(subprocess, "run", side_effect=AssertionError("unexpected process")):
                 check("Kata is off")
                 self.assertFalse(calls)
+            conf.write_bytes(b'\xef\xbb\xbfHELPER_KATA_PROJECT="acme"\r\nHELPER_KATA_RUNTIME=""\r\n')
+            check("external monitor")
             conf.write_bytes(b'HELPER_KATA_PROJECT="acme"\r\nHELPER_KATA_RUNTIME="lantern"\r\n')
             which.return_value = None
             with self.subTest("missing CLI"):
@@ -1001,6 +1025,22 @@ class DesktopTests(unittest.TestCase):
                 self.assertTrue(desktop.active_helper({"foreground": {"name": "claude", "argv": ["claude"]}},
                                                      {"HELPER_AGENT": "claude"}))
 
+    def test_desktop_cursor_agent_without_agent(self):
+        def assert_helper(config, expected_kind, expected_binary):
+            kind, command = desktop.helper_command(config)
+            self.assertEqual(kind, expected_kind)
+            self.assertTrue(os.path.samefile(command, expected_binary), (command, expected_binary))
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, PATH=tmp):
+            binary = Path(tmp) / ("cursor-agent.exe" if os.name == "nt" else "cursor-agent")
+            binary.touch(mode=0o755)
+            for config in ({}, {"HELPER_AGENT": "cursor"}):
+                assert_helper(config, "agent", binary)
+            claude = binary.with_name("claude" + binary.suffix)
+            claude.touch(mode=0o755)
+            assert_helper({}, "claude", claude)
+            assert_helper({"HELPER_AGENT": "cursor"}, "agent", binary)
+
     def test_claude_hooks_preserve_local_settings_and_explicit_settings_argument(self):
         with patch.object(desktop, "helper_command", return_value=("claude", "/bin/claude")):
             args = desktop.helper_argv({"HELPER_EXTRA_ARGS": "--settings /tmp/user.json --resume abc"}, "native")
@@ -1011,24 +1051,39 @@ class DesktopTests(unittest.TestCase):
             (work / ".claude").mkdir()
             path = work / ".claude/settings.local.json"
             original = {"permissions": {"defaultMode": "plan"}, "hooks": {
-                "Stop": [{"hooks": [{"type": "command", "command": "echo preserved"}]}]}}
+                "Stop": [{"matcher": "", "hooks": [{"type": "command", "command": "echo /bin/agent_status.py done"}]}]}}
+            personal = work / "personal/bin/agent_status.py"
+            personal.parent.mkdir(parents=True)
+            personal.touch()
+            original["hooks"]["Stop"].append({"matcher": "", "hooks": [
+                {"type": "command", "command": f'python3 "{personal}" done'}]})
+            offline = work / "offline/bin/agent_status.py"
+            for python in ("python3", sys.executable):
+                original["hooks"]["Stop"].append({"matcher": "", "hooks": [
+                    {"type": "command", "command": f'"{python}" "{offline}" done'}]})
             path.write_text(json.dumps(original))
+            with patch.object(desktop, "ROOT", work / "old lantern"):
+                desktop.install_claude_hooks(work)
             desktop.install_claude_hooks(work)
             first = json.loads(path.read_text())
+            self.assertNotIn("old lantern", path.read_text())
+            for event, entries in first["hooks"].items():
+                self.assertEqual(len(entries), 5 if event == "Stop" else 1)
+                self.assertIn("agent_status.py", entries[-1]["hooks"][0]["command"])
             desktop.install_claude_hooks(work)
             self.assertEqual(json.loads(path.read_text()), first)
             self.assertEqual(first["permissions"], original["permissions"])
             hooks = first["hooks"]
             self.assertEqual(set(hooks), {"SessionStart", "UserPromptSubmit", "PreToolUse", "Notification", "Stop"})
             self.assertEqual(hooks["Notification"][0]["matcher"], "permission_prompt|elicitation_dialog")
-            self.assertEqual(hooks["Stop"][0], original["hooks"]["Stop"][0])
-            self.assertTrue(hooks["Stop"][1]["hooks"][0]["command"].endswith(" done"))
+            self.assertEqual(hooks["Stop"][:-1], original["hooks"]["Stop"])
+            self.assertTrue(hooks["Stop"][-1]["hooks"][0]["command"].endswith(" done"))
             for monitor in (True, True, False):
                 desktop.install_claude_hooks(work, monitor=monitor)
                 stops = json.loads(path.read_text())["hooks"]["Stop"]
-                self.assertEqual(len(stops), 2)
-                self.assertEqual(stops[0], original["hooks"]["Stop"][0])
-                self.assertTrue(stops[1]["hooks"][0]["command"].endswith(" idle" if monitor else " done"))
+                self.assertEqual(len(stops), 5)
+                self.assertEqual(stops[:-1], original["hooks"]["Stop"])
+                self.assertTrue(stops[-1]["hooks"][0]["command"].endswith(" idle" if monitor else " done"))
 
     def test_windows_install_adds_the_batch_launcher(self):
         with tempfile.TemporaryDirectory() as tmp, desktop_platform("nt"), \
@@ -1413,10 +1468,21 @@ bad process information
             row = system_resources.Consumer(55, "start", 80000, "node", False)
             for arguments, expected in (
                 (["--require", "loader.js", str(script), "--token=private"], "jest-worker · bookstore (55)"),
+                (["--no-warnings", str(script)], "jest-worker · bookstore (55)"),
+                (["--enable-source-maps", str(script)], "jest-worker · bookstore (55)"),
                 (["--eval=private", str(script)], "node · bookstore (55)"),
             ):
                 with patch.object(desktop, "process_argv", return_value=["node", *arguments]):
                     self.assertEqual(system_resources.consumer_label(row, {55: project}), expected)
+
+    def test_isolated_python_worker_shows_the_relative_script(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            project = Path(tmp) / "bookstore"
+            project.mkdir()
+            (project / "worker.py").touch()
+            row = system_resources.Consumer(55, "start", 80000, "python3", False)
+            with patch.object(desktop, "process_argv", return_value=["python3", "-I", "worker.py"]):
+                self.assertEqual(system_resources.consumer_label(row, {55: project}), "worker.py · bookstore (55)")
 
     def test_memory_history_ages_out_old_samples_and_ignores_reused_pids(self):
         history = system_resources.MemoryHistory()
@@ -1539,26 +1605,36 @@ bad process information
                 desktop.ensure_views(home.record, home.state)
             self.assertEqual(home.mutations(), [])
 
-    def test_open_home_preserves_relative_state_config_and_notices_on_launch_and_reuse(self):
+    def test_open_home_preserves_layout_on_first_open_and_reuse(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.addCleanup(os.chdir, Path.cwd())
         os.chdir(Path(tmp.name).resolve())
         notice = ["Field Status in t2 runs older Lantern code"]
+        home = Path.cwd() / "herdr-app"
+        self.seed_herdr_app_home(home)
+
+        def fake_run(argv):
+            return '{"layout": "main"}' if argv == [desktop.APP, "status"] else '{"spaces": []}'
+
         for reused in (False, True):
             with self.subTest(reused=reused):
                 state = Path.cwd() / ("reuse" if reused else "new")
                 state.mkdir()
-                (state / "home.json").write_text(json.dumps({"terminal": "t1", "helper_binary": "codex"}))
+                if reused:
+                    (state / "home.json").write_text(json.dumps({"terminal": "t1", "helper_binary": "codex"}))
                 terminals = [{"address": "t1", "state": "live", "foreground": {"name": "codex"}}] if reused else []
                 with patch.dict(os.environ, {"LANTERN_DESKTOP_STATE_DIR": state.name,
-                                             "LANTERN_CONFIG_DIR": "./desktop-config"}), \
-                        patch.object(desktop, "run", return_value='{"spaces": []}'), \
+                                             "LANTERN_CONFIG_DIR": "./desktop-config",
+                                             "HERDR_APP_HOME": str(home)}), \
+                        patch.object(desktop, "run", side_effect=fake_run), \
                         patch.object(desktop, "core_calls", return_value=[{"terminals": terminals}]), \
                         patch.object(desktop, "app", return_value={"terminal": "t1"}) as app, \
                         patch.object(desktop, "helper_argv", return_value=["codex"]), \
-                        patch.object(desktop, "ensure_views", return_value=notice) as views:
+                        patch.object(desktop, "ensure_views", return_value=notice.copy()) as views:
                     result = desktop.open_home()
+                for call in app.call_args_list:
+                    self.assertNotIn(call.args[0], {"mod.clone", "layout.clone", "layout.switch"})
                 config = Path.cwd() / "desktop-config"
                 self.assertEqual(views.call_args.args[0]["config"], str(config))
                 self.assertEqual(views.call_args.args[1], state)
@@ -1746,6 +1822,12 @@ export default class TerminalsBar extends View {
                         return {"ok": True}
                     raise AssertionError(command)
 
+                if start_layout == "main":
+                    with patch.dict(os.environ, HERDR_APP_HOME=str(home), LANTERN_DESKTOP_STATE_DIR=str(state)), \
+                            patch.multiple(desktop, run=fake_run, app=fake_app):
+                        status = desktop.tab_copy_command([])
+                    self.assertEqual(calls, [])
+                    self.assertFalse(status["enabled"])
                 result = desktop.tab_copy.enable_tab_copy(state, fake_run, fake_app, desktop.APP, home=home)
                 self.assertEqual(result["status"], "enabled")
                 if start_layout == "main":
@@ -1772,13 +1854,25 @@ export default class TerminalsBar extends View {
                 self.assertEqual(again["status"], "already_enabled")
                 self.assertEqual(len(calls), before_calls)
 
+                if start_layout == "main":
+                    desktop.tab_copy.revert_tab_copy(
+                        state, fake_app, layout_name="terminals", run_fn=fake_run, app_bin=desktop.APP, home=home)
+                    retry = desktop.tab_copy.revert_tab_copy(state, self.fail, run_fn=fake_run, app_bin=desktop.APP, home=home)
+                    self.assertEqual(retry["active_layout"], "terminals")
+                    with self.subTest(retry="original"):
+                        active["layout"] = "main"
+                        retry = desktop.tab_copy.revert_tab_copy(state, self.fail, run_fn=fake_run, app_bin=desktop.APP, home=home)
+                        self.assertEqual(retry["active_layout"], "main")
+                    active["layout"] = "classic"
+                    with self.assertRaisesRegex(RuntimeError, "No matching active copy"):
+                        desktop.tab_copy.revert_tab_copy(state, self.fail, run_fn=fake_run, app_bin=desktop.APP, home=home)
+                    active["layout"] = result["active_layout"]
+
                 reverted = desktop.tab_copy.revert_tab_copy(
                     state, fake_app, home=home, run_fn=fake_run, app_bin=desktop.APP)
                 for rel, before in shipped_snapshots.items():
                     self.assertEqual((home / rel).read_text(encoding="utf-8"), before, rel)
                 self.assertEqual((reverted["active_layout"], active["layout"]), (start_layout, start_layout))
-                self.assertEqual(desktop.tab_copy.auto_enable_tab_copy(state, fake_run, fake_app, desktop.APP, home=home), [])
-                self.assertEqual(active["layout"], start_layout)
 
                 reenabled = desktop.tab_copy.enable_tab_copy(state, fake_run, fake_app, desktop.APP, home=home)
                 self.assertIn(reenabled["status"], {"enabled", "already_enabled"})
@@ -1795,8 +1889,8 @@ export default class TerminalsBar extends View {
                     status = desktop.tab_copy.tab_copy_status(state, fake_run, desktop.APP, home=home)
                     self.assertFalse(status["enabled"])
                     self.assertEqual(status["original_layout"], "main")
-                    notices = desktop.tab_copy.auto_enable_tab_copy(state, fake_run, self.fail, desktop.APP, home=home)
-                    self.assertTrue(notices)
+                    with self.assertRaises(desktop.tab_copy.TabCopyUnsupported):
+                        desktop.tab_copy.enable_tab_copy(state, fake_run, self.fail, desktop.APP, home=home)
                     desktop.tab_copy.revert_tab_copy(state, fake_app, home=home, run_fn=fake_run, app_bin=desktop.APP)
                     self.assertEqual(active["layout"], "main")
                     active["layout"] = reenabled["active_layout"]
@@ -1816,6 +1910,14 @@ export default class TerminalsBar extends View {
                     desktop.tab_copy.revert_tab_copy(state, fake_app, home=home, run_fn=fake_run, app_bin=desktop.APP)
                     self.assertEqual(active["layout"], "terminals")
 
+                    with self.subTest(retry="managed"):
+                        desktop.tab_copy.revert_tab_copy(
+                            state, fake_app, layout_name=upgraded["active_layout"], run_fn=fake_run, app_bin=desktop.APP, home=home)
+                        before_calls = len(calls)
+                        retry = desktop.tab_copy.revert_tab_copy(state, fake_app, run_fn=fake_run, app_bin=desktop.APP, home=home)
+                        self.assertEqual(retry["active_layout"], upgraded["active_layout"])
+                        self.assertEqual(len(calls), before_calls)
+
                     # Older Lantern retained only the last install, even when the first still existed.
                     menu.write_text(old.replace("p?.target ?? {}", "p.target || {}"), encoding="utf-8")
                     tabs = home / "mods" / reenabled["tab_mod"] / "main.js"
@@ -1828,8 +1930,8 @@ export default class TerminalsBar extends View {
                                 tabs.write_text(two, encoding="utf-8")
                             desktop.field.write_json(state / "tab-copy.json", latest)
                             active["layout"] = reenabled["active_layout"]
-                            notices = desktop.tab_copy.auto_enable_tab_copy(state, fake_run, self.fail, desktop.APP, home)
-                            self.assertTrue(notices)
+                            with self.assertRaises(desktop.tab_copy.TabCopyUnsupported):
+                                desktop.tab_copy.enable_tab_copy(state, fake_run, self.fail, desktop.APP, home)
                             status = desktop.tab_copy.tab_copy_status(state, fake_run, desktop.APP, home)
                             self.assertFalse(status["enabled"])
                             self.assertEqual(status["original_layout"], "main")
@@ -1999,7 +2101,6 @@ export default class Menu extends View {
             self.assertEqual(status["revert_command"], "herdr-app do layout.switch --name main")
             enabled = desktop.tab_copy.enable_tab_copy(state, fake_run, self.fail, desktop.APP, home=home)
             self.assertEqual(enabled["status"], "already_enabled")
-            self.assertEqual(desktop.tab_copy.auto_enable_tab_copy(state, fake_run, self.fail, desktop.APP, home=home), [])
 
     def test_tab_copy_patches_braced_tab_case_with_preamble(self):
         source = """import { View, div } from "gpui-kit";
@@ -2036,16 +2137,6 @@ export default class Menu extends View {
         self.assertIn("const address = tabAddress(tg.id);", patched)
         self.assertIn('"Copy terminal ID"', patched)
         self.assertEqual(desktop.tab_copy.patch_menu_js(patched), patched)
-
-    def test_tab_copy_open_reports_a_desktop_timeout_as_a_notice(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            home = Path(tmp)
-            self.seed_herdr_app_home(home)
-            def timeout(argv):
-                raise subprocess.TimeoutExpired(argv, 15)
-            notices = desktop.tab_copy.auto_enable_tab_copy(home / "state", timeout, self.fail,
-                                                            desktop.APP, home=home)
-            self.assertEqual(len(notices), 1)
 
     @unittest.skipUnless(shutil.which("herdr-app") and (Path.home() / ".config/herdr-app/mods/menu/main.js").is_file(),
                          "Installed Herdr desktop mods required")

@@ -4,6 +4,25 @@ All notable changes to Lantern, by Elves are documented here.
 
 ## [Unreleased]
 
+### Changed
+
+- `lantern-app open` no longer sets up **Copy terminal ID** or changes your
+  desktop layout, tab bar or menus. Run `lantern-app tab-copy enable` to add
+  it. Existing copies stay active, but `open` no longer upgrades older ones. If
+  `lantern-app tab-copy status` shows `"needs_update": true`, run
+  `lantern-app tab-copy enable` to update. `lantern-app tab-copy revert`
+  restores the original layout. `lantern-app tab-copy` with no action now shows
+  the status instead of enabling the copy (#129).
+
+### Fixed
+
+- When Python's time zone data is missing on Windows, Plan Usage now says
+  Claude's reset time needs the `tzdata` Python package (#128).
+- `codex-headless` sends the prompt to Codex as UTF-8 and reads it from
+  standard input as UTF-8. Under a Windows code page, a character such as `→`
+  crashed the run and blocked its job name, and `é` arrived as a wrong byte
+  (#164).
+
 ## [0.23.0] - 2026-12-16
 
 ### Added
