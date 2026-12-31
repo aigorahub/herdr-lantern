@@ -206,6 +206,10 @@ def entry_point(name: str, argv: list[str], folder: Path | None) -> str:
         if arg in {"--require", "-r", "--import", "--loader"}:
             next(args, None)
             continue
+        if name in {"node", "nodejs"} and arg in {"--no-warnings", "--enable-source-maps"}:
+            continue
+        if name.startswith("python") and arg == "-I":
+            continue
         if arg in {"--", "-u", "-B", "-O", "-OO"} or arg.startswith("--") and "=" in arg:
             continue
         if arg.startswith("-"):

@@ -51,8 +51,11 @@ helper_parse_conf() {
     # values fail. Does not source the file.
     _helper_conf=$1
     _helper_cr=$(printf '\r')
+    _helper_bom=$(printf '\357\273\277')
     _helper_line=
     while IFS= read -r _helper_line || [ -n "$_helper_line" ]; do
+        _helper_line=${_helper_line#"$_helper_bom"}
+        _helper_bom=
         _helper_line=${_helper_line%"$_helper_cr"}
         case $_helper_line in
         '' | \#*) continue ;;
@@ -188,14 +191,10 @@ helper_conf_set_keys() {
 helper_spawn_summary() {
     # Prints the user’s spawn default from the current shell vars.
     _helper_ss_kind=${HELPER_SPAWN_KIND:-claude}
-    _helper_ss_model=${HELPER_SPAWN_MODEL:-}
-    _helper_ss_effort=${HELPER_SPAWN_EFFORT:-}
-    if [ -n "$_helper_ss_model" ] && [ -n "$_helper_ss_effort" ]; then
-        printf '%s · %s · %s' "$_helper_ss_kind" "$_helper_ss_model" "$_helper_ss_effort"
-    elif [ -n "$_helper_ss_model" ]; then
-        printf '%s · %s' "$_helper_ss_kind" "$_helper_ss_model"
-    else
-        printf '%s · live default' "$_helper_ss_kind"
+    _helper_ss_model=${HELPER_SPAWN_MODEL:-live default}
+    printf '%s · %s' "$_helper_ss_kind" "$_helper_ss_model"
+    if [ -n "${HELPER_SPAWN_EFFORT:-}" ]; then
+        printf ' · %s' "$HELPER_SPAWN_EFFORT"
     fi
 }
 
@@ -220,17 +219,18 @@ helper_onboard_mark() {
 }
 
 helper_list_helpers() {
-    # Prints the helper CLIs on PATH, space-separated, or nothing.
+    # $1 is yes for native desktop chat. Gemini seats require the legacy wrapper.
     _helper_list=
     _helper_cand=
     for _helper_cand in agent devin claude codex grok pi gemini; do
-        if command -v "$_helper_cand" >/dev/null 2>&1; then
-            if [ -n "$_helper_list" ]; then
-                _helper_list="$_helper_list $_helper_cand"
-            else
-                _helper_list=$_helper_cand
-            fi
+        if [ "${1:-no}" = yes ] && [ "$_helper_cand" = gemini ]; then
+            continue
         fi
+        if ! command -v "$_helper_cand" >/dev/null 2>&1; then
+            [ "${1:-no}" = yes ] && [ "$_helper_cand" = agent ] &&
+                command -v cursor-agent >/dev/null 2>&1 || continue
+        fi
+        _helper_list="${_helper_list:+$_helper_list }$_helper_cand"
     done
     printf '%s' "$_helper_list"
 }
@@ -270,7 +270,7 @@ helper_plugin_id_listed() {
     # wildcard must not count.
     _helper_pl_id=$2
     [ -n "$_helper_pl_id" ] || return 1
-    printf '%s\n' "$1" | tr ',:"[]{}' ' ' | tr ' ' '\n' | grep -Fx "$_helper_pl_id" >/dev/null
+    printf '%s\n' "$1" | tr ',:"[]{}' ' ' | tr '[:space:]' '\n' | grep -Fx "$_helper_pl_id" >/dev/null
 }
 
 helper_prepend_path() {
@@ -521,6 +521,15 @@ helper_effective_flag() {
 
 helper_effective_model() {
     helper_effective_flag model "$1" "$2"
+}
+
+helper_effective_effort() {
+    case $1 in
+    claude) helper_effective_flag effort "$2" "$3" ;;
+    grok) helper_effective_flag reasoning-effort "$2" "$3" ;;
+    pi) helper_effective_flag thinking "$2" "$3" ;;
+    *) printf '%s' "$2" ;;
+    esac
 }
 
 helper_version_is_xyz() {
