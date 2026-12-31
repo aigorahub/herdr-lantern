@@ -29,6 +29,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import field_status as field
+import model_catalog
 import usage_runtime as runtime
 
 VERSION = "0.74.0"
@@ -1249,13 +1250,8 @@ def parse_claude(payload: object, observed: float, auth: dict) -> dict:
         raise SourceError("Last update failed")
     if not auth.get("loggedIn") or not isinstance(auth.get("email"), str) or not auth["email"].strip():
         raise SourceError("Account unknown")
-    # Claude Code 2.1.345 prints "68% used · day 1 of 7 · resets …". Only that note, right after the use, is
-    # allowed, so every other form reads as before and an unknown note still fails the read instead of guessing.
-    pattern = re.compile(r"^(Current session|Current week \(([^)]+)\)):\s*(\d+(?:\.\d+)?)% used"
-                         r"(?:[ \t]*[·•][ \t]*day \d+ of \d+\b)?"
-                         r"(?:\s*[·•-]\s*resets\s+(.+))?$", re.I | re.M)
     windows = []
-    for match in pattern.finditer(payload["result"]):
+    for match in model_catalog.claude_usage_matches(payload["result"]):
         used = float(match[3])
         if not 0 <= used <= 100:
             raise SourceError("Limits unavailable")
@@ -1282,11 +1278,17 @@ def parse_claude(payload: object, observed: float, auth: dict) -> dict:
             try:
                 current = datetime.fromtimestamp(observed, zone)
                 hour = int(dated[3]) % 12 + (12 if dated[5] == "pm" else 0)
-                reset = datetime.strptime(f"{current.year} {dated[1]} {dated[2]}", "%Y %b %d").replace(
-                    hour=hour, minute=int(dated[4] or 0), tzinfo=zone)
-                if (current - reset).days > 180:
-                    reset = reset.replace(year=current.year + 1)
-                reset_at = reset.timestamp()
+                for year in (current.year, current.year - 1, current.year + 1):
+                    try:
+                        reset = datetime.strptime(f"{year} {dated[1]} {dated[2]}", "%Y %b %d").replace(
+                            hour=hour, minute=int(dated[4] or 0), tzinfo=zone)
+                    except ValueError:
+                        continue
+                    # At most one year fits this range. A distant leap day is not a weekly reset.
+                    candidate = reset.timestamp()
+                    if abs(candidate - observed) <= 180 * 86400:
+                        reset_at = candidate
+                        break
             except (ValueError, KeyError):
                 pass
         key = "primary" if session else "secondary" if model is None else "claude-weekly-scoped-" + model.lower()

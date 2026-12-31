@@ -221,6 +221,110 @@ for line in sys.stdin:
         return self.run_cli("consume", "--seat", seat, "--stage", "low", "--worktree", str(self.worktree),
                             "--reason", "Next packet uses 12%")
 
+    def test_fractional_remaining_at_switch_threshold_is_not_low(self):
+        pool = {"primary": {"usedPercent": 99.9, "windowMinutes": 300, "resetsAt": self.refill}}
+        self.assertIsNone(resets.limiting_window(pool, "low", 0.1, time.time()))
+        pool["primary"]["usedPercent"] = 99.91
+        self.assertIsNotNone(resets.limiting_window(pool, "low", 0.1, time.time()))
+
+        pool["primary"]["usedPercent"] = 99.8999996
+        self.assertIsNone(resets.limiting_window(pool, "low", 0.1000002, time.time()))
+        pool["primary"]["usedPercent"] = 99.9000004
+        self.assertIsNotNone(resets.limiting_window(pool, "low", 0.0999998, time.time()))
+
+    def test_unchanged_fractional_usage_does_not_recover_a_saved_low_reset(self):
+        intent = {"stage": "low", "status": "pending", "window": "primary", "remaining": 100 - 99.9}
+        pool = {"primary": {"usedPercent": 99.9}}
+        self.assertFalse(resets.recovered(intent, {"ordinaryUsageAllowed": True}, pool))
+
+    def successor(self, team="beta"):
+        if team == "beta":
+            self.settings.with_name("beta.json").write_text("{}")
+        self.seat("nextlead", "space1", "claude", os.getppid())
+        self.seat("nextseat", "space1", "codex", os.getpid())
+        return ("register", "--team", team, "--space", "space1", "--lead", "nextlead", "--seat", "nextseat")
+
+    def retire(self, address, *, closed):
+        self.world.view["panes"] = [row for row in self.world.view["panes"] if row["terminal_id"] != address]
+        if closed:
+            del self.world.terminals[address]
+        else:
+            self.world.terminals[address]["state"] = "finished"
+
+    def test_new_team_can_register_only_after_last_live_terminal_finishes(self):
+        self.register()
+        args = self.successor()
+        for address in ("lead1", "seat1"):
+            self.assertEqual(self.run_cli(*args)["outcome"], "refused")
+            self.retire(address, closed=False)
+        result = self.run_cli(*args)
+        self.assertEqual(result["outcome"], "registered", result)
+
+    def test_restarting_same_team_gets_a_new_cap_only_after_all_seats_are_replaced(self):
+        self.register()
+        self.assertEqual(self.attempt()["outcome"], "reset")
+        self.write_limits(refill=self.refill + 10080 * 60)
+        self.world.terminals["lead1"]["created_ms"] += 1
+        self.register()
+        self.assertEqual(self.attempt()["outcome"], "cap_reached")
+        for address in ("lead1", "seat1"):
+            self.world.terminals[address]["created_ms"] += 1
+        self.register()
+        self.assertEqual(self.attempt()["outcome"], "reset")
+        self.assertEqual(len(self.calls()), 2)
+
+    def test_returning_live_roster_keeps_its_cap_after_failed_handoff(self):
+        self.register()
+        self.assertEqual(self.attempt()["outcome"], "reset")
+        self.assertEqual(self.run_cli(*self.successor("team"))["outcome"], "registered")
+        self.write_limits(refill=self.refill + 10080 * 60)
+        self.assertEqual(self.attempt()["outcome"], "refused")
+        for address in ("nextlead", "nextseat"):
+            self.retire(address, closed=True)
+        self.register()
+        self.assertEqual(self.attempt()["outcome"], "cap_reached")
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_revised_roster_can_observe_recovery_but_not_replay_or_resume_a_lost_reply(self):
+        self.register()
+        self.mode.write_text('{"drop":true}')
+        self.assertEqual(self.attempt()["outcome"], "pending")
+        self.assertEqual(self.run_cli(*self.successor("team"))["outcome"], "registered")
+        consume = ("consume", "--seat", "nextseat", "--stage", "spent")
+        self.assertEqual(self.run_cli(*consume)["outcome"], "pending")
+        self.write_limits(used=10, ordinary=True)
+        result = self.run_cli(*consume)
+        self.assertEqual(result["outcome"], "restored")
+        self.assertFalse(result["resume"])
+        self.assertEqual(len(self.calls()), 1)
+
+    def test_closed_teams_lost_reply_blocks_successor_until_window_rolls(self):
+        self.register()
+        self.mode.write_text('{"drop":true}')
+        self.assertEqual(self.attempt()["outcome"], "pending")
+        args = self.successor()
+        for address in ("lead1", "seat1"):
+            self.assertEqual(self.run_cli(*args)["outcome"], "refused")
+            self.retire(address, closed=True)
+        self.register("2")
+        peer = self.run_cli("consume", "--seat", "seat2", "--stage", "spent")
+        self.assertEqual(peer["outcome"], "pending")
+        self.assertEqual(self.run_cli(*args)["outcome"], "registered")
+        self.mode.write_text("{}")
+        self.turn(spent=True, turn_id="next-turn")
+        consume = ("consume", "--seat", "nextseat", "--stage", "spent")
+        for _ in range(2):
+            result = self.run_cli(*consume)
+            self.assertEqual(result["outcome"], "pending")
+            self.assertTrue(result["reservation_kept"])
+            self.assertFalse(result["resume"])
+        self.write_limits(refill=self.refill + 10080 * 60)
+        self.assertEqual(self.run_cli(*consume)["outcome"], "expired")
+        self.assertEqual(len(self.calls()), 1)
+        self.assertEqual(self.run_cli(*consume)["outcome"], "reset")
+        self.assertEqual(len(self.calls()), 2)
+        self.assertNotEqual(*self.calls())
+
     def test_team_without_reset_settings_grants_one_reset_below_one_percent(self):
         self.settings.write_text("{}")
         grant = resets.team_grant(self.settings)
@@ -538,6 +642,18 @@ for line in sys.stdin:
         self.assertTrue(result["resume"])
         self.assertEqual(len(self.calls()), 2)
         self.assertNotEqual(*self.calls())
+
+    def test_fractional_recovery_to_threshold_allows_a_new_drop(self):
+        self.settings.write_text('{"switch_below":0.1,"usage_resets":{"max_per_run":2}}')
+        self.register()
+        self.clean_pushed_boundary()
+        self.turn(spent=False)
+        self.write_limits(used=99.91, ordinary=True)
+        self.mode.write_text('{"after_reset":99.9}')
+        self.assertTrue(self.early_attempt()["resume"])
+        self.write_limits(used=99.9000004, ordinary=True)
+        self.assertEqual(self.early_attempt()["outcome"], "reset")
+        self.assertEqual(len(self.calls()), 2)
 
     def test_spent_reset_cannot_resume_while_backend_still_reports_limit(self):
         self.register()
@@ -1357,6 +1473,25 @@ class OldPythonTests(unittest.TestCase):
 
 
 class UsageTests(unittest.TestCase):
+    def test_claude_exhausted_session_without_reset_on_crlf(self):
+        payload = {"is_error": False, "num_turns": 0, "subtype": "success", "result":
+                   "Current session: 100% used\r\nCurrent week (all models): 20% used\r\n"
+                   "Current week (Fable): 10% used"}
+        auth = {"loggedIn": True, "email": "test@example.invalid"}
+        windows = sources.parse_claude(payload, 1794869400, auth)["windows"]
+        self.assertEqual([(w["id"], w["remaining"]) for w in windows],
+                         [("primary", 0), ("secondary", 80), ("claude-weekly-scoped-fable", 90)])
+
+    def test_claude_crlf_model_label_cannot_clear_the_usage_display(self):
+        payload = {"is_error": False, "num_turns": 0, "subtype": "success",
+                   "result": "Current week (Fable\x1b[2J): 10% used\r\n"}
+        auth = {"loggedIn": True, "email": "test@example.invalid"}
+        row = dict(sources.parse_claude(payload, 1794869400, auth), state="Measured")
+        output = usage.render({"rows": [row]}, now=1794869400, width=80)
+        self.assertNotIn("\x1b", output)
+        self.assertIn("Claude Fable", output)
+        self.assertIn("90% week left", output)
+
     def test_excluded_fugu_is_not_probed_and_pinned_services_need_no_agent(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
@@ -2004,6 +2139,40 @@ class UsageTests(unittest.TestCase):
             with self.subTest(mutation=mutation), self.assertRaises(sources.SourceError):
                 sources.parse_claude(dict(payload, **mutation), now, auth)
 
+    @patch("zoneinfo.ZoneInfo", return_value=timezone.utc)
+    def test_claude_reset_uses_nearest_year_across_new_year(self, _zone):
+        auth = {"loggedIn": True, "email": "test@example.invalid"}
+        payload = {"is_error": False, "num_turns": 0, "subtype": "success"}
+        december = dict(payload, result="Current week (all models): 67% used · resets Dec 31 at 9am (UTC)")
+        january = dict(payload, result="Current week (all models): 67% used · resets Jan 1 at 9am (UTC)")
+        row = dict(sources.parse_claude(december, 1798761600, auth), state="Measured")
+        self.assertEqual(row["windows"][0]["reset_at"], 1798707600)
+        output = usage.render({"rows": [row]}, now=1798761600, width=61, zone=timezone.utc)
+        self.assertIn("33%* --", " ".join(output.split()))
+        self.assertIn("Waiting for fresh limits: Claude", output)
+        self.assertEqual(sources.parse_claude(january, 1798707600, auth)["windows"][0]["reset_at"], 1798794000)
+
+    def test_claude_new_year_and_leap_day_resets_in_the_reported_zone(self):
+        from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
+
+        auth = {"loggedIn": True, "email": "test@example.invalid"}
+        for zone, reset, observed, expected in (
+            ("Pacific/Kiritimati", "Dec 31 at 11:30pm", 1798713000, 1798709400),
+            ("America/Los_Angeles", "Jan 1 at 12:30am", 1798788600, 1798792200),
+            ("America/New_York", "Feb 29 at 4am", 1803805200, None),  # Feb 28, 2027
+            ("America/New_York", "Feb 29 at 4am", 1835341200, 1835427600),  # Feb 28, 2028
+            ("America/New_York", "Feb 29 at 4am", 1835514000, 1835427600),  # Mar 1, 2028
+        ):
+            with self.subTest(zone=zone, observed=observed):
+                try:
+                    ZoneInfo(zone)
+                except ZoneInfoNotFoundError:
+                    expected = None
+                payload = {"is_error": False, "num_turns": 0, "subtype": "success",
+                           "result": f"Current week (all models): 67% used · resets {reset} ({zone})"}
+                week = sources.parse_claude(payload, observed, auth)["windows"][0]
+                self.assertEqual(week["reset_at"], expected)
+
     def test_claude_reads_its_own_usage_on_every_system(self):
         # Claude doesn't need CodexBar, so Windows reads it the same way: npm's claude.cmd launcher, a home from
         # USERPROFILE (Windows sets no HOME), and SYSTEMROOT, without which a Windows child has no network.
@@ -2498,6 +2667,98 @@ with Readout(horizontal=True) as r:
             finally:
                 collector.close()
 
+
+    def test_a_monthly_limit_gets_its_own_line(self):
+        reset = 1800000000 + 19 * 86400
+        monthly = {"usedPercent": 100, "windowDurationMins": 43200, "resetsAt": reset}
+        weekly = {"usedPercent": 40, "windowDurationMins": 10080}
+        for pool, week in (({"primary": monthly}, "--"), ({"primary": weekly, "secondary": monthly}, "60%")):
+            with self.subTest(week=week):
+                row = sources.parse_codex({"type": "chatgpt"}, {
+                    "accountId": "fixture", "rateLimits": dict(pool, limitId="codex")}, 1800000000)
+                output = usage.render({"rows": [dict(row, state="Measured")]}, now=1800000030,
+                                      width=88, zone=timezone.utc)
+                self.assertIn("OpenAI: 0% month left; resets Feb 3.", output)
+                self.assertEqual(output.splitlines()[2].split()[1:3], ["--", week])
+                self.assertNotIn("Limits unavailable", output)
+
+        def reading(account, name, window):
+            row = sources.parse_codex({"type": "chatgpt"}, {
+                "accountId": account, "rateLimits": {"primary": window, "limitId": "codex", "limitName": name}},
+                1800000000)
+            return dict(row, state="Measured")
+
+        def table(*rows):
+            return usage.render({"rows": list(rows)}, now=1800000030, width=88, zone=timezone.utc)
+
+        # A limit's name must not move it out of the column its duration puts it in.
+        for name, minutes, columns, month in (("Monthly Pro", 300, ["70%", "--"], False),
+                                              ("Weekly Pro", 300, ["70%", "--"], False),
+                                              ("Weekly Pro", 43200, ["--", "--"], True)):
+            with self.subTest(name=name, minutes=minutes):
+                output = table(reading("a", name, {"usedPercent": 30, "windowDurationMins": minutes}))
+                self.assertEqual(output.splitlines()[2].split()[1:3], columns)
+                self.assertEqual("OpenAI: 70% month left" in output, month)
+        # Tied logins that reset at different times on one day still differ.
+        output = table(reading("a", None, monthly), reading("b", None, dict(monthly, resetsAt=reset + 3600)))
+        self.assertIn("OpenAI: 0% month left; resets Varies.", output)
+
+    def test_invalid_usage_preferences_keep_the_table_and_pause_requests(self):
+        syntax, shape = "is invalid at line 1, column ", "must be a JSON object in valid UTF-8."
+        cases = (("trailing comma", b'{"excluded_providers": ["private-marker"],} \x1b[2J', syntax),
+                 ("array", b'["private-marker", "\\u001b[2J"]', shape),
+                 ("UTF-16", '{"private-marker": []}'.encode("utf-16"), shape))
+        for case, content, problem in cases:
+            with self.subTest(case=case), tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary); server = {"key": "server", "lifetime": "one"}
+                collector = usage.Collector(root / "state", root / "shared", "herdr", server)
+                preferences = root / "shared/usage-preferences.json"
+                try:
+                    with patch.object(runtime, "server_identity", return_value=server), \
+                            patch.object(field, "snapshot", return_value=([{"tab_id": "a"}], [
+                                {"agent": "codex", "tab_id": "a", "pane_id": "p"}], [])), \
+                            patch.object(usage, "verified_scope", return_value={"key": "k", "provider": "codex"}), \
+                            patch.object(sources, "fetch", return_value=measured()):
+                        collector.scan()
+                        collector.cache["k"] = {"state": "Measured", "result": measured()}
+                        preferences.write_bytes(content)
+                        collector.scan()
+                        collector.schedule(force=True)
+                        self.assertEqual(collector.pending, {})
+                        snapshot = collector.write()
+                        warning = snapshot["preferences_error"]
+                        self.assertIn("usage-preferences.json " + problem, warning)
+                        self.assertIn("Usage requests are paused until you fix it.", warning)
+                        for private in (temporary, "private-marker", "\x1b"):
+                            self.assertNotIn(private, warning)
+                        output = usage.render(snapshot, now=1800000030, width=120)
+                        self.assertIn(warning, output)
+                        self.assertIn("79%", output)
+                        self.assertNotIn("Herdr scan failed", output)
+                        preferences.write_text("{}", encoding="utf-8-sig")
+                        collector.scan()
+                        collector.schedule(force=True)
+                        self.assertEqual(list(collector.pending), ["k"])
+                        self.assertNotIn("usage-preferences.json", usage.render(collector.write(), now=1800000030))
+                finally:
+                    collector.close()
+
+    def test_refresh_without_a_reading_says_how_to_get_one(self):
+        server = {"key": "server", "lifetime": "two"}
+        with tempfile.TemporaryDirectory() as temporary, \
+                patch.dict(os.environ, {"XDG_STATE_HOME": temporary}), \
+                patch.object(sys, "argv", ["plan-usage", "--state-dir", temporary, "refresh"]), \
+                patch.object(usage.signal, "signal"), \
+                patch.object(runtime, "server_identity", return_value=server):
+            # Never read, then a reading left over from before a server restart.
+            for saved in (None, {"server": dict(server, lifetime="one"), "rows": []}):
+                if saved:
+                    field.write_json(runtime.shared_dir(server) / "snapshot.json", saved)
+                with self.subTest(saved=bool(saved)), patch.object(sys, "stdout", new_callable=io.StringIO) as output:
+                    self.assertEqual(usage.main(), 0)
+                    self.assertIn("No reading yet. To get one, run: sh bin/plan-usage collect", output.getvalue())
+                    self.assertNotIn("Herdr scan failed", output.getvalue())
+                    self.assertNotIn("No open service plans", output.getvalue())
 
     def test_refresh_server_status_timeout_returns_clean_failure(self):
         with tempfile.TemporaryDirectory() as temporary, \
@@ -4303,6 +4564,37 @@ class DesktopScanTests(unittest.TestCase):
         self.assertIn("agy-pin", collector.cache)
         self.assertEqual(collector.notices, {})
 
+
+    def test_invalid_preferences_keep_the_last_good_selection(self):
+        collector = self.collector()
+        world = desktop_world()
+        preferences = collector.shared / "usage-preferences.json"
+        field.write_json(preferences, {"excluded_providers": ["codex"], "pinned_providers": ["agy"]})
+        agy = {"key": "agy-pin", "provider": "agy", "stamp": "stamp"}
+        with logins(), patch.object(usage, "pinned_scope", return_value=agy), \
+                patch.object(collector.pool, "submit") as submit:
+            self.scan_desktop_pair(collector, world, world)
+            collector.cache["agy-pin"] = {"state": "Measured", "result": measured("agy")}
+            preferences.write_text('{"pinned_providers": ["agy"],}')
+            self.scan_desktop_pair(collector, world, world)
+            collector.schedule(force=True)
+            submit.assert_not_called()
+            self.assertEqual(set(collector.bindings), {"agy-pin"})
+            self.assertIn("agy-pin", collector.cache)
+            collector.write()
+
+            # A new view knows no selection, but must not discard the saved reading.
+            fresh = self.collector()
+            self.scan_desktop_pair(fresh, world, world)
+            snapshot = fresh.write()
+            self.assertIn("agy-pin", snapshot["bindings"])
+            self.assertEqual([(row["provider"], row["state"]) for row in snapshot["rows"]],
+                             [("codex", "Limits unavailable")])
+
+            # A selection does not carry over to another Herdr lifetime.
+            restarted = desktop_world(server={"key": "core", "lifetime": "two"})
+            self.scan_desktop_pair(collector, restarted, restarted)
+            self.assertEqual(set(collector.bindings), {"codex-100"})
 
     def scan_outside_tab_worlds(self, collector, first, second):
         with logins(), patch.object(usage.desktop, "read_world", side_effect=[first, second]):
