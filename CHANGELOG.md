@@ -7,6 +7,7 @@ All notable changes to Lantern, by Elves are documented here.
 ## [0.24.0] - 2026-12-30
 
 ### Added
+
 - `lantern-app kata recover` lists open assignments after a restart with their
   claims, what remains, pull requests and the next step for each. It only
   reads. Automatic pickup waits for kenn-io/kata#2638.
@@ -21,9 +22,11 @@ All notable changes to Lantern, by Elves are documented here.
   uncommitted changes or could not be checked (#213).
 
 ### Changed
+
 - Codex Astra coordinators use persistent mode when the installed catalog
   advertises it and no explicit effort is configured. Worker and reviewer
   defaults remain unchanged, and `astra persistent` is now a valid route.
+
 - In Kata record mode, every assignment needs a live timed claim before an
   agent starts. Field Status refuses to register an unclaimed issue or a local
   work key. The chat is told to renew its claims during monitor passes and
@@ -44,6 +47,7 @@ All notable changes to Lantern, by Elves are documented here.
   instructions instead of stopping at Codex's default 32 KiB limit (#147).
 
 ### Fixed
+
 - `agent-switch start` waits for the replacement's first turn to start, so
   a long first turn no longer reports a failure. If confirmation times out,
   the offer stays used and the error asks you to inspect the pane (#181).
