@@ -621,14 +621,20 @@ def kata_command(args):
 
 
 def helper_command(config: dict[str, str]) -> tuple[str, str]:
-    kind = config.get("HELPER_AGENT") or next((name for name in ("agent", "devin", "claude", "codex", "grok", "pi") if shutil.which(name)), "")
-    kind = "agent" if kind == "cursor" else kind
-    if kind not in {"claude", "codex", "grok", "pi", "agent", "devin"}:
+    candidates = ("agent", "devin", "claude", "codex", "grok", "pi")
+    kind = config.get("HELPER_AGENT") or ""
+    if kind in {"cursor", "cursor-agent"}:
+        kind = "agent"
+    if kind and kind not in candidates:
         raise RuntimeError(f"Unsupported helper: {kind}")
-    binary = shutil.which(kind)
-    if not binary:
-        raise RuntimeError(f"Helper command is not installed: {kind}")
-    return kind, binary
+    for name in (kind,) if kind else candidates:
+        if binary := shutil.which(name):
+            return name, binary
+    if kind in {"", "agent"} and (binary := shutil.which("cursor-agent")):
+        return "agent", binary
+    if not kind:
+        raise RuntimeError(f"Unsupported helper: {kind}")
+    raise RuntimeError(f"Helper command is not installed: {kind}")
 
 
 def helper_argv(config: dict[str, str], prompt: str) -> list[str]:
@@ -673,6 +679,28 @@ def helper_argv(config: dict[str, str], prompt: str) -> list[str]:
     return args
 
 
+def claude_status_entry(entry: dict, matcher: str, states: set[str]) -> tuple[Path, Path] | None:
+    # Only replace the standalone command groups Lantern writes. A user hook
+    # may mention the same script or share its event.
+    commands = entry.get("hooks", [])
+    if len(commands) != 1 or entry != {"matcher": matcher, "hooks": commands}:
+        return None
+    command = commands[0].get("command", "")
+    if not isinstance(command, str) or commands[0] != {"type": "command", "command": command}:
+        return None
+    try:
+        python, script, state = shlex.split(command, posix=os.name != "nt")
+    except ValueError:
+        return None
+    script_path = Path(script.strip('"'))
+    interpreter = Path(python.strip('"'))
+    if (state in states and script_path.is_absolute() and script_path.parts[-2:] == ("bin", "agent_status.py")
+            and interpreter.is_absolute()
+            and (interpreter == Path(sys.executable) or interpreter.name.lower().startswith("python"))):
+        return interpreter, script_path
+    return None
+
+
 def install_claude_hooks(work: Path, monitor: bool = False) -> None:
     folder = runtime.private_dir(work / ".claude")
     path = folder / "settings.local.json"
@@ -680,18 +708,34 @@ def install_claude_hooks(work: Path, monitor: bool = False) -> None:
     hooks = settings.setdefault("hooks", {})
     argv = [sys.executable, str(ROOT / "bin/agent_status.py")]
     command = cmd_command_line(argv) if os.name == "nt" else shlex.join(argv)
-    events = {"SessionStart": "idle", "UserPromptSubmit": "working",
-              "PreToolUse": "working", "Notification": "blocked", "Stop": "idle" if monitor else "done"}
-    for event, state in events.items():
+    events = {
+        "SessionStart": ("", "idle"),
+        "UserPromptSubmit": ("", "working"),
+        "PreToolUse": ("", "working"),
+        "Notification": ("permission_prompt|elicitation_dialog", "blocked"),
+        "Stop": ("", "idle" if monitor else "done"),
+    }
+    candidates = {}
+    for event, (matcher, state) in events.items():
+        states = {"idle", "done"} if event == "Stop" else {state}
+        for entry in hooks.get(event, []):
+            key = claude_status_entry(entry, matcher, states)
+            if key:
+                candidates.setdefault(key, []).append((event, entry))
+
+    # A missing script may belong to a user. Only retire a moved installation
+    # when the same interpreter and script cover every Lantern event.
+    for (_, script), matches in candidates.items():
+        if script == ROOT / "bin/agent_status.py" or (
+                {event for event, _ in matches} == events.keys() and not script.exists()):
+            for event, entry in matches:
+                hooks[event].remove(entry)
+
+    for event, (matcher, state) in events.items():
         entries = hooks.setdefault(event, [])
         report = {"type": "command", "command": command + " " + state}
-        if event == "Stop":
-            old = command + (" done" if monitor else " idle")
-            entries[:] = [entry for entry in entries if entry != {
-                "matcher": "", "hooks": [{"type": "command", "command": old}]}]
         if not any(report in entry.get("hooks", []) for entry in entries):
-            entries.append({"matcher": "permission_prompt|elicitation_dialog" if event == "Notification" else "",
-                            "hooks": [report]})
+            entries.append({"matcher": matcher, "hooks": [report]})
     field.write_json(path, settings)
 
 

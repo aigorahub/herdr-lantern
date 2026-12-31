@@ -44,6 +44,15 @@ update_dir=
 model_dir=
 trap 'rm -f "$tmp" "$err"; [ -n "$onboard_cli" ] && rm -rf "$onboard_cli"; [ -n "$fake" ] && rm -rf "$fake"; [ -n "$fake_prompt" ] && rm -rf "$fake_prompt"; [ -n "$fake_start" ] && rm -rf "$fake_start"; [ -n "$fake_ws" ] && rm -rf "$fake_ws"; [ -n "$fake_cmd" ] && rm -rf "$fake_cmd"; [ -n "$fake_py" ] && rm -rf "$fake_py"; [ -n "$fake_agents" ] && rm -rf "$fake_agents"; [ -n "$argv_dir" ] && rm -rf "$argv_dir"; [ -n "$open_dir" ] && rm -rf "$open_dir"; [ -n "$elves_tmp" ] && rm -rf "$elves_tmp"; [ -n "$update_dir" ] && rm -rf "$update_dir"; [ -n "$model_dir" ] && rm -rf "$model_dir"' EXIT
 
+printf '\357\273\277# settings\r\nHELPER_AGENT="claude"\r\n' >"$tmp"
+helper_parse_conf "$tmp" && [ "$HELPER_AGENT" = claude ] || fail "UTF-8 BOM before a comment"
+printf '\357\273\277HELPER_AGENT="codex"\n' >"$tmp"
+helper_parse_conf "$tmp" && [ "$HELPER_AGENT" = codex ] || fail "UTF-8 BOM before a setting"
+printf '# settings\n\357\273\277HELPER_AGENT="codex"\n' >"$tmp"
+if helper_parse_conf "$tmp" 2>/dev/null; then
+    fail "only the first line may start with a BOM"
+fi
+
 printf '%s\n' 'HELPER_AGENT="devin"' 'HELPER_SPAWN_KIND="claude"' \
     'HELPER_SPAWN_MODEL="cursor grok 4.6 high fast"' \
     'HELPER_SPAWN_EFFORT="high"' >"$tmp"
@@ -94,6 +103,8 @@ fi
     fail "a Cursor model phrase should stay a phrase"
 helper_plugin_id_listed '{"id":"aigora.lantern"}' aigora.lantern ||
     fail "plugin list JSON should match aigora.lantern"
+helper_plugin_id_listed "$(printf 'aigora.lantern\tenabled')" aigora.lantern ||
+    fail "plugin list should recognize a tab after the id"
 if helper_plugin_id_listed 'aigora.lantern-preview' aigora.lantern; then
     fail "a longer plugin id should not match aigora.lantern"
 fi
@@ -122,6 +133,17 @@ rm -rf "$onboard_dir"
 
 onboard_cli=$(mktemp -d)
 onboard_out=$(mktemp)
+mkdir "$onboard_cli/linked"
+printf '%s\n' 'HELPER_SPAWN_KIND="grok"' >"$onboard_cli/settings"
+if ln -s ../settings "$onboard_cli/linked/helper.conf" 2>/dev/null && [ -L "$onboard_cli/linked/helper.conf" ]; then
+    sh "$root/bin/onboard" --config-dir "$onboard_cli/linked" apply --kind codex >"$onboard_out" ||
+        fail "onboard apply through a symlink"
+    [ -L "$onboard_cli/linked/helper.conf" ] && grep -q '^HELPER_SPAWN_KIND="codex"' "$onboard_cli/settings" ||
+        fail "onboard apply should update the target and preserve the link"
+    [ ! -e "$onboard_cli/.lantern/apply.lock" ] ||
+        fail "onboard apply should keep the lock in the Lantern config directory"
+fi
+
 sh "$root/bin/onboard" --config-dir "$onboard_cli" --state-dir "$onboard_cli/state" \
     apply --kind agent --model "cursor grok 4.6 high fast" >"$onboard_out" ||
     fail "onboard apply"
@@ -144,6 +166,10 @@ sh "$root/bin/onboard" --config-dir "$onboard_cli" --state-dir "$onboard_cli/sta
     plan >"$onboard_out" || fail "onboard plan"
 grep -q '^onboarded: yes$' "$onboard_out" || fail "onboard plan should see the marker"
 sh "$root/bin/onboard" --config-dir "$onboard_cli" --state-dir "$onboard_cli/state" \
+    apply --kind claude --effort high >"$onboard_out" || fail "onboard apply effort alone"
+grep -q '^summary: claude · live default · high$' "$onboard_out" ||
+    fail "onboard should show effort with the live default"
+sh "$root/bin/onboard" --config-dir "$onboard_cli" --state-dir "$onboard_cli/state" \
     doctor >"$onboard_out" || true
 grep -q '^herdr:' "$onboard_out" || fail "onboard doctor should report herdr"
 grep -q '^python:' "$onboard_out" || fail "onboard doctor should report python"
@@ -158,6 +184,7 @@ grep -q '^python:' "$onboard_out" || fail "onboard doctor should report python"
         printf '%s\n' '#!/bin/sh' 'exit 0' > "$onboard_cli/bin/$tool"
         chmod +x "$onboard_cli/bin/$tool"
     done
+    export desktop_path="$PATH"
     export PATH="$onboard_cli/bin:$PATH"
     sh "$root/bin/onboard" apply --kind codex --model gpt-6.2-sol >"$onboard_out" ||
         fail "desktop onboard apply"
@@ -174,6 +201,26 @@ grep -q '^python:' "$onboard_out" || fail "onboard doctor should report python"
     if grep -q '^herdr:' "$onboard_out"; then
         fail "desktop onboard doctor should not require legacy Herdr"
     fi
+
+    # Keep installed helpers off PATH so each stand-in is the only candidate.
+    desktop_python=$(helper_detect_python) || fail "desktop onboarding needs Python 3"
+    export desktop_python
+    printf '%s\n' '#!/bin/sh' 'PATH="$desktop_path" exec $desktop_python "$@"' >"$onboard_cli/bin/python3"
+    chmod +x "$onboard_cli/bin/python3"
+    export PATH="$onboard_cli/bin:/usr/bin:/bin"
+    mv "$onboard_cli/bin/codex" "$onboard_cli/bin/gemini"
+    if sh "$root/bin/onboard" doctor >"$onboard_out"; then
+        fail "Gemini alone cannot launch desktop chat"
+    fi
+    grep -qi 'gemini.*desktop' "$onboard_out" || fail "doctor should explain the Gemini desktop limit"
+    mv "$onboard_cli/bin/gemini" "$onboard_cli/bin/cursor-agent"
+    sh "$root/bin/onboard" plan >"$onboard_out" || fail "desktop Cursor plan"
+    listed_helper=$(sed -n 's/^helpers: //p' "$onboard_out")
+    sh "$root/bin/onboard" apply --kind "$listed_helper" >"$onboard_out" ||
+        fail "desktop apply with planned helper $listed_helper"
+    grep -q '^kind: cursor$' "$onboard_out" || fail "planned helper $listed_helper should store cursor"
+    sh "$root/bin/onboard" doctor >"$onboard_out" || fail "desktop doctor missed cursor-agent"
+    grep -q '^helpers: agent$' "$onboard_out" || fail "doctor should list cursor-agent as agent"
 )
 
 rm -f "$onboard_out"
@@ -1265,6 +1312,11 @@ export OPEN_CONF_DIR
 run_open || fail "open with a helper.conf should succeed"
 logged 'tab rename w9:t2 home · claude · opus · high' ||
     fail "the chat tab should say which CLI and model it runs"
+reset_open
+printf '%s\n' 'HELPER_EXTRA_ARGS="--effort low"' >>"$open_dir/conf/helper.conf"
+run_open || fail "open with a Claude effort override"
+logged 'tab rename w9:t2 home · claude · opus · low' ||
+    fail "the chat tab should use the last Claude effort flag"
 reset_open
 printf '%s\n' 'HELPER_AGENT="pi"' 'HELPER_PROVIDER="google"' \
     'HELPER_MODEL="gemini-2.5-pro"' >"$open_dir/conf/helper.conf"
@@ -2407,7 +2459,10 @@ grep -qF '"state":"active"' "$argv_dir/state/herd/test-pack.json" ||
 argv_is "claude" 'HELPER_AGENT="claude"
 HELPER_MODEL="opus"
 HELPER_EFFORT="high"
-HELPER_CWD="~"' ' [--model] [opus] [--effort] [high]'
+HELPER_EXTRA_ARGS="--effort low"
+HELPER_CWD="~"' ' [--model] [opus] [--effort] [high] [--effort] [low]'
+grep -qF 'This chat runs claude · opus · low' "$argv_dir/state/workdir/CLAUDE.md" ||
+    fail "chat identity should use the last Claude effort flag"
 if grep -qF 'capture --path' "$argv_dir/state/workdir/CLAUDE.md"; then
     fail "non-Codex launch asks for a Codex session receipt"
 fi
@@ -2420,14 +2475,20 @@ HELPER_CWD="~"' ' [--model] [gpt-x] [--config] [model_reasoning_effort="high"] [
 argv_is "grok" 'HELPER_AGENT="grok"
 HELPER_MODEL="grok-x"
 HELPER_EFFORT="high"
-HELPER_CWD="~"' ' [--model] [grok-x] [--reasoning-effort] [high] [--no-subagents]'
+HELPER_EXTRA_ARGS="--reasoning-effort low"
+HELPER_CWD="~"' ' [--model] [grok-x] [--reasoning-effort] [high] [--no-subagents] [--reasoning-effort] [low]'
+grep -qF 'This chat runs grok · grok-x · low' "$argv_dir/state/workdir/AGENTS.md" ||
+    fail "chat identity should use the last Grok effort flag"
 
 # Pi: provider before model (pi's own option order), effort is --thinking.
 argv_is "pi" 'HELPER_AGENT="pi"
 HELPER_PROVIDER="anthropic"
 HELPER_MODEL="claude-sonnet-4"
 HELPER_EFFORT="high"
-HELPER_CWD="~"' ' [--provider] [anthropic] [--model] [claude-sonnet-4] [--thinking] [high]'
+HELPER_EXTRA_ARGS="--thinking low"
+HELPER_CWD="~"' ' [--provider] [anthropic] [--model] [claude-sonnet-4] [--thinking] [high] [--thinking] [low]'
+grep -qF 'This chat runs pi · anthropic/claude-sonnet-4 · low' "$argv_dir/state/workdir/AGENTS.md" ||
+    fail "chat identity should use the last Pi effort flag"
 
 argv_is "pi model only" 'HELPER_AGENT="pi"
 HELPER_MODEL="m"

@@ -139,13 +139,10 @@ auto | accept-edits | smart | dangerous) ;;
 *) die "HELPER_PERMISSION must be auto, accept-edits, smart, or dangerous" ;;
 esac
 
-# The identity follows what actually runs: a --model in HELPER_EXTRA_ARGS
-# lands after the built flags and the later flag wins, so it is the model
-# the label and the light-up line must name. For Pi the same is true of
-# --provider.
 chat_identity=$(helper_chat_identity "$HELPER_AGENT" \
     "$(helper_effective_model "$HELPER_MODEL" "$HELPER_EXTRA_ARGS")" \
-    "$HELPER_EFFORT" "$(helper_effective_flag provider "$HELPER_PROVIDER" "$HELPER_EXTRA_ARGS")")
+    "$(helper_effective_effort "$HELPER_AGENT" "$HELPER_EFFORT" "$HELPER_EXTRA_ARGS")" \
+    "$(helper_effective_flag provider "$HELPER_PROVIDER" "$HELPER_EXTRA_ARGS")")
 
 # Persistent monitor records survive prompt refresh and stay outside product repos.
 herd_state_dir=$state_dir/herd

@@ -687,7 +687,9 @@ quota, payment, or requests outside that scope. Cutoff recovery for an
 existing run keeps its separate login restart procedure.
 
 Seat language selects the CLI and model separately. "Cursor" uses `--kind
-cursor` with the live Cursor Sol default. Bare "Grok", "Grok Build", and
+cursor` with Sol high Fast when the live catalog lists it, otherwise the
+first high and fast entry that is not `auto`, Composer, or Grok. If none
+remains, Lantern refuses the request. Bare "Grok", "Grok Build", and
 "SuperGrok" use `--kind grok`. The Grok default is `grok-4.7-build-fast` at
 medium effort. "In Cursor with Grok" uses `--kind cursor`. "Fugu" uses
 `--kind codex` with the `codex-fugu` profile (`-p fugu`) and a model from
@@ -1099,7 +1101,9 @@ access; native CLI remapping remains explicit. See [Gemini routing](docs/gemini-
   high, xhigh, and max. It keeps the Fable quota check and substitute consent.
 - Cursor: `fable 5.1 high` and `fable 5.1 thinking high` select the exact
   `claude-fable-5-1-*` entries. Cursor Astra remains unavailable unless
-  `agent --list-models` adds it. The Cursor default remains live Sol high Fast.
+  `agent --list-models` adds it. The Cursor default is Sol high Fast
+  when it is listed, otherwise the first high and fast entry that is not
+  `auto`, Composer, or Grok. If none remains, the request is refused.
 
 The 2026-09-05 check differs from the kickoff catalog. Codex now lists Astra
 Fast with tier ID `priority`. The default keeps it off. A Fast request needs

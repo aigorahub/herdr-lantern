@@ -446,6 +446,28 @@ class DesktopTests(unittest.TestCase):
         self.assertEqual(result, code, output.getvalue())
         return output.getvalue()
 
+    @unittest.skipIf(os.name == "nt", "Creating symlinks can require Windows privileges")
+    def test_edit_config_rejects_retargeted_link_with_identical_contents(self):
+        from onboard_apply import edit_config
+
+        with tempfile.TemporaryDirectory() as tmp:
+            conf = Path(tmp) / "helper.conf"
+            first, second = Path(tmp) / "first", Path(tmp) / "second"
+            original = b'HELPER_MODEL="one"\n'
+            first.write_bytes(original)
+            second.write_bytes(original)
+            conf.symlink_to(first)
+
+            def retarget(draft):
+                conf.unlink()
+                conf.symlink_to(second)
+
+            with self.assertRaisesRegex(RuntimeError, "helper.conf changed"):
+                edit_config(conf, {"HELPER_MODEL": "two"}, guard=retarget)
+            self.assertEqual(conf.resolve(), second.resolve())
+            self.assertEqual(first.read_bytes(), original)
+            self.assertEqual(second.read_bytes(), original)
+
     @patch("kata_runtime.windows_tool", lambda name: name)
     def test_kata_switch(self):
         from onboard_apply import apply
@@ -697,6 +719,8 @@ class DesktopTests(unittest.TestCase):
             with self.subTest("off"), patch.object(subprocess, "run", side_effect=AssertionError("unexpected process")):
                 check("Kata is off")
                 self.assertFalse(calls)
+            conf.write_bytes(b'\xef\xbb\xbfHELPER_KATA_PROJECT="acme"\r\nHELPER_KATA_RUNTIME=""\r\n')
+            check("external monitor")
             conf.write_bytes(b'HELPER_KATA_PROJECT="acme"\r\nHELPER_KATA_RUNTIME="lantern"\r\n')
             which.return_value = None
             with self.subTest("missing CLI"):
@@ -1001,6 +1025,22 @@ class DesktopTests(unittest.TestCase):
                 self.assertTrue(desktop.active_helper({"foreground": {"name": "claude", "argv": ["claude"]}},
                                                      {"HELPER_AGENT": "claude"}))
 
+    def test_desktop_cursor_agent_without_agent(self):
+        def assert_helper(config, expected_kind, expected_binary):
+            kind, command = desktop.helper_command(config)
+            self.assertEqual(kind, expected_kind)
+            self.assertTrue(os.path.samefile(command, expected_binary), (command, expected_binary))
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, PATH=tmp):
+            binary = Path(tmp) / ("cursor-agent.exe" if os.name == "nt" else "cursor-agent")
+            binary.touch(mode=0o755)
+            for config in ({}, {"HELPER_AGENT": "cursor"}):
+                assert_helper(config, "agent", binary)
+            claude = binary.with_name("claude" + binary.suffix)
+            claude.touch(mode=0o755)
+            assert_helper({}, "claude", claude)
+            assert_helper({"HELPER_AGENT": "cursor"}, "agent", binary)
+
     def test_claude_hooks_preserve_local_settings_and_explicit_settings_argument(self):
         with patch.object(desktop, "helper_command", return_value=("claude", "/bin/claude")):
             args = desktop.helper_argv({"HELPER_EXTRA_ARGS": "--settings /tmp/user.json --resume abc"}, "native")
@@ -1011,24 +1051,39 @@ class DesktopTests(unittest.TestCase):
             (work / ".claude").mkdir()
             path = work / ".claude/settings.local.json"
             original = {"permissions": {"defaultMode": "plan"}, "hooks": {
-                "Stop": [{"hooks": [{"type": "command", "command": "echo preserved"}]}]}}
+                "Stop": [{"matcher": "", "hooks": [{"type": "command", "command": "echo /bin/agent_status.py done"}]}]}}
+            personal = work / "personal/bin/agent_status.py"
+            personal.parent.mkdir(parents=True)
+            personal.touch()
+            original["hooks"]["Stop"].append({"matcher": "", "hooks": [
+                {"type": "command", "command": f'python3 "{personal}" done'}]})
+            offline = work / "offline/bin/agent_status.py"
+            for python in ("python3", sys.executable):
+                original["hooks"]["Stop"].append({"matcher": "", "hooks": [
+                    {"type": "command", "command": f'"{python}" "{offline}" done'}]})
             path.write_text(json.dumps(original))
+            with patch.object(desktop, "ROOT", work / "old lantern"):
+                desktop.install_claude_hooks(work)
             desktop.install_claude_hooks(work)
             first = json.loads(path.read_text())
+            self.assertNotIn("old lantern", path.read_text())
+            for event, entries in first["hooks"].items():
+                self.assertEqual(len(entries), 5 if event == "Stop" else 1)
+                self.assertIn("agent_status.py", entries[-1]["hooks"][0]["command"])
             desktop.install_claude_hooks(work)
             self.assertEqual(json.loads(path.read_text()), first)
             self.assertEqual(first["permissions"], original["permissions"])
             hooks = first["hooks"]
             self.assertEqual(set(hooks), {"SessionStart", "UserPromptSubmit", "PreToolUse", "Notification", "Stop"})
             self.assertEqual(hooks["Notification"][0]["matcher"], "permission_prompt|elicitation_dialog")
-            self.assertEqual(hooks["Stop"][0], original["hooks"]["Stop"][0])
-            self.assertTrue(hooks["Stop"][1]["hooks"][0]["command"].endswith(" done"))
+            self.assertEqual(hooks["Stop"][:-1], original["hooks"]["Stop"])
+            self.assertTrue(hooks["Stop"][-1]["hooks"][0]["command"].endswith(" done"))
             for monitor in (True, True, False):
                 desktop.install_claude_hooks(work, monitor=monitor)
                 stops = json.loads(path.read_text())["hooks"]["Stop"]
-                self.assertEqual(len(stops), 2)
-                self.assertEqual(stops[0], original["hooks"]["Stop"][0])
-                self.assertTrue(stops[1]["hooks"][0]["command"].endswith(" idle" if monitor else " done"))
+                self.assertEqual(len(stops), 5)
+                self.assertEqual(stops[:-1], original["hooks"]["Stop"])
+                self.assertTrue(stops[-1]["hooks"][0]["command"].endswith(" idle" if monitor else " done"))
 
     def test_windows_install_adds_the_batch_launcher(self):
         with tempfile.TemporaryDirectory() as tmp, desktop_platform("nt"), \
@@ -1799,6 +1854,20 @@ export default class TerminalsBar extends View {
                 self.assertEqual(again["status"], "already_enabled")
                 self.assertEqual(len(calls), before_calls)
 
+                if start_layout == "main":
+                    desktop.tab_copy.revert_tab_copy(
+                        state, fake_app, layout_name="terminals", run_fn=fake_run, app_bin=desktop.APP, home=home)
+                    retry = desktop.tab_copy.revert_tab_copy(state, self.fail, run_fn=fake_run, app_bin=desktop.APP, home=home)
+                    self.assertEqual(retry["active_layout"], "terminals")
+                    with self.subTest(retry="original"):
+                        active["layout"] = "main"
+                        retry = desktop.tab_copy.revert_tab_copy(state, self.fail, run_fn=fake_run, app_bin=desktop.APP, home=home)
+                        self.assertEqual(retry["active_layout"], "main")
+                    active["layout"] = "classic"
+                    with self.assertRaisesRegex(RuntimeError, "No matching active copy"):
+                        desktop.tab_copy.revert_tab_copy(state, self.fail, run_fn=fake_run, app_bin=desktop.APP, home=home)
+                    active["layout"] = result["active_layout"]
+
                 reverted = desktop.tab_copy.revert_tab_copy(
                     state, fake_app, home=home, run_fn=fake_run, app_bin=desktop.APP)
                 for rel, before in shipped_snapshots.items():
@@ -1840,6 +1909,14 @@ export default class TerminalsBar extends View {
                     active["layout"] = latest["active_layout"]
                     desktop.tab_copy.revert_tab_copy(state, fake_app, home=home, run_fn=fake_run, app_bin=desktop.APP)
                     self.assertEqual(active["layout"], "terminals")
+
+                    with self.subTest(retry="managed"):
+                        desktop.tab_copy.revert_tab_copy(
+                            state, fake_app, layout_name=upgraded["active_layout"], run_fn=fake_run, app_bin=desktop.APP, home=home)
+                        before_calls = len(calls)
+                        retry = desktop.tab_copy.revert_tab_copy(state, fake_app, run_fn=fake_run, app_bin=desktop.APP, home=home)
+                        self.assertEqual(retry["active_layout"], upgraded["active_layout"])
+                        self.assertEqual(len(calls), before_calls)
 
                     # Older Lantern retained only the last install, even when the first still existed.
                     menu.write_text(old.replace("p?.target ?? {}", "p.target || {}"), encoding="utf-8")
