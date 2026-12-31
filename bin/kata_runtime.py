@@ -675,6 +675,11 @@ def preview(kata, job, after, cutoff=None, cached=None, *, timeout=PREVIEW_TIMEO
         if once and times != [at]:
             return None
         return Preview(key, after, tuple(times))
+    except (DeadlineExpired, subprocess.TimeoutExpired):
+        # Only a truncated read can benefit from a second attempt this minute.
+        if timeout < PREVIEW_TIMEOUT:
+            raise
+        return None
     except (OSError, ValueError, KeyError, TypeError, OverflowError, subprocess.SubprocessError):
         return None
 
@@ -851,16 +856,25 @@ def timings(kata, state, data, target, legacy, feed, *, paused=False, recheck=Fa
     available = kata.remaining()
     tried = feed.preview_attempts
     feed.preview_attempts = {key: tried[key] for key in pending if key in tried}
+    cron_retries = set()
     if feed.due:
+        untried = pending.keys() - tried.keys()
         for key, (_, minute, shortened) in feed.preview_attempts.items():
-            if minute != feed.due or (shortened and available / 2 >= PREVIEW_TIMEOUT):
+            if minute != feed.due:
                 continue
-            job, _ = pending.pop(key)
+            job, _ = pending[key]
+            cron = job is not monitor and job["definition"]["trigger"]["kind"] == "cron"
+            # Finish the first pass before spending the next poll on slower cron jobs.
+            if shortened and available / 2 >= PREVIEW_TIMEOUT and not (cron and untried):
+                if cron:
+                    cron_retries.add(key)
+                continue
+            del pending[key]
             if shortened and kata.timeout / 2 >= PREVIEW_TIMEOUT:
                 # A fresh poll can still fit a full preview before the minute ends.
                 feed.deferred = True
                 # Other verified jobs may run while a reminder waits for a full preview.
-                if job is not monitor:
+                if job["definition"]["trigger"]["kind"] == "once":
                     feed.hold_monitor = True
 
     # A one-time reminder has no later occurrence. Reserve a full preview when its window arrives.
@@ -885,8 +899,9 @@ def timings(kata, state, data, target, legacy, feed, *, paused=False, recheck=Fa
         remaining = deadline - now
         job, through = pending[key]
         due_once = reminder_due(job)
+        priority_wake = due_once or job is monitor
         minimum = 0.5 if index else 0
-        if feed.due and (due_once or job is monitor):
+        if feed.due and (priority_wake or key in cron_retries):
             minimum = PREVIEW_TIMEOUT
             if not index:
                 remaining = min(PREVIEW_TIMEOUT, available / 2)
@@ -905,18 +920,25 @@ def timings(kata, state, data, target, legacy, feed, *, paused=False, recheck=Fa
         uid = job["uid"]
         # Split the first pass. A retry may need longer than its original share to finish.
         timeout = remaining
-        if job is not monitor and not due_once and key not in tried:
-            timeout = max(0.5, remaining / (len(pending) - index))
-        spec = preview(kata, job, after, through, timeout=min(timeout, remaining))
+        if not priority_wake and key not in tried:
+            timeout = min(remaining, max(0.5, remaining / (len(pending) - index)))
+        short_cron = False
+        try:
+            spec = preview(kata, job, after, through, timeout=timeout)
+        except (DeadlineExpired, subprocess.TimeoutExpired):
+            spec = None
+            short_cron = (job is not monitor and job["definition"]["trigger"]["kind"] == "cron"
+                          and kata.timeout / 2 >= PREVIEW_TIMEOUT)
         if spec is None:
             # A retry cut short by earlier jobs keeps its place for the next poll.
             order = tried[key][0] if key in tried and index and remaining < PREVIEW_TIMEOUT else now
-            shortened = bool(feed.due and (due_once or job is monitor) and remaining < PREVIEW_TIMEOUT)
+            shortened = bool(feed.due and timeout < PREVIEW_TIMEOUT and (priority_wake or short_cron))
             feed.preview_attempts[key] = order, feed.due, shortened
             if shortened:
                 feed.deferred = True
-                feed.pending = due_once
-                break
+                if priority_wake:
+                    feed.pending = due_once
+                    break
         else:
             feed.preview_attempts.pop(key, None)
             feed.specs[uid] = spec
@@ -946,7 +968,7 @@ def due_instant(data, feed, job):
 
 def candidate(kata, data, target, feed):
     choices = []
-    feed.uncertain_admissions = {uid: minute for uid, minute in feed.uncertain_admissions.items()
+    feed.attempted_admissions = {uid: minute for uid, minute in feed.attempted_admissions.items()
                                  if minute == feed.due}
     for job in data["jobs"]:
         uid = job["uid"]
@@ -960,7 +982,7 @@ def candidate(kata, data, target, feed):
             continue
         key = f"minute:{feed.due}" if job is feed.monitor else f"at:{int(instant)}"
         occurrence = run_uid(kata.project_uid, target, key, uid)
-        if occurrence in feed.uncertain_admissions:
+        if occurrence in feed.attempted_admissions:
             continue
         # Give the least recently served job the next idle slot, even across restarts.
         last = kata.latest(data, uid)
@@ -1231,15 +1253,17 @@ def deliver(kata, state, data, target, feed):
         if kata.remaining() <= kata.catalog_seconds:
             feed.pending = True
             return "waiting to recheck the schedule"
-        # A deadline before spawning Kata leaves the occurrence available. A timeout
-        # in the subprocess means the write may already have committed.
+        # A missing or malformed reply can hide a committed write. Only a deadline
+        # before spawning Kata proves the occurrence is still safe to submit.
+        occurrence = run_uid(project_uid, target, key, job["uid"])
+        feed.attempted_admissions[occurrence] = due
+        feed.retry_on_timeout = False
         try:
             run = admit(kata, project_uid, job, target, key)
-        except subprocess.TimeoutExpired:
-            feed.retry_on_timeout = False
-            feed.uncertain_admissions[run_uid(project_uid, target, key, job["uid"])] = due
+        except DeadlineExpired:
+            del feed.attempted_admissions[occurrence]
+            feed.retry_on_timeout = True
             raise
-        feed.retry_on_timeout = False
     if not run:
         data["last_runs"].pop(job["uid"], None)
         return ""

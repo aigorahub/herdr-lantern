@@ -2505,28 +2505,33 @@ class MonitorTests(unittest.TestCase):
     def test_an_uncertain_admission_does_not_displace_the_next_queued_reminder(self):
         self.now = 1797256802
         self.jobs.clear()
-        feed = status.ScheduleFeed(None)
-        feed.started -= 65
         first, second = [self.schedule(dict(kind="once", at="2026-12-14T14:00:00Z")) for _ in range(2)]
-        attempts = []
 
         def uncertain(argv, **kwargs):
             if argv[3:5] == ["run", "observe"]:
                 uid = json.loads(kwargs["input"])["job_uid"]
                 attempts.append(uid)
                 if uid == first["uid"]:
+                    if fault == "truncated":
+                        return subprocess.CompletedProcess(argv, 0, b'{"run":')
                     raise subprocess.TimeoutExpired(argv, kwargs["timeout"])
             return self.command(argv, **kwargs)
 
-        with patch.object(subprocess, "run", uncertain):
-            self.read(feed)
-            self.assertFalse(self.sent)
-            self.assertTrue(feed.pending)
-            self.now += 5
-            self.read(feed)
-        self.assertEqual(attempts, [first["uid"], second["uid"]])
-        self.assertEqual(len(self.sent), 1)
-        self.assertIn(second["uid"], self.sent[0])
+        for fault in ("timeout", "truncated"):
+            with self.subTest(fault=fault), patch.object(subprocess, "run", uncertain):
+                self.runs.clear()
+                self.sent.clear()
+                attempts = []
+                feed = status.ScheduleFeed(None)
+                feed.started -= 65
+                self.read(feed)
+                self.assertFalse(self.sent)
+                self.assertTrue(feed.pending)
+                self.now += 5
+                self.read(feed)
+                self.assertEqual(attempts, [first["uid"], second["uid"]])
+                self.assertEqual(len(self.sent), 1)
+                self.assertIn(second["uid"], self.sent[0])
 
     def test_alert_timeout_preserves_the_next_queued_reminder(self):
         self.now = 1797256802
@@ -2761,6 +2766,43 @@ class MonitorTests(unittest.TestCase):
             feed.worker.join(3)
         self.assertEqual(len(self.sent), 1)
         self.assertIn(due["uid"], self.sent[0])
+
+    def test_four_due_crons_retry_timed_out_previews_at_full_budget(self):
+        import kata_runtime
+        self.jobs.clear()
+        self.now = 1797256802
+        feed = status.ScheduleFeed(lambda: self.read(feed), lambda: self.now)
+        feed.started -= 65
+        budgets = {}
+        for _ in range(4):
+            job = self.schedule(dict(kind="cron", cron="0 14 * * *", timezone="UTC"),
+                                fires=["2026-12-14T14:00:00Z", "2026-12-15T14:00:00Z"])
+            budgets[job["uid"]] = []
+        clock = 0
+
+        def slow(argv, **kwargs):
+            nonlocal clock
+            if argv[3:5] == ["job", "next"]:
+                timeout = kwargs["timeout"]
+                budgets[argv[5]].append(timeout)
+                clock += min(1.5, timeout)
+                if timeout < 1.5:
+                    raise subprocess.TimeoutExpired(argv, timeout)
+            return self.command(argv, **kwargs)
+
+        with patch("time.monotonic", side_effect=lambda: clock), patch.object(subprocess, "run", slow):
+            feed.poll()
+            feed.worker.join(3)
+            self.assertFalse(self.runs or self.sent)
+            self.assertEqual(list(budgets.values()), [[1.25]] * 4)
+            for delivered in range(1, 5):
+                self.now += 5
+                feed.poll()
+                feed.worker.join(3)
+                self.assertEqual(len(self.sent), delivered)
+                kata_runtime.report(self.state, [next(reversed(self.runs)), "succeeded", "Schedule completed"])
+        self.assertEqual(list(budgets.values()), [[1.25, 2]] * 4)
+        self.assertCountEqual([run["job_uid"] for run in self.runs.values()], list(budgets))
 
     def test_retries_from_last_minute_leave_time_for_the_last_due_job(self):
         self.jobs.clear()

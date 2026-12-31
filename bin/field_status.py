@@ -1034,7 +1034,7 @@ class ScheduleFeed(MinuteFeed):
         self.preview_attempts = {}
         self.short_poll = None
         self.checked_monitor = None
-        self.uncertain_admissions = {}
+        self.attempted_admissions = {}
         self.reasons = {}
         self.alerts = []
         self.due = None
