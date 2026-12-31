@@ -51,8 +51,11 @@ helper_parse_conf() {
     # values fail. Does not source the file.
     _helper_conf=$1
     _helper_cr=$(printf '\r')
+    _helper_bom=$(printf '\357\273\277')
     _helper_line=
     while IFS= read -r _helper_line || [ -n "$_helper_line" ]; do
+        _helper_line=${_helper_line#"$_helper_bom"}
+        _helper_bom=
         _helper_line=${_helper_line%"$_helper_cr"}
         case $_helper_line in
         '' | \#*) continue ;;
@@ -188,14 +191,10 @@ helper_conf_set_keys() {
 helper_spawn_summary() {
     # Prints the user’s spawn default from the current shell vars.
     _helper_ss_kind=${HELPER_SPAWN_KIND:-claude}
-    _helper_ss_model=${HELPER_SPAWN_MODEL:-}
-    _helper_ss_effort=${HELPER_SPAWN_EFFORT:-}
-    if [ -n "$_helper_ss_model" ] && [ -n "$_helper_ss_effort" ]; then
-        printf '%s · %s · %s' "$_helper_ss_kind" "$_helper_ss_model" "$_helper_ss_effort"
-    elif [ -n "$_helper_ss_model" ]; then
-        printf '%s · %s' "$_helper_ss_kind" "$_helper_ss_model"
-    else
-        printf '%s · live default' "$_helper_ss_kind"
+    _helper_ss_model=${HELPER_SPAWN_MODEL:-live default}
+    printf '%s · %s' "$_helper_ss_kind" "$_helper_ss_model"
+    if [ -n "${HELPER_SPAWN_EFFORT:-}" ]; then
+        printf ' · %s' "$HELPER_SPAWN_EFFORT"
     fi
 }
 
@@ -220,17 +219,18 @@ helper_onboard_mark() {
 }
 
 helper_list_helpers() {
-    # Prints the helper CLIs on PATH, space-separated, or nothing.
+    # $1 is yes for native desktop chat. Gemini seats require the legacy wrapper.
     _helper_list=
     _helper_cand=
     for _helper_cand in agent devin claude codex grok pi gemini; do
-        if command -v "$_helper_cand" >/dev/null 2>&1; then
-            if [ -n "$_helper_list" ]; then
-                _helper_list="$_helper_list $_helper_cand"
-            else
-                _helper_list=$_helper_cand
-            fi
+        if [ "${1:-no}" = yes ] && [ "$_helper_cand" = gemini ]; then
+            continue
         fi
+        if ! command -v "$_helper_cand" >/dev/null 2>&1; then
+            [ "${1:-no}" = yes ] && [ "$_helper_cand" = agent ] &&
+                command -v cursor-agent >/dev/null 2>&1 || continue
+        fi
+        _helper_list="${_helper_list:+$_helper_list }$_helper_cand"
     done
     printf '%s' "$_helper_list"
 }
@@ -270,7 +270,7 @@ helper_plugin_id_listed() {
     # wildcard must not count.
     _helper_pl_id=$2
     [ -n "$_helper_pl_id" ] || return 1
-    printf '%s\n' "$1" | tr ',:"[]{}' ' ' | tr ' ' '\n' | grep -Fx "$_helper_pl_id" >/dev/null
+    printf '%s\n' "$1" | tr ',:"[]{}' ' ' | tr '[:space:]' '\n' | grep -Fx "$_helper_pl_id" >/dev/null
 }
 
 helper_prepend_path() {
@@ -523,6 +523,15 @@ helper_effective_model() {
     helper_effective_flag model "$1" "$2"
 }
 
+helper_effective_effort() {
+    case $1 in
+    claude) helper_effective_flag effort "$2" "$3" ;;
+    grok) helper_effective_flag reasoning-effort "$2" "$3" ;;
+    pi) helper_effective_flag thinking "$2" "$3" ;;
+    *) printf '%s' "$2" ;;
+    esac
+}
+
 helper_version_is_xyz() {
     # True when $1 is exactly three dot-separated numbers. The dot count
     # is checked as a shape first, because cut passes a line through whole
@@ -696,14 +705,13 @@ helper_is_agent_start() {
     return 0
 }
 
-helper_pane_holds_text() {
-    # True when pane text ($2) is showing the start of message ($1).
-    #
-    # A short probe on purpose: a pane wraps, and the input field carries a
-    # prefix, so anything longer is split across lines and never matches.
-    _helper_probe=$(printf '%s\n' "$1" | sed -n '1p' | cut -c1-24)
-    [ -n "$_helper_probe" ] || return 1
-    printf '%s\n' "$2" | grep -qF -- "$_helper_probe"
+helper_prompt_count() {
+    printf '%s\n' "$1" | PROBE="$_helper_probe" awk -v mode="$2" '
+        sub(/^([[:blank:]]|│)*(>|❯|›|❱|→)([[:blank:]]+|$)/, "") {
+            last = (index($0, ENVIRON["PROBE"]) == 1)
+            count += last
+        }
+        END { if (mode == "baseline" ? !last : last) print count + 0 }'
 }
 
 helper_prompt_seat_is_ready() {
@@ -718,7 +726,18 @@ helper_pane_has_login_picker() {
     # Match login headings and choices at line starts. Paths and task text
     # can contain login or account words without being an auth screen.
     printf '%s\n' "$1" | tr '\r' '\n' | grep -qiE \
-        '^[[:space:]>]*((please[[:space:]]+)?(sign[ -]?in|log[ -]?in)([[:space:]]+(to continue|with|using)([[:space:].:]|$)|[[:space:]]*[:?.!]?[[:space:]]*$)|(please[[:space:]]+)?(choose|select)[[:space:]]+((an?|your)[[:space:]]+)?(account|login method|authentication method)([[:space:].:?]|$)|(login|authentication)[[:space:]]+method([[:space:].:?]|$))'
+        '^([[:space:]>]|│|→)*((please[[:space:]]+)?(sign[ -]?in|log[ -]?in)([[:space:]]+(to continue|with|using)([[:space:].:]|$)|[[:space:]]*[:?.!]?[[:space:]]*$)|(please[[:space:]]+)?(choose|select)[[:space:]]+((an?|your)[[:space:]]+)?(account|login method|authentication method)([[:space:].:?]|$)|(login|authentication)[[:space:]]+method([[:space:].:?]|$))'
+}
+
+helper_prepare_agent_prompt() {
+    helper_prompt_seat_is_ready "$_helper_got" || return 1
+    _helper_matches=
+    [ "${LANTERN_SWITCH_PROMPT:-}" != 1 ] || return 0
+    _helper_probe=$(printf '%s\n' "$_helper_text" | sed -n '1s/^[[:blank:]]*//p' | cut -c1-24)
+    if [ -n "$_helper_probe" ] &&
+        _helper_initial=$("$_helper_real" agent read "$_helper_target" --lines 60 2>/dev/null); then
+        _helper_matches=$(helper_prompt_count "$_helper_initial" baseline)
+    fi
 }
 
 helper_relay_agent_prompt() {
@@ -734,35 +753,32 @@ helper_relay_agent_prompt() {
     _helper_text=$4
     shift 4
     _helper_got=$("$_helper_real" agent get "$_helper_target" 2>/dev/null) || return $?
-    helper_prompt_seat_is_ready "$_helper_got" || {
+    helper_prepare_agent_prompt || {
         printf '%s\n' "lantern: $_helper_target is not ready; observe with agent get/read/wait" >&2
         return 2
     }
-    _helper_extra=
     if ! helper_argv_has_flag --wait "$@"; then
-        _helper_extra="--wait --timeout 120000"
-    elif ! helper_argv_has_flag --timeout "$@"; then
-        _helper_extra="--timeout 120000"
+        set -- "$@" --wait
     fi
-    # An `if` that takes neither branch answers 0, so the failing status is
-    # kept off an AND-OR list instead.
-    # shellcheck disable=SC2086
-    "$_helper_real" agent prompt "$_helper_target" "$_helper_text" "$@" $_helper_extra &&
+    if ! helper_argv_option_value --timeout "$@" >/dev/null; then
+        set -- "$@" --timeout 120000
+    fi
+    "$_helper_real" agent prompt "$_helper_target" "$_helper_text" "$@" &&
         return 0
     _helper_status=$?
+    # A draft already matching the probe leaves no safe baseline for Enter.
+    [ -n "$_helper_matches" ] || return "$_helper_status"
     _helper_before=$("$_helper_real" agent read "$_helper_target" --lines 60 2>/dev/null) ||
-        _helper_before=
-    helper_pane_holds_text "$_helper_text" "$_helper_before" ||
-        return $_helper_status
+        return "$_helper_status"
+    _helper_current=$(helper_prompt_count "$_helper_before" current)
+    [ "${_helper_current:-0}" -gt "$_helper_matches" ] || return "$_helper_status"
     helper_pane_has_login_picker "$_helper_before" && return "$_helper_status"
     _helper_got=$("$_helper_real" agent get "$_helper_target" 2>/dev/null) || return $?
     helper_prompt_seat_is_ready "$_helper_got" || return "$_helper_status"
     "$_helper_real" agent send-keys "$_helper_target" Enter || return $?
     "$_helper_real" agent wait "$_helper_target" --timeout 120000 || return $?
-    # The wait proves nothing by itself: a pane that swallowed the Enter is
-    # idle already, so it returns at once and the caller is told the message
-    # went in. A pane that has not moved at all is the one answer that means
-    # it did not.
+    # A pane that swallowed Enter is already idle, so the wait can return
+    # immediately without the message ever leaving the input field.
     _helper_after=$("$_helper_real" agent read "$_helper_target" --lines 60 2>/dev/null) ||
         return "$_helper_status"
     if [ -z "$_helper_after" ] || [ "$_helper_after" = "$_helper_before" ]; then

@@ -25,10 +25,11 @@ import urllib.error
 import urllib.request
 import urllib.parse
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import date, datetime, timezone
 from pathlib import Path
 
 import field_status as field
+import model_catalog
 import usage_runtime as runtime
 
 VERSION = "0.74.0"
@@ -40,6 +41,7 @@ CODEXBAR_PLATFORM = "CodexBar has no build for this system"
 DEPENDENCY_STATES = (CODEXBAR_MISSING, CODEXBAR_SETTING, CODEXBAR_WINDOWS, CODEXBAR_PLATFORM)
 FUGU_KEY_MISSING = "Sakana API key missing"
 NEEDS_PYTHON = "Needs Python 3.11 or newer"
+RESET_NEEDS_TZDATA = "Reset time needs the tzdata Python package"
 NPM_CMD_PATH = "npm's claude.cmd can't run from a path with & ^ % or !; pin claude.exe or move npm"
 AUTO_INSTALL_LOCK = threading.Lock()
 AUTO_INSTALL_TRIED: set[str] = set()
@@ -1101,6 +1103,86 @@ def epoch(value: object) -> float | None:
     return None
 
 
+def vibepulse_document(kind: str, data: dict) -> dict:
+    def require(condition):
+        if not condition:
+            raise ValueError("Invalid VibePulse export")
+
+    def text(value):
+        return isinstance(value, str) and value.isprintable() and value.strip()
+
+    def timestamp(value):
+        return type(value) is int and epoch(value) is not None
+
+    def amount(value):
+        return type(value) in (int, float) and number(value) is not None and value >= 0
+
+    require(isinstance(data, dict) and type(data["schemaVersion"]) is int and data["schemaVersion"] == 1)
+    require(type(data["refreshSeconds"]) is int and data["refreshSeconds"] > 0)
+    # Only contract fields may reach the shared snapshot.
+    common = {"schemaVersion", "refreshSeconds"}
+    if kind == "spend":
+        require(data.keys() <= common | {"day", "timeZone", "dayEnd", "currency", "scope",
+                                         "includeAutomated", "observedAt", "agents"})
+        require(data["currency"] == "USD" and data["scope"] in ("local", "server"))
+        require(type(data["includeAutomated"]) is bool and text(data["timeZone"]))
+        require(date.fromisoformat(data["day"]).isoformat() == data["day"] and timestamp(data["dayEnd"]))
+        require(isinstance(data["agents"], list))
+        seen = set()
+        newest = None
+        for agent in data["agents"]:
+            require(isinstance(agent, dict) and text(agent["id"]) and text(agent["label"]) and agent["id"] not in seen)
+            require(agent.keys() <= {"id", "label", "cost", "observedAt"})
+            seen.add(agent["id"])
+            observed, cost = agent["observedAt"], agent["cost"]
+            if observed is not None:
+                require(timestamp(observed) and observed < data["dayEnd"])
+                newest = max(newest or 0, observed)
+            require(cost is None or (observed is not None and amount(cost)))
+        require(timestamp(data.get("observedAt")) and data["observedAt"] < data["dayEnd"])
+        require(newest is None or data["observedAt"] == newest)
+        return data
+
+    require(data.keys() <= common | {"readings"} and isinstance(data["readings"], list))
+    latest = {}
+    for reading in data["readings"]:
+        require(isinstance(reading, dict) and text(reading["provider"]) and text(reading["accountKey"]))
+        require(reading.keys() <= {"provider", "accountKey", "observedAt", "stale", "windows"})
+        require(timestamp(reading["observedAt"]) and type(reading["stale"]) is bool)
+        require(isinstance(reading["windows"], list) and reading["windows"])
+        for item in reading["windows"]:
+            require(isinstance(item, dict) and text(item["name"]))
+            require(item.keys() <= {"name", "usedPercent", "windowMinutes", "resetsAt"})
+            require(amount(item["usedPercent"]) and item["usedPercent"] <= 100)
+            minutes, reset = item["windowMinutes"], item["resetsAt"]
+            require(minutes is None or (type(minutes) is int and minutes > 0))
+            require(reset is None or timestamp(reset))
+        key = reading["provider"], reading["accountKey"]
+        if key not in latest or latest[key]["observedAt"] < reading["observedAt"]:
+            latest[key] = reading
+    return dict(data, readings=list(latest.values()))
+
+
+def vibepulse_read(path: str, kind: str, cancel: threading.Event, owner_fd: int | None) -> dict | None:
+    try:
+        if not isinstance(path, str) or not Path(path).is_absolute():
+            raise ValueError
+        helper = Path(path).resolve(strict=True)
+        if helper.name != "vibepulse-export" or not helper.is_file() or not os.access(helper, os.X_OK):
+            raise ValueError
+        env = {key: os.environ[key] for key in ("HOME", "PATH") if key in os.environ}
+        if owner_fd is not None:
+            env["LANTERN_USAGE_LOCK_FD"] = str(owner_fd)
+        code, output = runtime.capture([str(helper), kind, "--json"], env, time.monotonic() + 3, cancel)
+        if code == 3 and not output:
+            return None
+        if code:
+            raise ValueError
+        return vibepulse_document(kind, json.loads(output))
+    except (OSError, RuntimeError, ValueError, TypeError, KeyError, OverflowError):
+        raise SourceError(f"{kind.capitalize()} unavailable") from None
+
+
 def window(data: object, label: str, key: str) -> dict | None:
     if not isinstance(data, dict):
         return None
@@ -1248,13 +1330,8 @@ def parse_claude(payload: object, observed: float, auth: dict) -> dict:
         raise SourceError("Last update failed")
     if not auth.get("loggedIn") or not isinstance(auth.get("email"), str) or not auth["email"].strip():
         raise SourceError("Account unknown")
-    # Claude Code 2.1.345 prints "68% used · day 1 of 7 · resets …". Only that note, right after the use, is
-    # allowed, so every other form reads as before and an unknown note still fails the read instead of guessing.
-    pattern = re.compile(r"^(Current session|Current week \(([^)]+)\)):\s*(\d+(?:\.\d+)?)% used"
-                         r"(?:[ \t]*[·•][ \t]*day \d+ of \d+\b)?"
-                         r"(?:\s*[·•-]\s*resets\s+(.+))?$", re.I | re.M)
     windows = []
-    for match in pattern.finditer(payload["result"]):
+    for match in model_catalog.claude_usage_matches(payload["result"]):
         used = float(match[3])
         if not 0 <= used <= 100:
             raise SourceError("Limits unavailable")
@@ -1262,25 +1339,45 @@ def parse_claude(payload: object, observed: float, auth: dict) -> dict:
         model = None if session or match[2].lower() == "all models" else match[2]
         reset_text = (match[4] or "").strip()
         reset_at = None
+        zone = None
+        needs_tzdata = False
         dated = re.fullmatch(r"([A-Za-z]{3}) (\d{1,2}) at (\d{1,2})(?::(\d{2}))?(am|pm) \(([^)]+)\)", reset_text)
         if dated and 1 <= int(dated[3]) <= 12:
+            from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
             try:
-                from zoneinfo import ZoneInfo
                 zone = ZoneInfo(dated[6])
+            except ZoneInfoNotFoundError:
+                # An unknown zone name raises the same error as a missing database.
+                try:
+                    ZoneInfo("America/New_York")
+                except ZoneInfoNotFoundError:
+                    zone, needs_tzdata = timezone.utc, True  # Validate the date without assuming its time zone.
+            except ValueError:
+                pass
+        if zone is not None:
+            try:
                 current = datetime.fromtimestamp(observed, zone)
                 hour = int(dated[3]) % 12 + (12 if dated[5] == "pm" else 0)
-                reset = datetime.strptime(f"{current.year} {dated[1]} {dated[2]}", "%Y %b %d").replace(
-                    hour=hour, minute=int(dated[4] or 0), tzinfo=zone)
-                if (current - reset).days > 180:
-                    reset = reset.replace(year=current.year + 1)
-                reset_at = reset.timestamp()
+                for year in (current.year, current.year - 1, current.year + 1):
+                    try:
+                        reset = datetime.strptime(f"{year} {dated[1]} {dated[2]}", "%Y %b %d").replace(
+                            hour=hour, minute=int(dated[4] or 0), tzinfo=zone)
+                    except ValueError:
+                        continue
+                    # At most one year fits this range. A distant leap day is not a weekly reset.
+                    candidate = reset.timestamp()
+                    if abs(candidate - observed) <= 180 * 86400:
+                        reset_at = candidate
+                        break
             except (ValueError, KeyError):
                 pass
         key = "primary" if session else "secondary" if model is None else "claude-weekly-scoped-" + model.lower()
         windows.append({"id": key, "label": "Session" if session else model + " only" if model else "Weekly",
                         "minutes": 300 if session else 10080, "remaining": round(100 - used, 6),
-                        "reset_at": reset_at, "reset_text": reset_text,
+                        "reset_at": None if needs_tzdata else reset_at, "reset_text": reset_text,
                         "scope": "model" if model else "service"})
+        if needs_tzdata and reset_at is not None and not session:
+            windows[-1]["reset_needs_tzdata"] = True
     if not windows:
         raise SourceError("Limits unavailable")
     return {"account": runtime.digest(["claude", auth["email"].lower(), auth.get("orgId") or ""]),

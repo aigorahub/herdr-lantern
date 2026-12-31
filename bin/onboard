@@ -89,7 +89,7 @@ backend_tools() {
 
 cmd_plan() {
     load_conf || exit 1
-    helpers=$(helper_list_helpers)
+    helpers=$(helper_list_helpers "$desktop")
     onboarded=no
     [ -f "$state_dir/onboarded" ] && onboarded=yes
     python_cmd=$(helper_detect_python 2>/dev/null) || python_cmd=
@@ -203,7 +203,10 @@ cmd_doctor() {
         printf '%s\n' "python: missing — need python3, python, or py -3"
         failed=1
     fi
-    helpers=$(helper_list_helpers)
+    helpers=$(helper_list_helpers "$desktop")
+    if [ "$desktop" = yes ] && command -v gemini >/dev/null 2>&1; then
+        printf '%s\n' "warning: Gemini cannot launch natively on desktop. Use the legacy plugin for Gemini seats."
+    fi
     if [ -n "$helpers" ]; then
         printf '%s\n' "helpers: $helpers"
     else

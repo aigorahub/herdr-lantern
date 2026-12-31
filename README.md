@@ -246,7 +246,11 @@ Field Status shows PROJECT even with no agents seated. Every minute it
 counts open, ready and blocked issues and those that need you. A `+` means
 the count is a lower bound. Up to eight rows show issues that need you
 first, then parents, then ready work. Only ready work is sorted by priority.
-A partial ready list ranks only the returned issues.
+Lantern asks Kata for the first 16 ready issues by priority. A full page
+without a total shows `16+ ready`. With older clients or daemons, Lantern
+reads the full ready list and sorts locally. Run `lantern-app kata doctor`
+to see which query is in use. When the recent issue list is
+partial, Lantern also checks for older issues marked `needs-human` or `stuck`.
 If Kata stops answering, PROJECT shows `unknown` and the age of the last
 good rows.
 
@@ -403,6 +407,27 @@ Leave `HELPER_AGENT` empty to use the first of `agent`, `devin`, `claude`, `code
 | Codex | [Codex CLI](https://github.com/openai/codex) on `PATH` as `codex` | `HELPER_AGENT="codex"` · optional `HELPER_MODEL` · optional `HELPER_EFFORT` (`model_reasoning_effort`) |
 | Grok | Grok CLI on `PATH` as `grok` (often `~/.grok/bin`) | `HELPER_AGENT="grok"` · optional `HELPER_MODEL` · optional `HELPER_EFFORT` (`--reasoning-effort`) |
 | Pi | Pi CLI on `PATH` as `pi` (typically `~/.local/bin/pi`) | `HELPER_AGENT="pi"` · optional `HELPER_PROVIDER` (`--provider`) · optional `HELPER_MODEL` (`--model`; supports `provider/id`) · optional `HELPER_EFFORT` (`--thinking`) |
+
+To run the Lantern coordinator on GPT-6.3 Astra at medium effort, set
+these three lines in `helper.conf` for desktop or the legacy plugin.
+Use the exact model ID available to your Codex account.
+
+```sh
+HELPER_AGENT="codex"
+HELPER_MODEL="gpt-6.3-astra"
+HELPER_EFFORT="medium"
+```
+
+Leave `HELPER_SPAWN_*` alone to keep your worker defaults. Exit the current
+helper and reopen Lantern to switch coordinators. Desktop reuses a live chat.
+Lantern launches the Codex coordinator with approvals and sandboxing disabled.
+
+The legacy plugin sets Codex `project_doc_max_bytes` to the size of the
+generated `AGENTS.md` plus 1 MiB for inherited project instructions, and it
+does not scan parent files. This value overrides any limit set in your Codex
+configuration. If the inherited instructions are larger than 1 MiB, Codex can
+truncate Lantern's instructions. To allow more, set a larger total in bytes,
+for example `HELPER_EXTRA_ARGS="--config project_doc_max_bytes=2097152"`.
 
 Each person on the team sets their own file. Nobody shares one model string.
 
@@ -566,6 +591,43 @@ Changed keys or profile files hide prior values. The reader converts used
 percentages to percentages left and shows the weekly reset in local time.
 It makes no model calls. The API key never enters the shared cache.
 
+### VibePulse spend and limits
+
+On macOS, Plan Usage can also show today's estimated spend per agent and limits
+for services Lantern doesn't read itself, both from
+[VibePulse](https://github.com/kenn-io/vibepulse). This is off by default. It
+needs a VibePulse build that includes the `vibepulse-export` helper, and that
+build must have refreshed at least once.
+
+Add the helper's absolute path to `usage-preferences.json`, next to any
+settings already there:
+
+```json
+{"vibepulse_export": "/absolute/path/to/vibepulse-export"}
+```
+
+The path, after following symlinks, must be an executable file named exactly
+`vibepulse-export`. Lantern shows a note and runs nothing otherwise, so a path
+to the VibePulse app never opens it. Remove the setting to turn this off.
+
+- **Estimated spend** is what today's tokens would cost at per-token prices, not
+  what a subscription billed. Each agent has one line however many tabs it has,
+  covering all accounts and machines in VibePulse's source. The heading says
+  whether that source is `local` or `server`. The line below gives the day,
+  time zone, read time, and whether automated sessions count. `Unknown` means
+  some usage has no known price or couldn't be read. `USD 0.00` is a real zero.
+- **VibePulse limits** shows the percentage left. Lantern skips the services it
+  reads itself and those in `excluded_providers`. Exclusions don't hide spend.
+
+Lantern reads the helper every 60 seconds, even with no agent tabs open. The
+helper prints VibePulse's last results and never contacts a provider. An
+asterisk marks a value older than twice VibePulse's refresh interval, or one
+VibePulse couldn't refresh. Amounts disappear when their day ends, and a
+percentage disappears once its reset time passes. If the time zone changes, the
+helper refuses the old spend until VibePulse refreshes. Spend and limits fail
+separately: a failure adds a `VibePulse:` note, keeps that part's last good
+value, and leaves the other rows alone.
+
 ### TeamClaude proxy quota
 
 For a remote TeamClaude server (including an Umbrel install), opt in by setting
@@ -637,7 +699,8 @@ Native Codex, Claude, Antigravity, and open Fugu tabs require a readable
 process environment. On Windows, Lantern reads it only from 64-bit agents that
 run as the same user. It finds each agent's home the way the agent does: Codex
 from the Windows profile folder, Claude from `USERPROFILE`. Claude's reset
-time there needs Python's `tzdata` package; without it the reset shows `--`. The configured
+time there needs Python's `tzdata` package. If it is missing, the Week
+resets column says `Reset time needs the tzdata Python package`. The configured
 Fugu profile read does not require a process environment.
 A pinned npm `claude.cmd` in a folder whose path has `&`, `^`, `%`, or `!` is
 refused with a message: npm's own launcher can't run there.
@@ -707,7 +770,9 @@ quota, payment, or requests outside that scope. Cutoff recovery for an
 existing run keeps its separate login restart procedure.
 
 Seat language selects the CLI and model separately. "Cursor" uses `--kind
-cursor` with the live Cursor Sol default. Bare "Grok", "Grok Build", and
+cursor` with Sol high Fast when the live catalog lists it, otherwise the
+first high and fast entry that is not `auto`, Composer, or Grok. If none
+remains, Lantern refuses the request. Bare "Grok", "Grok Build", and
 "SuperGrok" use `--kind grok`. The Grok default is `grok-4.7-build-fast` at
 medium effort. "In Cursor with Grok" uses `--kind cursor`. "Fugu" uses
 `--kind codex` with the `codex-fugu` profile (`-p fugu`) and a model from
@@ -1119,7 +1184,9 @@ access; native CLI remapping remains explicit. See [Gemini routing](docs/gemini-
   high, xhigh, and max. It keeps the Fable quota check and substitute consent.
 - Cursor: `fable 5.1 high` and `fable 5.1 thinking high` select the exact
   `claude-fable-5-1-*` entries. Cursor Astra remains unavailable unless
-  `agent --list-models` adds it. The Cursor default remains live Sol high Fast.
+  `agent --list-models` adds it. The Cursor default is Sol high Fast
+  when it is listed, otherwise the first high and fast entry that is not
+  `auto`, Composer, or Grok. If none remains, the request is refused.
 
 The 2026-09-05 check differs from the kickoff catalog. Codex now lists Astra
 Fast with tier ID `priority`. The default keeps it off. A Fast request needs
@@ -1394,9 +1461,10 @@ A switch requires a session ID or a terminal ID with a turn sequence.
 Legacy lists without these fields support inspection only. Lantern reserves
 the offer before tab creation. It checks the exact replacement and its
 visible input prompt before sending one workspace brief and task reference.
-A failed read after the send leaves delivery unconfirmed. The offer stays
-used. Inspect the returned tab label or pane ID and
-the saved offer before continuing. Never repeat an uncertain prompt.
+The command returns as soon as Herdr sees the new agent start a turn.
+If Herdr cannot confirm that start, delivery stays unconfirmed and the
+offer stays used. Inspect the returned tab label or pane ID and the saved
+offer before continuing. Never repeat an uncertain prompt.
 
 State uses `LANTERN_HERD_STATE_DIR`. Outside Lantern, pass `--state-dir <path>`
 before the command. Use `--herdr <path>` to select the Herdr wrapper.

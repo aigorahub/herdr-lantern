@@ -26,6 +26,24 @@ All notable changes to Lantern, by Elves are documented here.
   restores the original layout. `lantern-app tab-copy` with no action now shows
   the status instead of enabling the copy (#129).
 
+### Fixed
+
+- `agent-switch start` waits for the replacement's first turn to start, so
+  a long first turn no longer reports a failure. If confirmation times out,
+  the offer stays used and the error asks you to inspect the pane (#181).
+- After a failed agent prompt, Lantern presses Enter only if the message
+  appears on a new prompt line. Matching old text no longer submits an
+  unrelated draft (#191).
+- The evening command accepts handoffs with Windows line endings (#188),
+  checks for Python before the audit (#186) and recognizes Claude when its
+  process name is a version number (#180).
+- When Python's time zone data is missing on Windows, Plan Usage now says
+  Claude's reset time needs the `tzdata` Python package (#128).
+- `codex-headless` sends the prompt to Codex as UTF-8 and reads it from
+  standard input as UTF-8. Under a Windows code page, a character such as `→`
+  crashed the run and blocked its job name, and `é` arrived as a wrong byte
+  (#164).
+
 ## [0.23.0] - 2026-12-16
 
 ### Added

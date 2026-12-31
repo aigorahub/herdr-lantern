@@ -75,6 +75,14 @@ class TruncatedHelpError(ValueError):
     """Claude help ended before a required option; usually a cut-off capture."""
 
 
+def claude_usage_matches(result: str):
+    # Claude Code 2.1.345 adds a day count before the reset. Keep unknown notes unmatched.
+    pattern = re.compile(r"^(Current session|Current week \(([^)]+)\)):\s*(\d+(?:\.\d+)?)% used"
+                         r"(?:[ \t]*[·•][ \t]*day \d+ of \d+\b)?"
+                         r"(?:\s*[·•-]\s*resets\s+(.+))?$", re.I | re.M)
+    return pattern.finditer(result.replace("\r\n", "\n"))
+
+
 def parse_claude_capabilities(help_text: str) -> tuple[set[str], set[str]]:
     def option(name: str, argument: str) -> str:
         match = re.search(

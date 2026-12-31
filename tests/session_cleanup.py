@@ -70,10 +70,14 @@ class LanternSessionTests(unittest.TestCase):
         self.assertEqual(result.stdout.strip(), "12345")
 
     def test_kind_parser_distinguishes_codex_and_other_helpers(self):
-        for name, expected in (("codex.exe", "codex"), ("claude.exe", "other")):
+        for name, argv0, expected in (
+            ("codex.exe", "", "codex"),
+            ("claude.exe", "", "other"),
+            ("2.1.355", "claude", "other"),
+        ):
             with self.subTest(name=name):
                 payload = json.dumps({"result": {"process_info": {
-                    "pane_id": "w1:p1", "foreground_processes": [{"name": name, "pid": 12345}]
+                    "pane_id": "w1:p1", "foreground_processes": [{"name": name, "argv0": argv0, "pid": 12345}]
                 }}})
                 result = self.run_script("kind-from-json", "--pane", "w1:p1", stdin=payload)
                 self.assertEqual(result.returncode, 0, result.stderr)

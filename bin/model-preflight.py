@@ -28,7 +28,7 @@ USAGE_TIMEOUT = 10
 @dataclass(frozen=True)
 class UsageBucket:
     label: str
-    percent: int
+    percent: float
     reset: str
 
 
@@ -44,6 +44,9 @@ def fail(message: str) -> None:
 
 def resolve_command(name: str) -> list[str]:
     executable = shutil.which(name)
+    if executable is None and name == "agent":
+        name = "cursor-agent"
+        executable = shutil.which(name)
     if os.name == "nt" and executable is not None:
         suffix = os.path.splitext(executable)[1].lower()
         if suffix not in {".exe", ".com", ".cmd", ".bat"}:
@@ -169,7 +172,7 @@ def cursor_sol_substitute() -> dict[str, object] | None:
 
 
 def exhausted_reason(bucket: UsageBucket) -> str:
-    reason = f"{bucket.label} is {bucket.percent}% used"
+    reason = f"{bucket.label} is {bucket.percent:g}% used"
     if bucket.reset:
         reason += f"; resets {bucket.reset}"
     return reason
@@ -215,15 +218,15 @@ def read_claude_usage() -> ClaudeUsage:
     if limit:
         reset = limit.group(2).strip() if limit.group(2) else ""
         buckets.append(UsageBucket(f"Limit: {limit.group(1).strip()}", 100, reset))
-    pattern = re.compile(
-        r"^(Current session|Current week \([^)]+\)):\s*(\d+)% used(?:\s*[·•\-]\s*resets\s+(.+))?$",
-        re.IGNORECASE | re.MULTILINE,
-    )
-    for match in pattern.finditer(result):
-        reset = match.group(3).strip() if match.group(3) else ""
-        buckets.append(UsageBucket(match.group(1), int(match.group(2)), reset))
-    if not buckets and not claude_cost_usage(result):
-        return ClaudeUsage([], "usage read returned unrecognized text")
+    invalid_percent = False
+    for match in model_catalog.claude_usage_matches(result):
+        percent = float(match[3])
+        if 0 <= percent <= 100:
+            buckets.append(UsageBucket(match[1], percent, (match[4] or "").strip()))
+        else:
+            invalid_percent = True
+    if invalid_percent or (not buckets and not claude_cost_usage(result)):
+        return ClaudeUsage(buckets, "usage read returned unrecognized text")
     return ClaudeUsage(buckets)
 
 
@@ -456,8 +459,6 @@ def check(kind: str, model: str, effort: str) -> int:
                 f"Claude effort {effort} is absent from the Claude initialization catalog",
                 claude_substitute(model, buckets, models),
             )
-        if usage.note:
-            return report_available(kind, model, effort, quota="unknown", quota_note=usage.note)
         exhausted = exhausted_bucket(models[model.lower()][0], buckets)
         if exhausted:
             return report_unavailable(
@@ -467,6 +468,8 @@ def check(kind: str, model: str, effort: str) -> int:
                 claude_substitute(model, buckets, models),
                 quota="unavailable",
             )
+        if usage.note:
+            return report_available(kind, model, effort, quota="unknown", quota_note=usage.note)
         return report_available(kind, model, effort, quota="unknown" if not buckets else "available")
     if kind == "cursor":
         models = cursor_models()

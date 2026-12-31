@@ -90,10 +90,15 @@ def diagnose(conf, state, ref):
         return
     print("project: active")
     kata.project = project
-    for label, args in (("open issues", ("list", "--status", "open")), ("ready issues", ("ready",))):
-        rows = probe(label, lambda args=args: runtime.issues_by_uid(kata.read(*args, "--limit", "1"), kata))
-        if rows is not None:
-            print(label + ":", "readable" if rows else "empty")
+    opened = probe("open issues", lambda: runtime.issues_by_uid(
+        kata.read("list", "--status", "open", "--limit", "1"), kata))
+    if opened is not None:
+        print("open issues:", "readable" if opened else "empty")
+    ready = probe("ready issues", lambda: runtime.ready_issues(kata))
+    if ready is not None:
+        _, rows, limit = ready
+        mode = f"priority, limit {limit}" if limit else "unlimited, sorted locally"
+        print("ready issues:", "readable" if rows else "empty", f"({mode})")
     if ref is not None:
         probe("issue", lambda: issue_checks(kata, ref, state))
     local = probe("authority", lambda: authority_checks(kata, uid), prerequisite=True)
