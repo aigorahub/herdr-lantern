@@ -24,9 +24,8 @@ pane_file=$state_dir/pane.id
 workspace=$(sed -n '1p' "$workspace_file")
 pane=$(sed -n '1p' "$pane_file")
 session_helper=$plugin_root/bin/lantern_session.py
-helper_python=$(helper_detect_python) || helper_python=
+helper_python=$(helper_detect_python) || die "Python 3 is required to verify the Herdr server before shutdown"
 server_identity() {
-    [ -n "$helper_python" ] || return 1
     server_json=$("$herdr" status --json 2>/dev/null) || return 1
     printf '%s' "$server_json" | $helper_python "$session_helper" server-from-json
 }
@@ -41,7 +40,7 @@ handoff=$handoff_dir/evening-handoff.md
 handoff_native=$(helper_native_path "$handoff")
 session_receipt=$handoff_dir/lantern-codex-session.json
 original_session=
-if [ -n "$helper_python" ] && [ -f "$session_receipt" ]; then
+if [ -f "$session_receipt" ]; then
     original_session=$($helper_python "$session_helper" show \
         --path "$session_receipt" --pane "$pane" --workspace "$workspace") || original_session=
 fi
@@ -88,6 +87,8 @@ EOF
     die "Lantern did not complete the evening audit; home remains open"
 [ -s "$handoff" ] || die "handoff was not written; home remains open"
 first_line=$(sed -n '1p' "$handoff")
+cr=$(printf '\r')
+first_line=${first_line%"$cr"}
 [ "$first_line" = "handoff-id: $handoff_id" ] ||
     die "handoff verification failed; home remains open"
 for handoff_label in utc: active: closed-temporary: failed-gates: \
@@ -102,27 +103,22 @@ cleanup_ready=1
 cleanup_reason=
 session_id=
 codex_pid=
-if [ -z "$helper_python" ]; then
+process_json=$("$herdr" pane process-info --pane "$pane" 2>/dev/null) || process_json=
+if [ -z "$process_json" ] || ! helper_kind=$(printf '%s\n' "$process_json" | \
+    $helper_python "$session_helper" kind-from-json --pane "$pane"); then
     cleanup_ready=0
-    cleanup_reason="no Python 3 interpreter; saved Codex session retained"
-else
-    process_json=$("$herdr" pane process-info --pane "$pane" 2>/dev/null) || process_json=
-    if [ -z "$process_json" ] || ! helper_kind=$(printf '%s\n' "$process_json" | \
-        $helper_python "$session_helper" kind-from-json --pane "$pane"); then
-        cleanup_ready=0
-        cleanup_reason="exact Lantern helper process could not be proved; saved session retained if Codex"
-    elif [ "$helper_kind" = other ]; then
-        cleanup_ready=skip
-    elif ! session_id=$($helper_python "$session_helper" show \
-        --path "$session_receipt" --pane "$pane" --workspace "$workspace") ||
-        [ -z "$original_session" ] || [ "$session_id" != "$original_session" ]; then
-        cleanup_ready=0
-        cleanup_reason="private Codex session identity could not be proved; saved session retained"
-    elif ! codex_pid=$(printf '%s\n' "$process_json" | $helper_python \
-        "$session_helper" pid-from-json --pane "$pane"); then
-        cleanup_ready=0
-        cleanup_reason="exact Lantern Codex process could not be proved; saved session retained"
-    fi
+    cleanup_reason="exact Lantern helper process could not be proved; saved session retained if Codex"
+elif [ "$helper_kind" = other ]; then
+    cleanup_ready=skip
+elif ! session_id=$($helper_python "$session_helper" show \
+    --path "$session_receipt" --pane "$pane" --workspace "$workspace") ||
+    [ -z "$original_session" ] || [ "$session_id" != "$original_session" ]; then
+    cleanup_ready=0
+    cleanup_reason="private Codex session identity could not be proved; saved session retained"
+elif ! codex_pid=$(printf '%s\n' "$process_json" | $helper_python \
+    "$session_helper" pid-from-json --pane "$pane"); then
+    cleanup_ready=0
+    cleanup_reason="exact Lantern Codex process could not be proved; saved session retained"
 fi
 
 # The current user command authorized evening shutdown. This is deliberately

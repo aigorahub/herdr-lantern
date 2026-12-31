@@ -12,7 +12,8 @@ import sys
 from pathlib import Path
 
 GOAL_ACTIVE_RE = re.compile(r"/goal\s+active(?:\s*\(([^)]+)\))?", re.I)
-RECAP_RE = re.compile(r"(?:※\s*)?recap:\s*(.*)", re.I)
+RECAP_RE = re.compile(r"^\s*(?:※\s*)?recap:\s*(.*)", re.I)
+PROMPT_RE = re.compile(r"^(?:[│┃][ \t]*)?(?:[ \t]*[❯›❱]|>)(?:\s|$)")
 GOAL_INLINE_RE = re.compile(r"\bGoal:\s*(.+?)(?:\.\s+|\s+Next\b|$)", re.I | re.S)
 NEXT_INLINE_RE = re.compile(
     r"\bNext(?:\s+action)?:\s*(.+?)(?:\s+\(disable recaps.*)?$",
@@ -85,28 +86,38 @@ def clean_line(line: str) -> str:
     return re.sub(r"\s+", " ", line).strip()
 
 
-def collect_recap(lines: list[str]) -> str:
+def collect_recap(lines: list[str]) -> tuple[str, bool]:
     buf: list[str] = []
-    grabbing = False
+    in_recap = False
+    in_prompt = False
+    outside_request = False
     for line in lines:
-        stripped = line.strip()
-        if not grabbing:
-            match = RECAP_RE.search(stripped)
-            if not match:
-                continue
-            grabbing = True
-            first = clean_line(match.group(1) or "")
-            if first:
-                buf.append(first)
+        if PROMPT_RE.match(line):
+            in_recap = False
+            in_prompt = True
             continue
-        if not stripped or BOX_RE.search(line) or stripped.startswith("❯"):
-            break
-        if GOAL_ACTIVE_RE.search(stripped):
-            break
-        if stripped.startswith("✻") or stripped.startswith("* Cooked"):
-            break
-        buf.append(clean_line(stripped))
-    return " ".join(buf).strip()
+        # A new recap can be indented directly under the prompt.
+        match = RECAP_RE.match(line)
+        if in_prompt and not match and re.match(r"^[│┃]?[ \t]+\S", line):
+            continue
+        in_prompt = False
+        if match:
+            buf = [clean_line(match.group(1))]
+            in_recap = True
+            continue
+        stripped = line.strip()
+        if (
+            not stripped
+            or BOX_RE.search(line)
+            or GOAL_ACTIVE_RE.search(stripped)
+            or stripped.startswith(("✻", "* Cooked"))
+        ):
+            in_recap = False
+        if in_recap:
+            buf.append(clean_line(stripped))
+        elif NEEDS_YOU_RE.search(line):
+            outside_request = True
+    return " ".join(buf).strip(), outside_request
 
 
 def first_sentence(text: str, limit: int = 140) -> str:
@@ -122,7 +133,7 @@ def first_sentence(text: str, limit: int = 140) -> str:
 
 def extract_signals(text: str, title: str) -> dict[str, str]:
     lines = text.splitlines()
-    recap = collect_recap(lines)
+    recap, outside_request = collect_recap(lines)
     goal_age = ""
     for line in lines:
         match = GOAL_ACTIVE_RE.search(line)
@@ -143,7 +154,7 @@ def extract_signals(text: str, title: str) -> dict[str, str]:
             goal = first_sentence(recap)
     if not goal and title:
         goal = title
-    needs = bool(NEEDS_YOU_RE.search(recap) or NEEDS_YOU_RE.search(text))
+    needs = outside_request or bool(NEEDS_YOU_RE.search(recap))
     return {
         "goal": goal,
         "next": nxt,
@@ -229,7 +240,7 @@ def main() -> int:
                         "read",
                         pane,
                         "--source",
-                        "recent",
+                        "recent-unwrapped",
                         "--lines",
                         str(args.lines),
                         "--format",

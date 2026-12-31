@@ -284,6 +284,7 @@ def rows_for(tabs: list[dict], agents: list[dict], workspaces: list[dict]) -> li
             if not agent:
                 raw_status = "idle"  # A shell is kept, never called done.
             agent_name = agent.get("name") or agent.get("agent") or "shell"
+            agent_identity = clean(agent_name)
             if len(occupants) > 1 and not agent.get("name"):
                 agent_name = f"{agent_name} · {agent.get('pane_id') or occupant_index + 1}"
             rows.append({
@@ -293,6 +294,8 @@ def rows_for(tabs: list[dict], agents: list[dict], workspaces: list[dict]) -> li
                 "workspace": clean(workspace.get("label") or tab.get("workspace_id") or "?"),
                 "tab": clean(tab.get("label") or tab_id),
                 "agent": clean(agent_name),
+                "agent_identity": agent_identity,
+                "unnamed": bool(agent) and not agent.get("name"),
                 "raw_status": raw_status,
                 "state_change_seq": agent.get("state_change_seq"),
                 "completion_seq": agent.get("completion_seq"),
@@ -303,12 +306,23 @@ def rows_for(tabs: list[dict], agents: list[dict], workspaces: list[dict]) -> li
     return rows
 
 
+def session_identity(row: dict) -> dict:
+    return {"tab_id": row.get("tab_id"), "terminal_id": row.get("terminal_id"),
+            "agent_session": row.get("agent_session"), "agent": row.get("agent_identity", row.get("agent"))}
+
+
 def reconcile(live: list[dict], previous: dict, now: datetime) -> list[dict]:
     old = {row.get("pane_id"): row for row in previous.get("rows", [])}
     for row in live:
         prior = old.get(row.get("pane_id"), {})
-        same_session = all(row.get(key) == prior.get(key) for key in
-                           ("tab_id", "terminal_id", "agent_session", "agent"))
+        previous_identity = session_identity(prior)
+        # Older shared rows bound the review token to the pane-suffixed display name.
+        # Retain that identity for this session even after the other occupant leaves.
+        if row.get("unnamed") and row.get("pane_id") and prior.get("unnamed", "agent_identity" not in prior):
+            legacy = f"{row['agent_identity']} · {row['pane_id']}"
+            if dict(session_identity(row), agent=legacy) == previous_identity:
+                row["agent_identity"] = legacy
+        same_session = session_identity(row) == previous_identity
         epoch = prior.get("work_epoch", 0) if same_session else 0
         if not same_session or (row["raw_status"] == "working" and prior.get("raw_status") != "working"):
             epoch += 1
@@ -329,8 +343,9 @@ def acceptance_state(state_dir: Path) -> dict:
 def outcome_token(row: dict, task: dict) -> str:
     # Bind to both the provider turn and the observed work cycle. New task
     # registrations invalidate an outcome even when the provider stays idle.
-    identity = {key: row.get(key) for key in ("tab_id", "pane_id", "terminal_id", "agent_session",
-                "agent", "state_change_seq", "completion_seq", "work_epoch", "session_epoch", "raw_status")}
+    identity = session_identity(row)
+    identity.update({key: row.get(key) for key in ("pane_id", "state_change_seq", "completion_seq",
+                                                  "work_epoch", "session_epoch", "raw_status")})
     if identity["raw_status"] == "idle":
         identity["raw_status"] = "done"  # Legacy Herdr uses idle after someone views the completed turn.
     identity["task"] = task
@@ -385,9 +400,20 @@ def record_outcome(row: dict, data: dict, task_id: str, token: str,
     data["outcomes"][row["pane_id"]] = outcome
 
 
-def notes(state_dir: Path) -> dict:
+def free_gate_id(key: str, important: dict, aliases: dict, gates: dict) -> str:
+    reserved = set(important).union(gates, aliases, aliases.values())
+    number = 1
+    while True:
+        suffix = "-review" if number == 1 else f"-review-{number}"
+        target = key[:90 - len(suffix)] + suffix
+        if target not in reserved:
+            return target
+        number += 1
+
+
+def notes(state_dir: Path, *, important_set: str | None = None) -> dict:
     data = read_json(state_dir / "field-status-notes.json", {"important": {}, "needs_you": {}, "keep": {}, "done": {}})
-    for key in ("important", "needs_you", "review_gates", "keep", "done"):
+    for key in ("important", "needs_you", "review_gates", "review_gate_aliases", "keep", "done"):
         if key not in data:
             continue
         if not isinstance(data.get(key), dict):
@@ -395,7 +421,30 @@ def notes(state_dir: Path) -> dict:
     # Existing review-gate notes remain visible under Important. The legacy
     # note command remains an alias while running Lantern sessions update.
     # The next note write persists the migration.
-    return {"important": {**data.get("review_gates", {}), **data.get("important", {})},
+    important = data.get("important", {}).copy()
+    gates = data.get("review_gates", {})
+    aliases = data.get("review_gate_aliases", {})
+    if any(not isinstance(target, str) for target in aliases.values()):
+        raise ValueError("invalid review gate alias")
+    for key, text in gates.items():
+        target = key
+        if key in important or key in aliases.values():
+            # Reserve even the gate ids we have yet to migrate.
+            target = free_gate_id(key, important, aliases, gates)
+        aliases[key] = target
+        important[target] = text
+    # A persisted ID is an edit. A new ID must not take over a gate imported
+    # in this write or a cleared gate that an older session may retry.
+    if important_set is not None and important_set not in data.get("important", {}):
+        for gate, target in aliases.items():
+            if target == important_set:
+                replacement = free_gate_id(gate, important, aliases, {})
+                aliases[gate] = replacement
+                if target in important:
+                    important[replacement] = important.pop(target)
+                break
+    return {"important": important,
+            **({"review_gate_aliases": aliases} if aliases else {}),
             "needs_you": data.get("needs_you", {}), "keep": data.get("keep", {}),
             "done": data.get("done", {})}
 
@@ -525,13 +574,15 @@ def done_summary(row: dict, note_data: dict) -> str:
 
 
 def append_note_section(lines: list[str], title: str, actions: dict, shade: str,
-                        width: int, colors: bool, extra=(), columns=88) -> None:
+                        colors: bool, extra=(), columns=88) -> None:
     lines.append(color(title, shade, colors))
     if not actions and not extra:
         lines.append("• None")
     for action in actions.values():
-        lines.extend(textwrap.wrap("• " + clean(action, 180), width=width,
-                                   subsequent_indent="  ", break_long_words=False))
+        prefix = "• "
+        for part in wrap_cells(clean(action, 180), max(2, columns - 2)):
+            lines.append(prefix + part)
+            prefix = "  "
     lines.extend(fit_cells("• " + row, columns) for row in extra or ())
     lines.append("")
 
@@ -567,8 +618,8 @@ def render(rows: list[dict], note_data: dict, now: datetime, colors: bool = True
     lines.append("")
     important = dict(note_data.get("important", {}))
     important.update(enumerate(alerts))
-    append_note_section(lines, "IMPORTANT", important, "red", width, colors)
-    append_note_section(lines, "NEEDS YOU", note_data.get("needs_you", {}), "purple", width, colors, inbox, columns)
+    append_note_section(lines, "IMPORTANT", important, "red", colors, columns=columns)
+    append_note_section(lines, "NEEDS YOU", note_data.get("needs_you", {}), "purple", colors, inbox, columns)
     if schedules is not None:
         lines.append(color("SCHEDULES", "blue", colors))
         if not schedules:
@@ -1140,17 +1191,62 @@ def reap_plan(field: Field, keep: dict) -> list[tuple[dict, str, str]]:
     plan = []
     for row in field.rows:
         if row["has_agent"]:
-            reason = reap_skip_reason(row, agents.get(row["pane_id"], {}), field, keep, children)
+            agent = agents.get(row["pane_id"], {})
+            reason = reap_skip_reason(row, agent, field, keep, children)
+            row = dict(row, cwd=agent.get("foreground_cwd") or agent.get("cwd"))
             plan.append((row, "skip" if reason else "close", reason))
     return plan
+
+
+def executable(value: str) -> str:
+    name = Path(value).name
+    return name.lower().removesuffix(".exe") if sys.platform == "win32" else name
 
 
 def identities(process: dict) -> set[str]:
     argv = process.get("argv")
     first_arg = argv[0] if isinstance(argv, list) and argv else None
-    return {os.path.normcase(Path(value).name).removesuffix(".exe")
+    return {executable(value)
             for value in (first_arg, process.get("argv0"), process.get("name"))
             if isinstance(value, str) and value}
+
+
+def codex_launcher_matches(process: dict, processes: list[dict], desktop_pane: bool) -> bool:
+    import desktop
+
+    argv = process.get("argv")
+    if (not isinstance(argv, list) or len(argv) < 2 or not all(isinstance(arg, str) for arg in argv)
+            or executable(argv[0]) != "node" or os.path.normcase(Path(argv[1]).name) not in {"codex", "codex.js"}):
+        return False
+
+    def native_codex(args: list[str]) -> bool:
+        return executable(args[0]) == "codex" and args[1:] == argv[2:]
+
+    # Desktop reports only the launcher. Legacy must report the same child we verify.
+    if desktop_pane:
+        return desktop.matching_child(process.get("pid"), native_codex) is not None
+    parent = process.get("pid")
+    listed = [p for p in processes if identities(p) == {"codex"}]
+    if sys.platform != "win32":
+        pids = {p["pid"] for p in listed if type(p.get("pid")) is int}
+        return bool(pids) and desktop.matching_child(parent, native_codex) in pids
+
+    # Windows cannot read live argv. Bind Herdr's listed arguments to one verified child.
+    from kata_runtime import windows_parent
+
+    if len(listed) != 1 or type(parent) is not int or parent <= 0:
+        return False
+    pid, args = listed[0].get("pid"), listed[0].get("argv")
+    if (type(pid) is not int or pid <= 0 or pid == parent or not isinstance(args, list)
+            or not args or not isinstance(args[0], str) or not native_codex(args)):
+        return False
+    try:
+        start = desktop.runtime.process_start(pid)
+        return (bool(start) and windows_parent(pid) == parent
+                and executable(desktop.runtime.windows_program(pid)) == "codex"
+                and desktop.runtime.process_start(pid) == start)
+    except (OSError, RuntimeError, ValueError, OverflowError):
+        return False
 
 
 def foreground_matches(field: Field, binary: str, pane: str, timeout: float) -> bool:
@@ -1177,6 +1273,11 @@ def foreground_matches(field: Field, binary: str, pane: str, timeout: float) -> 
     found_agent = False
     for process in processes:
         names = identities(process)
+        if provider.casefold() == "codex" and "node" in names:
+            if not codex_launcher_matches(process, processes, field.world is not None):
+                return False
+            found_agent = True
+            continue
         if names & programs:
             found_agent = True
         elif not (type(shell_pid) is int and shell_pid > 0 and process.get("pid") == shell_pid
@@ -1232,28 +1333,57 @@ def reap_candidate(state_dir: Path, binary: str, timeout: float, listed: dict) -
     return ""
 
 
+def checkout_hint(cwd: object, timeout: float, hints: dict[str, str]) -> str:
+    unavailable = ": could not check for uncommitted changes"
+    if not isinstance(cwd, str) or not os.path.isabs(cwd):
+        return unavailable
+    if cwd in hints:
+        return hints[cwd]
+    root = cwd
+    env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+    try:
+        top = subprocess.run(["git", "rev-parse", "--show-toplevel"], cwd=cwd, env=env,
+                             capture_output=True, check=True, timeout=timeout)
+        root = os.fsdecode(top.stdout.removesuffix(b"\n"))
+        if root not in hints:
+            changes = subprocess.run(["git", "--no-optional-locks", "-c", "core.fsmonitor=false",
+                                      "status", "--porcelain", "--untracked-files=normal"], cwd=root, env=env,
+                                     capture_output=True, check=True, timeout=timeout)
+            if changes.stdout:
+                hints[root] = ": uncommitted changes in checkout"
+            else:
+                hints[root] = unavailable if changes.stderr else ""
+    except (OSError, ValueError, subprocess.SubprocessError):
+        hints[root] = unavailable
+    hints[cwd] = hints[root]
+    return hints[cwd]
+
+
 def reap(state_dir: Path, binary: str, timeout: float, panes: list[str], yes: bool) -> int:
     with state_lock(state_dir):
         field = live_field(state_dir, binary, timeout, datetime.now(timezone.utc))
         plan = reap_plan(field, notes(state_dir)["keep"])
-        warning = machine_warning(field.rows)
-        if warning:
-            print(warning)
-        finished = sum(row["has_agent"] and row["raw_status"] == "done" for row in field.rows)
-        print(f"finished agents open: {finished}")
+    warning = machine_warning(field.rows)
+    if warning:
+        print(warning)
+    finished = sum(row["has_agent"] and row["raw_status"] == "done" for row in field.rows)
+    print(f"finished agents open: {finished}")
 
-        requested = dict.fromkeys(panes)
-        listed_panes = set()
-        failed = False
-        for row, verdict, reason in plan:
-            pane = row["pane_id"]
-            listed_panes.add(pane)
-            label = f'{pane} {row["agent"]}'
-            if verdict == "skip":
-                print(f"skipped {pane if pane in requested else label}: {reason}")
-            elif not yes or (requested and pane not in requested):
-                print(f"would close {label}")
-            else:
+    requested = dict.fromkeys(panes)
+    hints = {}
+    listed_panes = set()
+    failed = False
+    for row, verdict, reason in plan:
+        pane = row["pane_id"]
+        listed_panes.add(pane)
+        label = f'{pane} {row["agent"]}'
+        if verdict == "skip":
+            print(f"skipped {pane if pane in requested else label}: {reason}")
+        elif not yes or (requested and pane not in requested):
+            hint = checkout_hint(row["cwd"], timeout, hints)
+            print(f"would close {label}{hint}")
+        else:
+            with state_lock(state_dir):
                 try:
                     reason = reap_candidate(state_dir, binary, timeout, row)
                 except (RuntimeError, OSError, ValueError, KeyError, TypeError, IndexError,
@@ -1262,12 +1392,12 @@ def reap(state_dir: Path, binary: str, timeout: float, panes: list[str], yes: bo
                     failed = True
                 else:
                     print(f"skipped {label}: {reason}" if reason else f"closed {label}")
-        for pane in requested:
-            if pane not in listed_panes:
-                print(f"skipped {pane}: not found")
-        if not any(verdict == "close" for _, verdict, _ in plan):
-            print("nothing to close")
-        return int(failed)
+    for pane in requested:
+        if pane not in listed_panes:
+            print(f"skipped {pane}: not found")
+    if not any(verdict == "close" for _, verdict, _ in plan):
+        print("nothing to close")
+    return int(failed)
 
 
 def main() -> int:
@@ -1320,25 +1450,26 @@ def main() -> int:
             if args.operation == "set" and not clean(args.text):
                 parser.error("note set requires text")
             with state_lock(state_dir):
-                data = notes(state_dir)
+                key = clean(args.id)
+                data = notes(state_dir, important_set=key if args.kind == "important" and args.operation == "set" else None)
                 group = "needs_you" if args.kind == "needs-you" else (
                     args.kind if args.kind in ("keep", "done") else "important")
-                key = clean(args.id)
+                aliases = data.get("review_gate_aliases", {})
+                if args.kind == "review-gate":
+                    if key not in aliases and key in aliases.values():
+                        if args.operation == "clear":
+                            return 0
+                        aliases[key] = free_gate_id(key, data["important"], aliases, {})
+                    # Keep the alias after clear so a retry cannot delete the original Important note.
+                    key = aliases.get(key, key)
                 if args.operation == "set":
-                    if group in ("keep", "done"):
+                    if group == "keep":
                         rows = read_json(state_dir / "field-status-rows.json", {"rows": []}).get("rows", [])
                         matches = [row for row in rows if isinstance(row, dict) and
-                                   (row.get("pane_id") == key or (group == "keep" and row.get("tab_id") == key))]
-                        if len(matches) != 1:
+                                   (row.get("pane_id") == key or row.get("tab_id") == key)]
+                        if not matches or (len(matches) > 1 and any(row.get("tab_id") != key for row in matches)):
                             raise ValueError(f"field status row {key!r} unavailable; refresh first")
-                        if group == "done":
-                            if matches[0].get("raw_status") != "done":
-                                raise ValueError("done summary requires a completed agent")
-                            data[group][key] = {"identity": row_identity(matches[0]), "summary": clean(args.text, 180)}
-                        else:
-                            data[group][key] = clean(args.text, 180)
-                    else:
-                        data[group][key] = clean(args.text, 180)
+                    data[group][key] = clean(args.text, 180)
                 else:
                     data[group].pop(key, None)
                 write_json(state_dir / "field-status-notes.json", data)

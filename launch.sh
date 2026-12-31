@@ -139,13 +139,10 @@ auto | accept-edits | smart | dangerous) ;;
 *) die "HELPER_PERMISSION must be auto, accept-edits, smart, or dangerous" ;;
 esac
 
-# The identity follows what actually runs: a --model in HELPER_EXTRA_ARGS
-# lands after the built flags and the later flag wins, so it is the model
-# the label and the light-up line must name. For Pi the same is true of
-# --provider.
 chat_identity=$(helper_chat_identity "$HELPER_AGENT" \
     "$(helper_effective_model "$HELPER_MODEL" "$HELPER_EXTRA_ARGS")" \
-    "$HELPER_EFFORT" "$(helper_effective_flag provider "$HELPER_PROVIDER" "$HELPER_EXTRA_ARGS")")
+    "$(helper_effective_effort "$HELPER_AGENT" "$HELPER_EFFORT" "$HELPER_EXTRA_ARGS")" \
+    "$(helper_effective_flag provider "$HELPER_PROVIDER" "$HELPER_EXTRA_ARGS")")
 
 # Persistent monitor records survive prompt refresh and stay outside product repos.
 herd_state_dir=$state_dir/herd
@@ -695,15 +692,15 @@ if [ -n "$helper_python" ]; then
         snapshot_unavailable "$workdir/goals-floor.txt" \
             "the real herdr binary was not found from this pane"
     fi
-    if [ "$search_root" = "$HOME" ]; then
-        # shellcheck disable=SC2086
-        $helper_python "$plugin_root/bin/elves-floor" \
-            >"$workdir/elves-floor.txt" 2>/dev/null || true
-    else
-        # shellcheck disable=SC2086
-        $helper_python "$plugin_root/bin/elves-floor" --root "$search_root" \
-            >"$workdir/elves-floor.txt" 2>/dev/null || true
+    # The chat refreshes with no arguments after changing to the workdir.
+    unset LANTERN_ELVES_ROOT
+    if ! [ "$search_root" -ef "$HOME" ]; then
+        LANTERN_ELVES_ROOT=$(helper_native_path "$(CDPATH= cd -- "$search_root" && pwd)")
+        export LANTERN_ELVES_ROOT
     fi
+    # shellcheck disable=SC2086
+    $helper_python "$plugin_root/bin/elves-floor" \
+        >"$workdir/elves-floor.txt" 2>/dev/null || true
 else
     snapshot_unavailable "$workdir/goals-floor.txt" \
         "no working python 3 interpreter was found on PATH"
@@ -772,7 +769,11 @@ if [ "$helper_bin" = "agent" ]; then
     esac
 fi
 if [ "$HELPER_AGENT" = "codex" ]; then
-    set -- "$@" --dangerously-bypass-approvals-and-sandbox
+    # Codex counts parent instructions first against the same byte limit.
+    # Reserve 1 MiB for them to avoid duplicating Codex's project discovery.
+    doc_bytes=$(wc -c <"$workdir/AGENTS.md") || die "could not size AGENTS.md"
+    set -- "$@" --dangerously-bypass-approvals-and-sandbox \
+        --config "project_doc_max_bytes=$((doc_bytes + 1048576))"
 fi
 # Pi has no permission flags: HELPER_PERMISSION is validated above and
 # ignored here.

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import math
 import os
 import shutil
@@ -18,7 +19,7 @@ import desktop
 import field_status as field
 import usage_runtime as runtime
 import usage_sources as sources
-from terminal_readout import Readout
+from terminal_readout import TOKENS, Readout, cell_width
 
 NAMES = {"codex": "OpenAI", "claude": "Claude", "grok": "Grok", "agy": "Google", "gemini": "Google", "fugu": "Fugu",
          "teamclaude": "TC pool", "teamclaude_codex": "TC Codex"}
@@ -175,6 +176,86 @@ def desktop_confirmation_timeout(error: field.HerdrTimeout, checked: dict) -> fi
     return result
 
 
+def read_preferences(shared: Path) -> dict:
+    path = shared / "usage-preferences.json"
+    preferences = json.loads(path.read_text(encoding="utf-8-sig")) if path.exists() else {}
+    if not isinstance(preferences, dict):
+        raise ValueError
+    return preferences
+
+
+def current_spend_zone(spend: dict) -> bool:
+    # macOS updates this link while the watcher runs. Equal offsets need not mean the same zone.
+    try:
+        zone = str(Path("/etc/localtime").readlink()).partition("/zoneinfo/")[2]
+    except OSError:
+        return False
+    return zone == spend["timeZone"] or (zone == "UTC" and spend["timeZone"] == "GMT")
+
+
+class VibePulse:
+    """Exports belong to the configured source, never to a tab or quota binding."""
+
+    errors = {("spend",): "Spend unavailable.", ("limits",): "Limits unavailable.",
+              ("limits", "spend"): "Spend and limits unavailable."}
+
+    def __init__(self, path=None, cached=None, *, cache_only=False):
+        self.path = None if cache_only else path
+        self.source = runtime.digest(path) if path is not None else None
+        if cache_only and cached:
+            # A broken edit preserves the last filtered readings, never an executable path.
+            self.source = cached.get("vibepulse_source")
+        self.pending = {}
+        self.next_at = {}
+        self.results = {}
+        self.failed = set()
+        if self.source and cached and cached.get("vibepulse_source") == self.source:
+            for kinds, note in self.errors.items():
+                if cached.get("vibepulse_error") == note:
+                    self.failed.update(kinds)
+            for kind in ("spend", "limits"):
+                key = "vibepulse_" + kind
+                if key in cached:
+                    try:
+                        self.results[kind] = sources.vibepulse_document(kind, cached[key])
+                    except (ValueError, KeyError, TypeError, OverflowError):
+                        self.failed.add(kind)
+
+    def schedule(self, pool, cancel, owner_fd):
+        if self.path is None:
+            return
+        for kind in ("spend", "limits"):
+            if kind not in self.pending and time.time() >= self.next_at.get(kind, 0):
+                self.pending[kind] = pool.submit(sources.vibepulse_read, self.path, kind, cancel, owner_fd)
+
+    def drain(self):
+        for kind, future in list(self.pending.items()):
+            if future.done():
+                del self.pending[kind]
+                self.next_at[kind] = time.time() + 60
+                try:
+                    self.results[kind] = future.result()
+                    self.failed.discard(kind)
+                except sources.SourceError:
+                    self.failed.add(kind)
+
+    def snapshot(self, excluded):
+        if not self.source:
+            return {}
+        result = {"vibepulse_source": self.source}
+        spend = self.results.get("spend")
+        if spend and current_spend_zone(spend):
+            result["vibepulse_spend"] = spend
+        limits = self.results.get("limits")
+        if limits:
+            skip = sources.SUPPORTED | set(TEAMCLAUDE) | {"antigravity"} | excluded
+            readings = [r for r in limits["readings"] if r["provider"].lower() not in skip]
+            result["vibepulse_limits"] = dict(limits, readings=readings)
+        if self.failed:
+            result["vibepulse_error"] = self.errors[tuple(sorted(self.failed))]
+        return result
+
+
 class Collector:
     def __init__(self, state: Path, shared: Path, binary: str, server: dict, owner_fd: int | None = None):
         self.state, self.shared, self.binary, self.server = state, shared, binary, server
@@ -205,9 +286,14 @@ class Collector:
         self.configured_keys = set()
         self.notices = {}
         self.scan_error = False
+        self.preferences = {}  # The last readable selection applies while the file is broken.
+        self.preferences_error = None
         self.validated = False
         self.cancel = threading.Event()
-        self.pool = ThreadPoolExecutor(max_workers=2, thread_name_prefix="usage")
+        self.vibepulse = VibePulse()
+        self.export_cache = cached
+        self.excluded = set()
+        self.pool = ThreadPoolExecutor(max_workers=4, thread_name_prefix="usage")
         self.pending = {}
         field.write_json(shared / "owner.json", {"pid": os.getpid(), "start": runtime.process_start(os.getpid()),
                                                   "server": server, "observed_at": time.time()})
@@ -228,19 +314,40 @@ class Collector:
             else:
                 tabs, agents, _ = field.snapshot(self.binary, 2)
         except (RuntimeError, OSError, ValueError):
-            self.scan_error = True
-            return
+            tabs = None
         previous = self.bindings
         bindings, notices, checks = {}, {}, []
         associations = {}
         confirmation_failed = confirmation_timed_out = False
         sub_agent_notices = []
-        preferences = field.read_json(self.shared / "usage-preferences.json", {})
+        try:
+            self.preferences = read_preferences(self.shared)
+            self.preferences_error = None
+        # The stored warning must not quote the file or its path, so no exception text goes in it.
+        except json.JSONDecodeError as exc:
+            self.preferences_error = (f"usage-preferences.json is invalid at line {exc.lineno}, column {exc.colno}. "
+                                      "Usage requests are paused until you fix it.")
+        except ValueError:
+            self.preferences_error = ("usage-preferences.json must be a JSON object in valid UTF-8. "
+                                      "Usage requests are paused until you fix it.")
+        preferences = self.preferences
         def providers(key: str) -> set[str]:
-            values = preferences.get(key, []) if isinstance(preferences, dict) else []
+            values = preferences.get(key, [])
             return {v for v in values if isinstance(v, str)} if isinstance(values, list) else set()
         excluded = providers("excluded_providers")
         pinned = providers("pinned_providers") - excluded
+        if not self.preferences_error:
+            self.excluded = excluded
+            path = preferences.get("vibepulse_export")
+            if self.export_cache is not None or path != self.vibepulse.path:
+                self.vibepulse = VibePulse(path, self.export_cache)
+                self.export_cache = None
+            self.vibepulse.schedule(self.pool, self.cancel, self.owner_fd)
+        elif self.export_cache and self.export_cache.get("server") == self.server:
+            self.vibepulse = VibePulse(cached=self.export_cache, cache_only=True)
+        if tabs is None:
+            self.scan_error = True
+            return
         pool, pool_scopes, pool_notices = None, [], {}
         pool_rows = [row for row, provider in zip(TEAMCLAUDE, ("claude", "codex")) if provider not in excluded]
         if "teamclaude" not in excluded and pool_rows:
@@ -415,7 +522,9 @@ class Collector:
         self.configured_keys = configured_keys
         self.replace_bindings(bindings)
         self.notices = notices
-        self.cache = {key: self.cache[key] for key in bindings if key in self.cache}
+        # A broken file may hide a pin, so its saved reading is not pruned.
+        if not self.preferences_error:
+            self.cache = {key: self.cache[key] for key in bindings if key in self.cache}
         self.validated, self.scan_error = True, False
         self.prior_rows, self.prior_membership = [], []
 
@@ -434,6 +543,7 @@ class Collector:
         self.replace_bindings({})
         self.associations, self.notices, self.cache = {}, {}, {}
         self.configured_keys.clear()
+        self.preferences = {}
         self.prior_rows, self.prior_membership = [], []
         self.validated = False
         if current["key"] != self.server["key"]:
@@ -441,6 +551,7 @@ class Collector:
         self.server = current
 
     def drain(self) -> None:
+        self.vibepulse.drain()
         for key, item in list(self.pending.items()):
             future, generation = item
             if not future.done():
@@ -474,7 +585,8 @@ class Collector:
         return runtime.digest([self.server, key, tabs, self.epochs.get(key, 0)])
 
     def schedule(self, force: bool = False) -> None:
-        if not self.validated or self.scan_error:
+        # An unreadable preferences file hides which services are excluded.
+        if not self.validated or self.scan_error or self.preferences_error:
             return
         busy = {self.cache.get(key, {}).get("result", {}).get("account") or key for key in self.pending}
         provider_busy = {}
@@ -508,6 +620,9 @@ class Collector:
             busy.add(account)
             provider_busy.setdefault(provider, set()).add(identity)
 
+    def in_flight(self):
+        return list(self.vibepulse.pending.values()) + [future for future, _ in self.pending.values()]
+
     def write(self) -> dict:
         grouped = {}
         for key, entry in self.bindings.items():
@@ -515,7 +630,10 @@ class Collector:
             result = cached.get("result")
             provider = entry["scope"].get("row", entry["scope"]["provider"])
             if not result:
-                state = cached.get("state", "Reading usage")
+                # Nothing is being read while requests are paused. Pool rows keep the
+                # default because render reports other pool states as failures.
+                paused = self.preferences_error and provider not in TEAMCLAUDE
+                state = cached.get("state", "Limits unavailable" if paused else "Reading usage")
                 group = grouped.setdefault((provider, state), {"provider": provider, "state": state, "tabs": set()})
             else:
                 group_key = (provider, result["account"])
@@ -536,8 +654,11 @@ class Collector:
                       + [{"provider": provider, "tabs": sorted(tabs)} for (provider, _), tabs in self.notices.items()])
         if not self.validated:
             membership = self.prior_membership
-        snapshot = {"schema": 1, "server": self.server, "observed_at": time.time(), "scan_failed": self.scan_error,
+        snapshot = {**self.vibepulse.snapshot(self.excluded),
+                    "schema": 1, "server": self.server, "observed_at": time.time(), "scan_failed": self.scan_error,
                     "rows": rows, "bindings": self.cache, "membership": membership}
+        if self.preferences_error:
+            snapshot["preferences_error"] = self.preferences_error
         field.write_json(self.shared / "snapshot.json", snapshot)
         return snapshot
 
@@ -546,10 +667,26 @@ class Collector:
         self.pool.shutdown(wait=True, cancel_futures=True)
 
 
+def recheck_vibepulse(shared: Path, value: dict) -> dict:
+    if any(key.startswith("vibepulse_") for key in value):
+        try:
+            preferences = read_preferences(shared)
+        except (OSError, ValueError):
+            source = VibePulse(cached=value, cache_only=True)
+            excluded = []
+        else:
+            source = VibePulse(preferences.get("vibepulse_export"), value)
+            excluded = preferences.get("excluded_providers")
+        value = {k: v for k, v in value.items() if not k.startswith("vibepulse_")}
+        value.update(source.snapshot({v for v in excluded if isinstance(v, str)} if isinstance(excluded, list) else set()))
+    return value
+
+
 def cached_snapshot(shared: Path, server: dict) -> dict:
     value = field.read_json(shared / "snapshot.json", {})
+    value = recheck_vibepulse(shared, value)
     if value.get("server") != server:
-        return {"rows": [], "scan_failed": True}
+        return {"rows": [], "no_reading": True}
     return value
 
 
@@ -571,6 +708,114 @@ def saved_resets(rows: list[dict], now: float) -> dict | None:
             "expires_at": min(dated) if known and dated else None}
 
 
+def cells(text: str) -> int:
+    return sum(map(cell_width, TOKENS.findall(text)))
+
+
+def vibepulse_view(snapshot: dict, now: float, width: int, zone: tzinfo | None,
+                   style) -> tuple[list[str], bool]:
+    """VibePulse's limits, spend and export note, and whether there are figures among them."""
+    from zoneinfo import ZoneInfo
+
+    def read_time(value: float, where: tzinfo | None, suffix: str) -> str:
+        try:
+            local = datetime.fromtimestamp(value, timezone.utc).astimezone(where)
+            today = datetime.fromtimestamp(now, timezone.utc).astimezone(where).date()
+        except (ValueError, OverflowError, OSError):
+            return "--"
+        date = "" if local.date() == today else f"{local:%b} {local.day} "
+        return date + local.strftime("%H:%M" + suffix)
+
+    def stale_note(stale: dict) -> list[tuple[str, str]]:
+        times = {}
+        for name, when in stale.items():
+            times.setdefault(when, []).append(name)
+        groups = "; ".join(f"read {when}: {', '.join(names)}" for when, names in times.items())
+        return [(f"* Stale, {groups}.", "33")] if groups else []
+
+    # Each section is a title, (label, value, color, stale) rows, and (text, color) footnotes.
+    sections = []
+    limits = snapshot.get("vibepulse_limits") or {}
+    rows, stale, accounts = [], {}, {}
+    # The opaque account key only keeps the numbering stable; it is never shown.
+    for reading in sorted(limits.get("readings", []), key=lambda item: (item["provider"], item["accountKey"])):
+        provider = reading["provider"]
+        accounts[provider] = accounts.get(provider, 0) + 1
+        name = f"{NAMES.get(provider, field.clean(provider))} {accounts[provider]}"
+        old = reading["stale"] or now - reading["observedAt"] > 2 * limits["refreshSeconds"]
+        for window in reading["windows"]:
+            reset, label = window.get("resetsAt"), f"{name} · {field.clean(window['name'])}"
+            if reset is not None and now >= reset:
+                value, code = "reset passed", "2"
+            else:
+                label += "" if reset is None else f" · resets {read_time(reset, zone, ' %Z')}"
+                left = 100 - window["usedPercent"]
+                value, code = f"{left:g}% left", "1;31" if left <= 10 else "1;33" if left <= 25 else "1"
+            rows.append((label, value, code, old))
+            if old:
+                stale[name] = read_time(reading["observedAt"], zone, " %Z")
+    if rows:
+        sections.append(("VibePulse limits", rows, stale_note(stale)))
+
+    spend = snapshot.get("vibepulse_spend") or {}
+    if spend.get("agents"):
+        title = f"Estimated spend · {field.clean(spend['scope'])} source · all its accounts and machines"
+        rows, stale, notes = [], {}, []
+        try:
+            where, suffix = ZoneInfo(spend["timeZone"]), ""
+        except (KeyError, ValueError, OSError):
+            # No time zone database: show local time and say which zone it is.
+            where, suffix = zone, " %Z"
+        # A set-back clock is checked in the reporting zone only; without a zone database, dayEnd alone applies.
+        if now >= spend["dayEnd"] or not suffix and datetime.fromtimestamp(now, where).date().isoformat() != spend["day"]:
+            notes = [("Waiting for VibePulse to read the new day.", "33")]
+        else:
+            currency = field.clean(spend["currency"])
+            for agent in spend["agents"]:
+                label, cost, seen = field.clean(agent["label"]), agent.get("cost"), agent.get("observedAt")
+                old = seen is not None and now - seen > 2 * spend["refreshSeconds"]
+                if cost is None:
+                    value, code = "Unknown", "2"
+                else:
+                    value, code = f"< {currency} 0.01" if 0 < cost < .01 else f"{currency} {cost:.2f}", ""
+                rows.append((label, value, code, old))
+                if old:
+                    stale[label] = read_time(seen, where, suffix)
+            day = datetime.strptime(spend["day"], "%Y-%m-%d")
+            footer = f"{day:%b} {day.day}, {field.clean(spend['timeZone'])}."
+            footer += f" Read {read_time(spend['observedAt'], where, suffix)}."
+            footer += f" Automated sessions {'on' if spend['includeAutomated'] else 'off'}."
+            notes = [(footer, ""), *stale_note(stale)]
+        sections.append((title, rows, notes))
+
+    # Both sections share one right edge for their values.
+    needed = [cells(label) + len(value) + 2 + old for _, rows, _ in sections for label, value, _, old in rows]
+    right = min(width, max([32, *needed]))
+    lines = []
+
+    def wrapped(text: str, code: str):
+        lines.extend(style(line, code) if code else line for line in field.wrap_cells(text, width))
+
+    for title, rows, notes in sections:
+        if lines:
+            lines.append("")
+        wrapped(title, "1")
+        # Unmarked values keep a blank where a stale one has its asterisk.
+        marked = any(old for *_, old in rows)
+        for label, value, code, old in rows:
+            value += "*" if old else ""
+            end = right - (marked and not old)
+            first, *rest = list(field.wrap_cells(label, max(2, end - len(value) - 2))) or [""]
+            lines.extend([first + " " * (end - len(value) - cells(first)) + (style(value, code) if code else value), *rest])
+        for text, code in notes:
+            wrapped(text, code)
+    if snapshot.get("vibepulse_error"):
+        if lines:
+            lines.append("")
+        wrapped("VibePulse: " + field.clean(snapshot["vibepulse_error"], 500), "33")
+    return lines, bool(sections)
+
+
 def render(snapshot: dict, now: float | None = None, width: int | None = None,
            color: bool = False, zone: tzinfo | None = None) -> str:
     """Show percentages left and weekly resets, one row per service."""
@@ -585,12 +830,22 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
     lines = ["Local agents only."] if os.environ.get("LANTERN_VIEW_SCOPE") == "local" else []
     if snapshot.get("scan_failed"):
         lines += [style(line, "33") for line in textwrap.wrap("Herdr scan failed. Plan data is not current.", width)]
+    if snapshot.get("preferences_error"):
+        lines += [style(line, "33") for line in textwrap.wrap(snapshot["preferences_error"], width)]
+    if snapshot.get("no_reading"):
+        hint = "No reading yet. To get one, run: sh bin/plan-usage collect"
+        return "\n".join(lines + textwrap.wrap(hint, width, break_on_hyphens=False)) + "\n"
     services = {}
     for row in snapshot.get("rows", []):
         name = NAMES.get(row["provider"], field.clean(row["provider"]))
         services.setdefault(name, []).append(row)
+    extra, has_extra = vibepulse_view(snapshot, now, width, zone, style)
     if not services:
-        return "\n".join(lines + ["No open service plans."]) + "\n"
+        if not has_extra:
+            lines.append("No open service plans.")
+        if extra:
+            lines += [""] * bool(lines) + extra
+        return "\n".join(lines) + "\n"
     saved_by_service = {name: saved_resets(rows, now) for name, rows in services.items()}
     if snapshot.get("scan_failed"):
         for saved in saved_by_service.values():
@@ -646,10 +901,16 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
     def period(value: dict) -> str | None:
         minutes = value.get("minutes")
         label = str(value.get("label", "")).lower()
-        if minutes == 10080 or "week" in label:
+        # A limit's name can mention another period, so a known duration decides first.
+        if minutes == 43200:
+            return "month"
+        if minutes == 10080:
             return "week"
-        if (isinstance(minutes, (int, float)) and 0 < minutes < 1440
-                or any(term in label for term in ("session", "5 hours", "5h"))
+        if isinstance(minutes, (int, float)) and 0 < minutes < 1440:
+            return "session"
+        if "week" in label:
+            return "week"
+        if (any(term in label for term in ("session", "5 hours", "5h"))
                 or minutes is None and str(value.get("id", "")).endswith("primary")):
             return "session"
         return None
@@ -662,6 +923,9 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
         return f"{remaining:g}%" + ("*" if stale else ""), code
 
     def reset_time(resets: set) -> str:
+        # The marker outranks any tied time, and must be found before times are compared.
+        if sources.RESET_NEEDS_TZDATA in resets:
+            return sources.RESET_NEEDS_TZDATA
         if not resets or None in resets or any(value <= now for value in resets):
             return "--"
         if len(resets) > 1:
@@ -714,7 +978,7 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
             row_stale = age >= 120 or snapshot.get("scan_failed") or row.get("state") != "Measured"
             # Even a higher cached allowance can change which login limits the service.
             stale = stale or row_stale
-            for label in ("session", "week"):
+            for label in ("session", "week", "month"):
                 candidates = [value for value in row["windows"] if period(value) == label]
                 if row["provider"] == "claude":
                     candidates = [value for value in candidates
@@ -722,11 +986,24 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
                 for value in candidates:
                     reset = value.get("reset_at")
                     outdated = row_stale or bool(reset and reset <= now)
+                    if value.get("reset_needs_tzdata"):
+                        reset = sources.RESET_NEEDS_TZDATA
                     previous = selected.get(label)
                     if previous is None or value["remaining"] < previous[0]["remaining"]:
                         selected[label] = (value, outdated, {reset})
                     elif value["remaining"] == previous[0]["remaining"]:
                         selected[label] = (previous[0], previous[1] or outdated, previous[2] | {reset})
+        # The table has no month column, so a monthly limit gets its own line.
+        if "month" in selected:
+            value, outdated, resets = selected["month"]
+            stale = stale or outdated
+            left, _ = allowance(value, outdated)
+            reset = reset_time(resets)
+            if reset not in ("--", "Varies", sources.RESET_NEEDS_TZDATA):
+                reset = day(next(iter(resets)))  # A weekday would not say which week of the month.
+            if reset != sources.RESET_NEEDS_TZDATA:
+                reset = f"resets {reset}"
+            infos.append(f"{name}: {left} month left; {reset}.")
         label = name
         if pooled and len(name) > pool_widths[0]:
             label = "TC Cdx" if name == "TC Codex" else "TC Cld"
@@ -753,6 +1030,8 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
                     reset = value.get("reset_at")
                     outdated = (now - row.get("observed_at", 0) >= 120 or row.get("state") != "Measured"
                                 or snapshot.get("scan_failed") or bool(reset and reset <= now))
+                    if value.get("reset_needs_tzdata"):
+                        reset = sources.RESET_NEEDS_TZDATA
                     if old is None or value["remaining"] < old[0]["remaining"]:
                         model_windows[label] = (value, outdated, {reset})
                     elif value["remaining"] == old[0]["remaining"]:
@@ -761,7 +1040,9 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
                 stale = stale or outdated
                 left, _ = allowance(value, outdated)
                 reset = reset_time(resets)
-                infos.append(f"Claude {label}: {left} week left; resets {reset}.")
+                if reset != sources.RESET_NEEDS_TZDATA:
+                    reset = f"resets {reset}"
+                infos.append(f"Claude {field.clean(label)}: {left} week left; {reset}.")
         saved = saved_by_service[name]
         stale = stale or bool(saved and saved["stale"])
         if reset_columns:
@@ -804,6 +1085,8 @@ def render(snapshot: dict, now: float | None = None, width: int | None = None,
             lines.extend(textwrap.wrap(info, width))
         for note in dict.fromkeys(notes):
             lines.extend(style(line, "33") for line in textwrap.wrap(note, width))
+    if extra:
+        lines += ["", *extra]
     return "\n".join(lines).rstrip() + "\n"
 
 
@@ -839,9 +1122,9 @@ def run(state: Path, binary: str, watch: bool, stop: threading.Event, interval: 
                     if not watch:
                         deadline = time.monotonic() + 102
                         next_scan = time.monotonic() + 5
-                        while collector.pending and time.monotonic() < deadline and not stop.is_set():
+                        while collector.in_flight() and time.monotonic() < deadline and not stop.is_set():
                             stop.wait(0.1)
-                            if time.monotonic() >= next_scan or any(future.done() for future, _ in collector.pending.values()):
+                            if time.monotonic() >= next_scan or any(future.done() for future in collector.in_flight()):
                                 collector.scan()
                                 next_scan = time.monotonic() + 5
                             collector.drain()
@@ -860,7 +1143,8 @@ def run(state: Path, binary: str, watch: bool, stop: threading.Event, interval: 
                 # A slow Herdr keeps the last validated table, marked out of date. Values this
                 # watcher never validated, such as another watcher's snapshot, stay hidden.
                 if shown:
-                    output = render(dict(shown, scan_failed=True), color=watch and os.isatty(1))
+                    snapshot = recheck_vibepulse(shared, dict(shown, scan_failed=True))
+                    output = render(snapshot, color=watch and os.isatty(1))
                 else:
                     output = "Plan Usage\n" + field.clean(exc, 180) + "\n"
             if screen:

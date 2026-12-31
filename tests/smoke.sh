@@ -44,6 +44,15 @@ update_dir=
 model_dir=
 trap 'rm -f "$tmp" "$err"; [ -n "$onboard_cli" ] && rm -rf "$onboard_cli"; [ -n "$fake" ] && rm -rf "$fake"; [ -n "$fake_prompt" ] && rm -rf "$fake_prompt"; [ -n "$fake_start" ] && rm -rf "$fake_start"; [ -n "$fake_ws" ] && rm -rf "$fake_ws"; [ -n "$fake_cmd" ] && rm -rf "$fake_cmd"; [ -n "$fake_py" ] && rm -rf "$fake_py"; [ -n "$fake_agents" ] && rm -rf "$fake_agents"; [ -n "$argv_dir" ] && rm -rf "$argv_dir"; [ -n "$open_dir" ] && rm -rf "$open_dir"; [ -n "$elves_tmp" ] && rm -rf "$elves_tmp"; [ -n "$update_dir" ] && rm -rf "$update_dir"; [ -n "$model_dir" ] && rm -rf "$model_dir"' EXIT
 
+printf '\357\273\277# settings\r\nHELPER_AGENT="claude"\r\n' >"$tmp"
+helper_parse_conf "$tmp" && [ "$HELPER_AGENT" = claude ] || fail "UTF-8 BOM before a comment"
+printf '\357\273\277HELPER_AGENT="codex"\n' >"$tmp"
+helper_parse_conf "$tmp" && [ "$HELPER_AGENT" = codex ] || fail "UTF-8 BOM before a setting"
+printf '# settings\n\357\273\277HELPER_AGENT="codex"\n' >"$tmp"
+if helper_parse_conf "$tmp" 2>/dev/null; then
+    fail "only the first line may start with a BOM"
+fi
+
 printf '%s\n' 'HELPER_AGENT="devin"' 'HELPER_SPAWN_KIND="claude"' \
     'HELPER_SPAWN_MODEL="cursor grok 4.6 high fast"' \
     'HELPER_SPAWN_EFFORT="high"' >"$tmp"
@@ -94,6 +103,8 @@ fi
     fail "a Cursor model phrase should stay a phrase"
 helper_plugin_id_listed '{"id":"aigora.lantern"}' aigora.lantern ||
     fail "plugin list JSON should match aigora.lantern"
+helper_plugin_id_listed "$(printf 'aigora.lantern\tenabled')" aigora.lantern ||
+    fail "plugin list should recognize a tab after the id"
 if helper_plugin_id_listed 'aigora.lantern-preview' aigora.lantern; then
     fail "a longer plugin id should not match aigora.lantern"
 fi
@@ -122,6 +133,17 @@ rm -rf "$onboard_dir"
 
 onboard_cli=$(mktemp -d)
 onboard_out=$(mktemp)
+mkdir "$onboard_cli/linked"
+printf '%s\n' 'HELPER_SPAWN_KIND="grok"' >"$onboard_cli/settings"
+if ln -s ../settings "$onboard_cli/linked/helper.conf" 2>/dev/null && [ -L "$onboard_cli/linked/helper.conf" ]; then
+    sh "$root/bin/onboard" --config-dir "$onboard_cli/linked" apply --kind codex >"$onboard_out" ||
+        fail "onboard apply through a symlink"
+    [ -L "$onboard_cli/linked/helper.conf" ] && grep -q '^HELPER_SPAWN_KIND="codex"' "$onboard_cli/settings" ||
+        fail "onboard apply should update the target and preserve the link"
+    [ ! -e "$onboard_cli/.lantern/apply.lock" ] ||
+        fail "onboard apply should keep the lock in the Lantern config directory"
+fi
+
 sh "$root/bin/onboard" --config-dir "$onboard_cli" --state-dir "$onboard_cli/state" \
     apply --kind agent --model "cursor grok 4.6 high fast" >"$onboard_out" ||
     fail "onboard apply"
@@ -144,6 +166,10 @@ sh "$root/bin/onboard" --config-dir "$onboard_cli" --state-dir "$onboard_cli/sta
     plan >"$onboard_out" || fail "onboard plan"
 grep -q '^onboarded: yes$' "$onboard_out" || fail "onboard plan should see the marker"
 sh "$root/bin/onboard" --config-dir "$onboard_cli" --state-dir "$onboard_cli/state" \
+    apply --kind claude --effort high >"$onboard_out" || fail "onboard apply effort alone"
+grep -q '^summary: claude · live default · high$' "$onboard_out" ||
+    fail "onboard should show effort with the live default"
+sh "$root/bin/onboard" --config-dir "$onboard_cli" --state-dir "$onboard_cli/state" \
     doctor >"$onboard_out" || true
 grep -q '^herdr:' "$onboard_out" || fail "onboard doctor should report herdr"
 grep -q '^python:' "$onboard_out" || fail "onboard doctor should report python"
@@ -158,6 +184,7 @@ grep -q '^python:' "$onboard_out" || fail "onboard doctor should report python"
         printf '%s\n' '#!/bin/sh' 'exit 0' > "$onboard_cli/bin/$tool"
         chmod +x "$onboard_cli/bin/$tool"
     done
+    export desktop_path="$PATH"
     export PATH="$onboard_cli/bin:$PATH"
     sh "$root/bin/onboard" apply --kind codex --model gpt-6.2-sol >"$onboard_out" ||
         fail "desktop onboard apply"
@@ -174,6 +201,26 @@ grep -q '^python:' "$onboard_out" || fail "onboard doctor should report python"
     if grep -q '^herdr:' "$onboard_out"; then
         fail "desktop onboard doctor should not require legacy Herdr"
     fi
+
+    # Keep installed helpers off PATH so each stand-in is the only candidate.
+    desktop_python=$(helper_detect_python) || fail "desktop onboarding needs Python 3"
+    export desktop_python
+    printf '%s\n' '#!/bin/sh' 'PATH="$desktop_path" exec $desktop_python "$@"' >"$onboard_cli/bin/python3"
+    chmod +x "$onboard_cli/bin/python3"
+    export PATH="$onboard_cli/bin:/usr/bin:/bin"
+    mv "$onboard_cli/bin/codex" "$onboard_cli/bin/gemini"
+    if sh "$root/bin/onboard" doctor >"$onboard_out"; then
+        fail "Gemini alone cannot launch desktop chat"
+    fi
+    grep -qi 'gemini.*desktop' "$onboard_out" || fail "doctor should explain the Gemini desktop limit"
+    mv "$onboard_cli/bin/gemini" "$onboard_cli/bin/cursor-agent"
+    sh "$root/bin/onboard" plan >"$onboard_out" || fail "desktop Cursor plan"
+    listed_helper=$(sed -n 's/^helpers: //p' "$onboard_out")
+    sh "$root/bin/onboard" apply --kind "$listed_helper" >"$onboard_out" ||
+        fail "desktop apply with planned helper $listed_helper"
+    grep -q '^kind: cursor$' "$onboard_out" || fail "planned helper $listed_helper should store cursor"
+    sh "$root/bin/onboard" doctor >"$onboard_out" || fail "desktop doctor missed cursor-agent"
+    grep -q '^helpers: agent$' "$onboard_out" || fail "doctor should list cursor-agent as agent"
 )
 
 rm -f "$onboard_out"
@@ -1266,6 +1313,11 @@ run_open || fail "open with a helper.conf should succeed"
 logged 'tab rename w9:t2 home · claude · opus · high' ||
     fail "the chat tab should say which CLI and model it runs"
 reset_open
+printf '%s\n' 'HELPER_EXTRA_ARGS="--effort low"' >>"$open_dir/conf/helper.conf"
+run_open || fail "open with a Claude effort override"
+logged 'tab rename w9:t2 home · claude · opus · low' ||
+    fail "the chat tab should use the last Claude effort flag"
+reset_open
 printf '%s\n' 'HELPER_AGENT="pi"' 'HELPER_PROVIDER="google"' \
     'HELPER_MODEL="gemini-2.5-pro"' >"$open_dir/conf/helper.conf"
 OPEN_CONF_DIR=$open_dir/conf
@@ -1417,14 +1469,20 @@ case "$1 $2" in
         printf 'no such agent: %s\n' "$3" >&2
         exit 3
     fi
-    if [ "$5" = --wait ]; then
-        printf '> %s\n' "$4" >>"$FAKE_PANE"
+    if [ "$5" = --queue ]; then
+        [ -z "${FAKE_REDRAW:-}" ] || printf '%s\n' "$FAKE_REDRAW" >"$FAKE_PANE"
         exit 1
     fi
-    printf 'agent prompt %s\n' "$3"
+    if [ "$5" = --wait ]; then
+        printf '%s%s\n' "${FAKE_PROMPT_PREFIX:-> }" "$4" >>"$FAKE_PANE"
+        exit 1
+    fi
+    shift 4
+    printf '<%s>' "$@"
     exit 0
     ;;
 "agent read")
+    if [ -n "${FAKE_INITIAL_FAIL:-}" ] && [ ! -s "$FAKE_PANE" ]; then exit 1; fi
     if [ -n "${FAKE_READ_FAIL:-}" ] && grep -q submitted "$FAKE_PANE"; then exit 1; fi
     cat "$FAKE_PANE" 2>/dev/null
     exit 0
@@ -1446,17 +1504,27 @@ chmod +x "$fake_prompt/herdr"
 export HERDR_REAL="$fake_prompt/herdr"
 export HERDR_HELPER_OK=1
 export FAKE_PANE="$fake_prompt/pane.txt"
+out=$(sh "$root/bin/herdr" agent prompt w1:p1 "hello there" --timeout 600000) ||
+    fail "prompt with a timeout should succeed"
+[ "$out" = '<--timeout><600000><--wait>' ] ||
+    fail "prompt should add only --wait to an explicit timeout (got $out)"
+out=$(sh "$root/bin/herdr" agent prompt w1:p1 "hello there" --timeout=600000) ||
+    fail "prompt with an inline timeout should succeed"
+[ "$out" = '<--timeout=600000><--wait>' ] ||
+    fail "prompt should keep the inline timeout without adding a default (got $out)"
 : >"$FAKE_PANE"
 if FAKE_READ_FAIL=1 sh "$root/bin/herdr" agent prompt w1:p1 "verify once" >/dev/null 2>&1; then
     fail "unreadable post-send pane accepted as delivery"
 fi
-: >"$FAKE_PANE"
-out=$(sh "$root/bin/herdr" agent prompt w1:p1 "hello there") ||
-    fail "prompt relay should succeed after Enter fallback"
-printf '%s\n' "$out" | grep -q 'agent send-keys w1:p1 Enter' ||
-    fail "prompt relay did not send Enter fallback"
-printf '%s\n' "$out" | grep -q 'agent wait w1:p1' ||
-    fail "prompt relay did not wait after Enter"
+for prefix in '> ' '│ → '; do
+    : >"$FAKE_PANE"
+    out=$(FAKE_PROMPT_PREFIX="$prefix" sh "$root/bin/herdr" agent prompt w1:p1 "hello there") ||
+        fail "prompt relay should succeed after Enter fallback for $prefix"
+    printf '%s\n' "$out" | grep -q 'agent send-keys w1:p1 Enter' ||
+        fail "prompt relay did not send Enter fallback for $prefix"
+    printf '%s\n' "$out" | grep -q 'agent wait w1:p1' ||
+        fail "prompt relay did not wait after Enter for $prefix"
+done
 
 # Enter is for the stall and nothing else. A prompt that failed for its own
 # reason — unknown target, herdr not running, a flag herdr rejected — leaves
@@ -1469,6 +1537,66 @@ if out=$(sh "$root/bin/herdr" agent prompt gone "unrelated failure" 2>"$err"); t
 fi
 if printf '%s\n' "$out" | grep -q 'agent send-keys'; then
     fail "a prompt failure that is not a stall must not press Enter"
+fi
+
+printf '%s\n' '> continue' '> unsent draft' >"$FAKE_PANE"
+if out=$(sh "$root/bin/herdr" agent prompt w1:p1 continue --queue 2>"$err"); then
+    fail "old pane text counted as delivery after a rejected flag"
+fi
+if printf '%s\n' "$out" | grep -q 'agent send-keys'; then
+    fail "rejected prompt submitted an unrelated draft"
+fi
+
+for input in '> unsent draft' '>'; do
+    printf '%s\n' '> continue' "$input" >"$FAKE_PANE"
+    out=$(sh "$root/bin/herdr" agent prompt w1:p1 continue) ||
+        fail "a repeated prompt should recover from a stall"
+    printf '%s\n' "$out" | grep -q 'agent send-keys w1:p1 Enter' ||
+        fail "old pane text prevented Enter for a new prompt"
+done
+
+printf '%s\n' '> continue drafting' >"$FAKE_PANE"
+if out=$(FAKE_REDRAW='> continue
+> continue drafting' sh "$root/bin/herdr" agent prompt w1:p1 continue --queue 2>"$err"); then
+    fail "redraw above a matching draft counted as delivery"
+fi
+if printf '%s\n' "$out" | grep -q 'agent send-keys'; then
+    fail "redraw submitted a draft sharing the prompt prefix"
+fi
+
+for redraw in 'hint: continue later
+> draft' '> continue later
+> draft' '> continue later
+>'; do
+    printf '%s\n' '> draft' >"$FAKE_PANE"
+    if out=$(FAKE_REDRAW="$redraw" sh "$root/bin/herdr" agent prompt w1:p1 continue --queue 2>"$err"); then
+        fail "output above the input counted as delivery: $redraw"
+    fi
+    if printf '%s\n' "$out" | grep -q 'agent send-keys'; then
+        fail "output above the input caused Enter: $redraw"
+    fi
+done
+
+printf '%s\n' '> continue' '>' >"$FAKE_PANE"
+if out=$(FAKE_REDRAW='> continue' sh "$root/bin/herdr" agent prompt w1:p1 continue --queue 2>"$err"); then
+    fail "redrawing an old match counted as a new prompt"
+fi
+if printf '%s\n' "$out" | grep -q 'agent send-keys'; then
+    fail "redrawing an old match caused Enter"
+fi
+
+: >"$FAKE_PANE"
+out=$(sh "$root/bin/herdr" agent prompt w1:p1 '  continue') ||
+    fail "leading blanks prevented stall recovery"
+grep -qx '>   continue' "$FAKE_PANE" || fail "prompt lost its leading blanks"
+
+: >"$FAKE_PANE"
+if out=$(FAKE_INITIAL_FAIL=1 sh "$root/bin/herdr" agent prompt w1:p1 continue 2>"$err"); then
+    fail "prompt stall accepted after a failed initial read"
+fi
+grep -qF '> continue' "$FAKE_PANE" || fail "failed initial read prevented the prompt"
+if printf '%s\n' "$out" | grep -q 'agent send-keys'; then
+    fail "failed initial read allowed Enter"
 fi
 
 # The stall path, with a pane that swallows the Enter. `agent wait` answers
@@ -1511,7 +1639,7 @@ for task_text in 'Fix login in /tmp/login-service' 'Review sign in and select ac
     printf '%s\n' "$out" | grep -q 'agent send-keys w1:p1 Enter' ||
         fail "login task text prevented Enter fallback"
 done
-for login_screen in 'Sign in to continue. Yes, continue' 'Select an account. Start a new chat? [y/n]' 'Choose login method. Yes, I trust this folder' 'Sign in with ChatGPT' 'Login' 'Authentication method:'; do
+for login_screen in 'Sign in to continue. Yes, continue' 'Select an account. Start a new chat? [y/n]' 'Choose login method. Yes, I trust this folder' 'Sign in with ChatGPT' 'Login' 'Authentication method:' '│ → Sign in to continue'; do
     helper_pane_has_login_picker "$login_screen" || fail "login screen was not detected"
     printf '%s\n' "$login_screen" >"$FAKE_PANE"
     if out=$(sh "$root/bin/herdr" agent prompt w1:p1 "hello there" 2>"$err"); then
@@ -2091,7 +2219,7 @@ if grep -q 'outside' "$tmp"; then
 fi
 grep -q 'elves_detected 0' "$tmp" ||
     fail "elves-floor --root should scan only the roots it was given"
-rm -rf "$elves_tmp/home"
+rm -rf "$elves_tmp/home" "$elves_tmp/scan"
 
 # One session file with one byte that is not UTF-8 used to end the whole
 # scan: load_session caught OSError and JSONDecodeError, and read_text raises
@@ -2140,6 +2268,8 @@ printf '%s\n' \
 # Non-ASCII on purpose. goals-floor reads real pane text, which carries box
 # drawing, arrows, and emoji, and it must not decode that with a code page.
 printf '%s\n' \
+    '※ recap: Goal: draft the invoice.' \
+    '❯ Switch tasks' \
     '※ recap: Goal: fix login. Next: your go-ahead to merge #12.' \
     '◎ /goal active (2h)' \
     >"$fake/read.txt"
@@ -2184,6 +2314,32 @@ goals=$($smoke_python "$root/bin/goals-floor" --herdr "$fake_herdr_arg") || fail
 printf '%s\n' "$goals" | grep -q 'herd_detected 1' || fail "goals-floor herd_detected"
 printf '%s\n' "$goals" | grep -q 'NEEDS YOU' || fail "goals-floor needs you"
 printf '%s\n' "$goals" | grep -q '/goal 2h' || fail "goals-floor goal age"
+printf '%s\n' "$goals" | grep -q 'go-ahead to merge #12' || fail "goals-floor missed the latest recap"
+if printf '%s\n' "$goals" | grep -q 'draft the invoice'; then
+    fail "goals-floor reported an earlier recap"
+fi
+
+printf '%s\n' '❯ Switch tasks' '  recap: Goal: ship invoice export.' \
+    '❯ Update the recap: remove “May I merge?”' >>"$fake/read.txt"
+goals=$($smoke_python "$root/bin/goals-floor" --herdr "$fake_herdr_arg") || fail "updated goal"
+printf '%s\n' "$goals" | grep -q 'ship invoice export' || fail "prompt replaced the latest recap"
+printf '%s\n' "$goals" | grep -q 'needs_you 0' || fail "superseded recap still needs approval"
+
+printf '%s\n' '  ※ recap: Goal: check invoices.' \
+    '› recap: Goal: fix login. Next: May I merge?' \
+    '│ ❯ Remove these questions' '│   May I merge?' '  May I merge?' \
+    '┃ ❯ Remove “May I merge?”' '┃   May I merge?' >>"$fake/read.txt"
+goals=$($smoke_python "$root/bin/goals-floor" --herdr "$fake_herdr_arg") || fail "marked goal"
+printf '%s\n' "$goals" | grep -q 'check invoices' || fail "missed indented marked recap"
+printf '%s\n' "$goals" | grep -q 'needs_you 0' || fail "quoted approval counted as a request"
+
+printf '%s\n' 'May I merge?' '※ recap: Goal: finish tests.' >>"$fake/read.txt"
+goals=$($smoke_python "$root/bin/goals-floor" --herdr "$fake_herdr_arg") || fail "separate request"
+printf '%s\n' "$goals" | grep -q 'needs_you 1' || fail "missed approval request outside recaps"
+
+printf '%s\n' '⏺ Summary:' '  > CI is green' '  May I merge?' >"$fake/read.txt"
+goals=$($smoke_python "$root/bin/goals-floor" --herdr "$fake_herdr_arg") || fail "agent summary"
+printf '%s\n' "$goals" | grep -q 'needs_you 1' || fail "missed approval after a blockquote"
 
 printf '%s\n' '{"result":{"agents":[null]}}' >"$fake/list.json"
 if goals=$($smoke_python "$root/bin/goals-floor" --herdr "$fake_herdr_arg"); then
@@ -2231,6 +2387,7 @@ run_launch() {
     fi
     mkdir -p "$argv_dir/state"
     env -i \
+        USERPROFILE="$(helper_native_path "$argv_home")" \
         HOME="$argv_home" \
         PATH="/usr/bin:/bin" \
         LANTERN_UPDATE_URL="file:///nonexistent-lantern-update" \
@@ -2241,6 +2398,52 @@ run_launch() {
         sh "$root/launch.sh" </dev/null 2>/dev/null |
         grep '^ARGV:' | tail -1
 }
+
+mkdir -p "$argv_dir/work/current" "$argv_home/code/old" "$argv_home/code/other"
+printf '%s' '{"run_id":"shared","status":"executing"}' >"$argv_dir/work/current/.elves-session.json"
+printf '%s' '{"run_id":"shared","status":"ready"}' >"$argv_home/code/old/.elves-session.json"
+printf '%s' '{"run_id":"other","status":"executing"}' >"$argv_home/code/other/.elves-session.json"
+mkdir -p "$argv_dir/work/closed-repo" "$argv_home/code/open-repo"
+printf '%s' '{"pr":12,"status":"terminal"}' >"$argv_dir/work/closed-repo/.elves-session.json"
+printf '%s' '{"pr":12,"status":"executing"}' >"$argv_home/code/open-repo/.elves-session.json"
+mkdir -p "$argv_dir/work/finished" "$argv_home/code/obsolete"
+printf '%s' '{"run_id":"finished","status":"terminal"}' >"$argv_dir/work/finished/.elves-session.json"
+printf '%s' '{"run_id":"finished","status":"executing"}' >"$argv_home/code/obsolete/.elves-session.json"
+# The isolated PATH can omit Windows Python, including the py -3 launcher.
+# shellcheck disable=SC2086
+launch_python=$($smoke_python -c 'import pathlib, shlex, sys; sys.stdout.write(shlex.quote(pathlib.Path(sys.executable).as_posix()))')
+printf '#!/bin/sh\nexec %s "$@"\n' "$launch_python" >"$argv_bin/python3"
+chmod +x "$argv_bin/python3"
+cat >"$argv_bin/claude" <<'EOF'
+#!/bin/sh
+. "$HERDR_PLUGIN_ROOT/lib.sh"
+refresh_python=$(helper_detect_python) || exit 1
+# shellcheck disable=SC2086
+$refresh_python "$HERDR_PLUGIN_ROOT/bin/elves-floor" >refresh.txt
+EOF
+(cd "$argv_dir" && run_launch 'HELPER_AGENT="claude"
+HELPER_CWD="work"') >/dev/null
+rm "$argv_bin/python3"
+cp "$argv_bin/herdr" "$argv_bin/claude"
+for snapshot in elves-floor.txt refresh.txt; do
+    floor="$argv_dir/state/workdir/$snapshot"
+    grep -q -- '- current — executing' "$floor" && grep -q -- '- other — executing' "$floor" ||
+        fail "$snapshot missed the configured run or a distinct usual run"
+    grep -q -- '- obsolete — executing' "$floor" ||
+        fail "$snapshot hid an active copy behind a dormant configured run"
+    grep -q -- '- open-repo — executing' "$floor" ||
+        fail "$snapshot hid an active PR with the same number in another repository"
+done
+
+mkdir -p "$argv_home/aigora"
+cp "$argv_dir/work/finished/.elves-session.json" "$argv_home/aigora/"
+USERPROFILE="$(helper_native_path "$argv_home")" HOME="$argv_home" LANTERN_ELVES_ROOT= \
+    $smoke_python "$root/bin/elves-floor" | grep -q -- '- obsolete — executing' ||
+    fail "a dormant run in a usual root hid an active copy"
+LANTERN_ELVES_ROOT="$(helper_native_path "$argv_dir/work")" \
+    $smoke_python "$root/bin/elves-floor" --root "$argv_dir/work" --root "$argv_home/code" |
+    grep -q -- '- obsolete — executing' ||
+    fail "a dormant run in an explicit root hid an active copy"
 
 argv_is() {
     # $1 label, $2 conf body, $3 expected leading arguments
@@ -2323,10 +2526,26 @@ grep -qF '"state":"active"' "$argv_dir/state/herd/test-pack.json" ||
 argv_is "claude" 'HELPER_AGENT="claude"
 HELPER_MODEL="opus"
 HELPER_EFFORT="high"
-HELPER_CWD="~"' ' [--model] [opus] [--effort] [high]'
+HELPER_EXTRA_ARGS="--effort low"
+HELPER_CWD="~"' ' [--model] [opus] [--effort] [high] [--effort] [low]'
+grep -qF 'This chat runs claude · opus · low' "$argv_dir/state/workdir/CLAUDE.md" ||
+    fail "chat identity should use the last Claude effort flag"
 if grep -qF 'capture --path' "$argv_dir/state/workdir/CLAUDE.md"; then
     fail "non-Codex launch asks for a Codex session receipt"
 fi
+
+# Runtime instructions follow the saved prompt, past Codex's default 32 KiB.
+mkdir -p "$argv_dir/.git"
+printf '%1048576s' 'Parent guidance' >"$argv_dir/AGENTS.md"
+cp "$root/prompt.md" "$argv_dir/config/prompt.md"
+argv_is "Codex Astra coordinator" 'HELPER_AGENT="codex"
+HELPER_MODEL="gpt-6.3-astra"
+HELPER_EFFORT="medium"
+HELPER_SPAWN_KIND="claude"' ' [--model] [gpt-6.3-astra] [--config] [model_reasoning_effort="medium"]'
+doc_limit=$(printf '%s\n' "$_argv_got" | sed -n 's/.*\[--config\] \[project_doc_max_bytes=\([0-9][0-9]*\)\].*/\1/p')
+doc_bytes=$(cat "$argv_dir/AGENTS.md" "$argv_dir/state/workdir/AGENTS.md" | wc -c)
+[ "${doc_limit:-32768}" -ge "$doc_bytes" ] ||
+    fail "Codex would truncate the coordinator instructions"
 
 argv_is "codex" 'HELPER_AGENT="codex"
 HELPER_MODEL="gpt-x"
@@ -2336,14 +2555,20 @@ HELPER_CWD="~"' ' [--model] [gpt-x] [--config] [model_reasoning_effort="high"] [
 argv_is "grok" 'HELPER_AGENT="grok"
 HELPER_MODEL="grok-x"
 HELPER_EFFORT="high"
-HELPER_CWD="~"' ' [--model] [grok-x] [--reasoning-effort] [high] [--no-subagents]'
+HELPER_EXTRA_ARGS="--reasoning-effort low"
+HELPER_CWD="~"' ' [--model] [grok-x] [--reasoning-effort] [high] [--no-subagents] [--reasoning-effort] [low]'
+grep -qF 'This chat runs grok · grok-x · low' "$argv_dir/state/workdir/AGENTS.md" ||
+    fail "chat identity should use the last Grok effort flag"
 
 # Pi: provider before model (pi's own option order), effort is --thinking.
 argv_is "pi" 'HELPER_AGENT="pi"
 HELPER_PROVIDER="anthropic"
 HELPER_MODEL="claude-sonnet-4"
 HELPER_EFFORT="high"
-HELPER_CWD="~"' ' [--provider] [anthropic] [--model] [claude-sonnet-4] [--thinking] [high]'
+HELPER_EXTRA_ARGS="--thinking low"
+HELPER_CWD="~"' ' [--provider] [anthropic] [--model] [claude-sonnet-4] [--thinking] [high] [--thinking] [low]'
+grep -qF 'This chat runs pi · anthropic/claude-sonnet-4 · low' "$argv_dir/state/workdir/AGENTS.md" ||
+    fail "chat identity should use the last Pi effort flag"
 
 argv_is "pi model only" 'HELPER_AGENT="pi"
 HELPER_MODEL="m"
@@ -2400,12 +2625,7 @@ printf 'ok: launch.sh argv for every helper CLI\n'
 # in through PATH would not work: this machine has a genuine python3 in one of
 # the directories that function puts in front. Non-zero on purpose — that is
 # the one answer that is neither a Microsoft Store alias nor a working python.
-nopy_dir=$argv_home/.grok/bin
-mkdir -p "$nopy_dir"
-for stub_bin in python3 python py; do
-    printf '%s\n' '#!/bin/sh' 'exit 1' >"$nopy_dir/$stub_bin"
-    chmod +x "$nopy_dir/$stub_bin"
-done
+sh "$root/tests/fixtures/no-python.sh" "$argv_home/.grok/bin"
 rm -rf "$argv_dir/state"
 mkdir -p "$argv_dir/state/workdir"
 stale_workdir=$argv_dir/state/workdir

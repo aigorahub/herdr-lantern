@@ -382,6 +382,18 @@ class FieldStatusTests(unittest.TestCase):
         self.assertIn("VERIFICATION PENDING\n• Plugin Update\n  Review\n  Outcome not yet verified", output)
         self.assertIn("• Choose whether to merge", output)
         self.assertIn("  update", output)
+        from terminal_readout import page
+
+        note = "本番環境のリリース前に次の変更内容を確認してください：承認不要"
+        for columns in (40, 30):
+            output = status.render([], {"needs_you": {"x": note}, "important": {"x": note}},
+                                   NOW, False, width=columns)
+            visible, _ = page(output, 0, columns, 40)
+            for title in ("IMPORTANT", "NEEDS YOU"):
+                with self.subTest(columns=columns, title=title):
+                    section = visible.split(title + "\n")[1].split("\n\n")[0].splitlines()
+                    self.assertTrue(section[0].startswith("• "))
+                    self.assertEqual("".join(line[2:] for line in section), note)
         with patch.dict(os.environ, {"LANTERN_VIEW_SCOPE": "local"}):
             local = status.render(rows, {}, NOW, False, width=38).splitlines()[0]
         self.assertTrue(local.startswith("LOCAL FIELD STATUS"))
@@ -680,6 +692,75 @@ class FieldStatusTests(unittest.TestCase):
             self.assertEqual(status.notes(state_dir)["important"], {})
             self.assertNotIn("review_gates", json.loads(path.read_text(encoding="utf-8")))
 
+            status.write_json(path, {"review_gates": {"release": "Await approval"}})
+            note = [sys.executable, str(BIN / "field_status.py"), "--state-dir", root, "note"]
+            subprocess.run([*note, "important", "set", "release", "Deploy today"], check=True)
+            self.assertEqual(status.notes(state_dir)["important"],
+                             {"release": "Deploy today", "release-review": "Await approval"})
+            subprocess.run([*note, "review-gate", "clear", "release"], check=True)
+            self.assertEqual(status.notes(state_dir)["important"], {"release": "Deploy today"})
+
+    def test_important_updates_and_clears_a_migrated_gate_by_visible_id(self):
+        with tempfile.TemporaryDirectory() as root:
+            state = Path(root)
+            note = [sys.executable, str(BIN / "field_status.py"), "--state-dir", root, "note"]
+            for existing, visible in (({}, "release"), ({"release": "Build ready"}, "release-review")):
+                with self.subTest(visible=visible):
+                    status.write_json(state / "field-status-notes.json",
+                                      {"important": existing, "review_gates": {"release": "Wait for approval"}})
+                    subprocess.run([*note, "needs-you", "set", "other", "Check output"], check=True)
+                    subprocess.run([*note, "important", "set", visible, "Owner approved"], check=True)
+                    self.assertEqual(status.notes(state)["important"], {**existing, visible: "Owner approved"})
+                    subprocess.run([*note, "important", "clear", visible], check=True)
+                    self.assertEqual(status.notes(state)["important"], existing)
+
+    def test_unrelated_note_write_keeps_gates_with_taken_important_ids(self):
+        with tempfile.TemporaryDirectory() as root:
+            path = Path(root) / "field-status-notes.json"
+            status.write_json(path, {"important": {"release": "Build is ready"},
+                                     "review_gates": {"release": "Wait for owner approval",
+                                                      "release-review": "Check docs"}})
+            subprocess.run([sys.executable, str(BIN / "field_status.py"), "--state-dir", root,
+                            "note", "needs-you", "set", "other", "Check output"], check=True)
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["important"],
+                             {"release": "Build is ready", "release-review": "Check docs",
+                              "release-review-2": "Wait for owner approval"})
+            note = [sys.executable, str(BIN / "field_status.py"), "--state-dir", root, "note"]
+            legacy = [*note, "review-gate"]
+            subprocess.run([*legacy, "set", "release", "Await signoff"], check=True)
+            self.assertEqual(status.notes(Path(root))["important"],
+                             {"release": "Build is ready", "release-review": "Check docs",
+                              "release-review-2": "Await signoff"})
+            subprocess.run([*legacy, "clear", "release"], check=True)
+            self.assertEqual(status.notes(Path(root))["important"],
+                             {"release": "Build is ready", "release-review": "Check docs"})
+            subprocess.run([*note, "important", "set", "release-review-2", "Deploy today"], check=True)
+            subprocess.run([*legacy, "clear", "release"], check=True)
+            independent = {"release": "Build is ready", "release-review": "Check docs",
+                           "release-review-2": "Deploy today"}
+            self.assertEqual(status.notes(Path(root))["important"], independent)
+            subprocess.run([*legacy, "set", "release", "Retry review"], check=True)
+            self.assertEqual(status.notes(Path(root))["important"],
+                             {**independent, "release-review-3": "Retry review"})
+
+            status.write_json(path, {"important": {"release": "Build is ready"},
+                                     "review_gates": {"release": "Wait for owner approval"}})
+            subprocess.run([*note, "important", "set", "release-review", "Deploy today"], check=True)
+            self.assertEqual(status.notes(Path(root))["important"],
+                             {"release": "Build is ready", "release-review": "Deploy today",
+                              "release-review-2": "Wait for owner approval"})
+            subprocess.run([*legacy, "clear", "release-review-2"], check=True)
+            subprocess.run([*legacy, "set", "release-review-2", "Check docs"], check=True)
+            self.assertEqual(status.notes(Path(root))["important"],
+                             {"release": "Build is ready", "release-review": "Deploy today",
+                              "release-review-2": "Wait for owner approval",
+                              "release-review-2-review": "Check docs"})
+            subprocess.run([*legacy, "clear", "release"], check=True)
+            subprocess.run([*legacy, "set", "release-review-2", "Update docs"], check=True)
+            self.assertEqual(status.notes(Path(root))["important"],
+                             {"release": "Build is ready", "release-review": "Deploy today",
+                              "release-review-2-review": "Update docs"})
+
     def test_legacy_review_gate_command_updates_important(self):
         with tempfile.TemporaryDirectory() as root:
             proc = subprocess.run([sys.executable, str(BIN / "field_status.py"), "--state-dir", root,
@@ -739,6 +820,51 @@ class FieldStatusTests(unittest.TestCase):
         data["tasks"]["w3:p1"]["generation"] = "two"
         status.apply_outcomes(rows, data)
         self.assertEqual(status.section_for(row, {}, ""), "VERIFICATION PENDING")
+
+    def test_second_agent_in_tab_preserves_unnamed_agents_complete_review(self):
+        tabs, agents, workspaces = field("done")
+        agents[-1].pop("name")
+        rows = status.reconcile(status.rows_for(tabs, agents, workspaces), {}, NOW)
+        data = {"tasks": {"w3:p1": {"id": "task"}}, "outcomes": {}}
+        status.apply_outcomes(rows, data)
+        status.record_outcome(rows[-1], data, "task", rows[-1]["outcome_token"], "complete", "proof", "Fixed")
+        agents.append({"tab_id": "review", "pane_id": "w3:p2", "agent": "claude", "agent_status": "working"})
+        shared = status.reconcile(status.rows_for(tabs, agents, workspaces), {"rows": rows}, NOW)
+        status.apply_outcomes(shared, data)
+        self.assertEqual(status.section_for(shared[-2], {}, ""), "DONE")
+
+    def test_pre_upgrade_shared_agent_keeps_review_only_for_the_same_turn(self):
+        tabs, agents, workspaces = field("done")
+        agent = agents[-1]
+        agent.pop("name")
+        agents.append({"tab_id": "review", "pane_id": "w3:p2", "agent": "claude", "agent_status": "working"})
+        prior = dict(agent, agent="codex · w3:p1", raw_status="done", work_epoch=1, session_epoch="old")
+        task = {"id": "task"}
+        data = {"tasks": {"w3:p1": task}, "outcomes": {}}
+        status.record_outcome(prior, data, "task", status.outcome_token(prior, task), "complete", "proof", "Fixed")
+        snapshot = (tabs, agents, workspaces)
+        with tempfile.TemporaryDirectory() as root, patch.object(status, "snapshot", return_value=snapshot):
+            state = Path(root)
+            path = state / "field-status-rows.json"
+            status.write_json(state / "field-status-outcomes.json", data)
+
+            def section():
+                rows = status.live_field(state, "herdr", 1, NOW).rows
+                return status.section_for(status.find_agent(rows, "w3:p1"), {}, "")
+
+            for change in ({"name": "codex"}, {"agent_session": "replacement"}, {"agent": "claude"}):
+                with self.subTest(change=change), patch.dict(agent, change):
+                    status.write_json(path, {"rows": [prior]})
+                    self.assertEqual(section(), "VERIFICATION PENDING")
+            status.write_json(path, {"rows": [dict(prior, agent="codex · w3:p2")]})
+            self.assertEqual(section(), "VERIFICATION PENDING")
+            status.write_json(path, {"rows": [prior]})
+            self.assertEqual(section(), "DONE")
+            agents.pop()
+            self.assertEqual(section(), "DONE")
+            agent["completion_seq"] = 2
+            self.assertEqual(section(), "VERIFICATION PENDING")
+            self.assertEqual(status.acceptance_state(state), data)
 
     def test_agent_stopped_with_an_error_waits_for_review_and_cannot_be_complete(self):
         rows = status.reconcile(status.rows_for(*field("error")), {}, NOW)
@@ -824,20 +950,30 @@ class FieldStatusTests(unittest.TestCase):
     def test_keep_note_and_rejection_of_legacy_done_write(self):
         with tempfile.TemporaryDirectory() as root:
             state_dir = Path(root)
-            status.write_json(state_dir / "field-status-rows.json", {"schema": 1, "rows": status.rows_for(*field("done"))})
+            tabs, agents, workspaces = field("done")
+            agents.append({"tab_id": "review", "pane_id": "w3:p2", "agent": "claude", "agent_status": "working"})
+            rows = status.rows_for(tabs, agents, workspaces)
+            status.write_json(state_dir / "field-status-rows.json", {"schema": 1, "rows": rows})
             script = str(BIN / "field_status.py")
             for command in (
                 ["note", "keep", "set", "w2:p1", "Keep Notes"],
+                ["note", "keep", "set", "review", "Retain this review"],
             ):
                 proc = subprocess.run([sys.executable, script, "--state-dir", root, *command],
                                       capture_output=True, text=True, check=False)
                 self.assertEqual(proc.returncode, 0, proc.stderr)
             data = status.notes(state_dir)
-            self.assertEqual(data["keep"], {"w2:p1": "Keep Notes"})
+            self.assertEqual(data["keep"], {"w2:p1": "Keep Notes", "review": "Retain this review"})
             self.assertEqual(data["done"], {})
             output = status.render(status.rows_for(*field("done")), data, NOW, False)
             self.assertIn("KEEP\n• Lantern\n  Lantern Home", output)
             self.assertIn("VERIFICATION PENDING", output)
+            rows.append({"pane_id": "review", "tab_id": "other"})
+            status.write_json(state_dir / "field-status-rows.json", {"schema": 1, "rows": rows})
+            proc = subprocess.run([sys.executable, script, "--state-dir", root,
+                                   "note", "keep", "set", "review", "Ambiguous"],
+                                  capture_output=True, text=True, check=False)
+            self.assertNotEqual(proc.returncode, 0)
             proc = subprocess.run([sys.executable, script, "--state-dir", root,
                                    "note", "done", "set", "w2:p1", "Not done"],
                                   capture_output=True, text=True, check=False)
@@ -1347,6 +1483,8 @@ class MonitorTests(unittest.TestCase):
                 return self.command(argv, **kwargs)
             calls.append(argv)
             data = dict(issues=page, next_cursor="more") if argv[2] == "list" else dict(issues=ready)
+            if "--meta" in argv:
+                data = dict(issues=[])
             return subprocess.CompletedProcess(argv, 0, json.dumps(dict(data, kata_api_version=1)))
 
         world = self.desktop.World({}, dict(tabs=[], agents=[], workspaces=[]), {})
@@ -1358,7 +1496,10 @@ class MonitorTests(unittest.TestCase):
             output = status.refresh(self.state, reader, 5, NOW, False, schedules=[], project=feed.poll())
         prefix = ["kata", "--project=sample"]
         self.assertEqual(calls, [prefix + ["list", "--status", "open", "--sort", "created", "--limit", "100",
-                                           "--include-total", "--json"], prefix + ["ready", "--json"]])
+                                           "--include-total", "--json"],
+                                 prefix + ["ready", "--sort", "priority", "--limit", "16", "--json"],
+                                 prefix + ["list", "--status", "open", "--meta", "work.attention=needs-human", "--limit", "8", "--json"],
+                                 prefix + ["list", "--status", "open", "--meta", "work.attention=stuck", "--limit", "8", "--json"]])
         self.assertLess(output.index("SCHEDULES"), output.index("PROJECT"))
         self.assertLess(output.index("PROJECT"), output.index("IN MOTION"))
         header, *rows = output[output.index("PROJECT"):].split("\n\n")[0].splitlines()
@@ -1375,6 +1516,59 @@ class MonitorTests(unittest.TestCase):
         self.assertIn("schedule changed", self.read(schedules)[0])
         self.assertFalse(self.sent)
         self.assertIsNone(feed.poll())
+
+    def test_full_priority_page_and_older_kata(self):
+        import kata_runtime
+
+        def reply(**data):
+            return subprocess.CompletedProcess([], 0, json.dumps(dict(data, kata_api_version=1)))
+
+        health = reply(ok=True, selected=dict(kind="local", state="ready"))
+        issues = [dict(uid=str(i), short_id=f"ref{i}", title="Routine", priority=3) for i in range(16)]
+        opened = reply(issues=issues, total=16)
+        urgent = dict(uid="old", short_id="abcd", title="Urgent", priority=0)
+        with patch.object(subprocess, "run", side_effect=[health, opened, reply(issues=[urgent, *issues[:15]])]):
+            rows = kata_runtime.project_rows("sample", 5)
+            self.assertIn("17+ open · 16+ ready", rows[0])
+            self.assertIn("Urgent", rows[1])
+
+        promoted = dict(issues[9], priority=0)
+        with patch.object(subprocess, "run", side_effect=[
+                health, opened, reply(issues=[promoted, *issues[:9]])]):
+            self.assertIn("ref9", kata_runtime.project_rows("sample", 5)[1])
+
+        cleared = dict(uid="9", short_id="ref9", title="Routine")
+        with patch.object(subprocess, "run", side_effect=[
+                health, reply(issues=[promoted, *issues[:9]]), reply(issues=[*issues[:9], cleared])]):
+            self.assertNotIn("ref9", " ".join(kata_runtime.project_rows("sample", 5)))
+
+        question = dict(uid="q", short_id="ask1", title="Decision", blocked=True,
+                        metadata={"work.attention": "needs-human"})
+        stuck = dict(uid="s", short_id="hold", title="Waiting", blocked=True,
+                     metadata={"work.attention": "stuck"})
+        for queue in ([urgent], [urgent, *issues[:15]]):
+            with self.subTest(size=len(queue)), patch.object(subprocess, "run", side_effect=[
+                    health, reply(issues=issues, total=151), reply(issues=queue),
+                    reply(issues=[question]), reply(issues=[stuck])]):
+                rows = kata_runtime.project_rows("sample", 5)
+                self.assertIn("Decision", rows[1])
+                self.assertIn("Waiting", rows[2])
+                self.assertIn("Urgent", rows[3])
+
+        for error in (dict(code="daemon_api_too_old"), dict(kind="usage", message="unknown flag: --sort"),
+                      dict(code="permission_denied")):
+            failed = subprocess.CompletedProcess([], 2, "", json.dumps(dict(error=error)))
+            with self.subTest(error=error), patch.object(subprocess, "run", side_effect=[
+                    health, opened, failed, reply(issues=[*issues, urgent])]) as run:
+                if error.get("code") == "permission_denied":
+                    with self.assertRaises(kata_runtime.RequestFailed):
+                        kata_runtime.project_rows("sample", 5)
+                    self.assertEqual(run.call_count, 3)
+                    continue
+                rows = kata_runtime.project_rows("sample", 5)
+                self.assertEqual(run.call_args.args[0][-2:], ["ready", "--json"])
+                self.assertIn("17 ready", rows[0])
+                self.assertIn("Urgent", rows[1])
 
     def test_new_ready_issue_after_empty_list_and_narrow_project_header(self):
         import kata_runtime
@@ -3562,6 +3756,15 @@ class ReapTests(unittest.TestCase):
                     "--evidence", "Reviewed the commit and checks", "--summary", "Verified result")
         self.assertEqual(reply.returncode, 0, reply.stderr)
 
+    def run_cli(self, argv):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch.object(sys, "argv", argv), redirect_stdout(stdout), redirect_stderr(stderr):
+            try:
+                result = status.main()
+            except SystemExit as exc:
+                result = exc.code
+        return subprocess.CompletedProcess(argv, result, stdout.getvalue(), stderr.getvalue())
+
     def legacy(self, *cases):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -3617,7 +3820,9 @@ class ReapTests(unittest.TestCase):
         env = os.environ.copy()
         env.pop("HERDR_HELPER_OK", None)
 
-        def run(*args):
+        def run(*args, in_process=False):
+            if in_process:
+                return self.run_cli([*base[1:], *args])
             return subprocess.run([*base, *args], capture_output=True, text=True, encoding="utf-8",
                                   timeout=15, env=env)
 
@@ -3694,6 +3899,61 @@ class ReapTests(unittest.TestCase):
                 self.assertIn("foreground is not the agent", reply.stdout)
                 self.assertEqual(closed.read_text(encoding="utf-8"), "")
 
+    def test_reap_only_accepts_node_launching_codex_alongside_native_codex(self):
+        import desktop
+        import kata_runtime
+
+        run, data, update, closed = self.legacy(self.eligible)
+        processes = data["foreground"]["w1:p1"]
+        launcher = {"pid": 12, "name": "node"}
+        processes.insert(0, launcher)
+        with patch.object(desktop.runtime, "child_pids", side_effect=lambda pid: {11} if pid == 12 else set()), \
+                patch.object(kata_runtime, "windows_parent", side_effect=lambda pid: 12 if pid == 11 else None), \
+                patch.object(desktop.runtime, "windows_program", return_value="vendor/codex.exe"), \
+                patch.object(desktop.runtime, "process_start", return_value="live-child"), \
+                patch.object(desktop, "process_argv", return_value=["/opt/vendor/codex"]):
+            for argv, pid in ((["node", "worker.js", "/bin/codex"], 11), (["node", "/repo/codex.js"], 13)):
+                launcher["argv"] = argv
+                processes[1]["pid"] = pid
+                update()
+                reply = run("reap", "--yes", in_process=True)
+                self.assertIn("foreground is not the agent", reply.stdout)
+                self.assertEqual(closed.read_text(encoding="utf-8"), "")
+            launcher["argv"] = ["node", "/opt/bin/codex"]
+            processes[1]["pid"] = 11
+            update()
+            reply = run("reap", "--yes", in_process=True)
+        self.assertEqual(reply.returncode, 0, reply.stderr)
+        self.assertEqual(closed.read_text(encoding="utf-8").splitlines(), ["w1:p1"])
+
+    def test_windows_reap_requires_the_listed_codex_child_and_forwarded_arguments(self):
+        import desktop
+        import kata_runtime
+
+        current = status.Field([], field("done")[1], "", "", None)
+        launcher = dict(pid=12, name="node.exe", argv=["node.exe", "npm/codex.js", "--no-daemon"])
+        child = dict(pid=11, name="codex.exe", argv=["codex.exe", "--no-daemon"])
+        info = {"foreground_processes": [launcher, child]}
+        with patch.object(sys, "platform", "win32"), \
+                patch.object(status, "control", return_value={"process_info": info}), \
+                patch.object(desktop.runtime, "process_start") as start, \
+                patch.object(kata_runtime, "windows_parent", return_value=12) as parent, \
+                patch.object(desktop.runtime, "windows_program", return_value="vendor/codex.exe") as program:
+            stable = ("live-child", "live-child")
+            for ppid, image, args, markers, expected in (
+                (12, "vendor/codex.exe", ["--no-daemon"], stable, True),
+                (12, "vendor/codex.exe", ["--no-daemon"], ("", ""), False),
+                (12, "vendor/codex.exe", ["--no-daemon"], ("live-child", "replacement"), False),
+                (13, "vendor/codex.exe", ["--no-daemon"], stable, False),
+                (12, "worker.exe", ["--no-daemon"], stable, False),
+                (12, "vendor/codex.exe", [], stable, False),
+            ):
+                with self.subTest(ppid=ppid, image=image, args=args, markers=markers):
+                    start.side_effect = markers
+                    parent.return_value, program.return_value = ppid, image
+                    child["argv"] = ["codex.exe", *args]
+                    self.assertEqual(status.foreground_matches(current, "herdr", "w3:p1", 1), expected)
+
     def test_reap_yes_skips_a_pane_that_changed_since_listing(self):
         run, data, update, closed = self.legacy(self.eligible)
         data["changed"] = True
@@ -3703,7 +3963,7 @@ class ReapTests(unittest.TestCase):
         self.assertIn("skipped w1:p1 Sol Reviewer: changed since listing", reply.stdout)
         self.assertEqual(closed.read_text(encoding="utf-8"), "")
 
-    def desktop_reap(self, scenario, command):
+    def desktop_reap(self, scenario, command, checkouts=None):
         import desktop
 
         with tempfile.TemporaryDirectory() as tmp:
@@ -3712,6 +3972,8 @@ class ReapTests(unittest.TestCase):
             panes = {"target": "t1", "parent": "t2", "bridge": "t3", "home": "t4", "other-home": "t5"}
             if scenario in {"missing-spaces", "null-spaces", "missing-tab", "null-close"}:
                 panes["next"] = "t7"
+            if checkouts:
+                panes.update({pane: f"extra-{pane}" for pane in checkouts})
             terminals = {}
             for pid, address in enumerate(panes.values(), 100):
                 terminals[address] = {"address": address, "pid": pid, "cwd": cwd, "state": "live",
@@ -3720,9 +3982,18 @@ class ReapTests(unittest.TestCase):
             terminals["t3"]["foreground"]["argv"] = [str(state.resolve() / "herdr"), "terminal", "attach", "legacy"]
             terminals["t5"]["labels"] = {"lantern.desktop": "home"}
             terminals["t6"] = {"address": "t6", "state": "live", "parent": "t2"}
+            for pane, directory in (checkouts or {}).items():
+                terminals[panes[pane]]["cwd"] = str(directory)
+            if scenario == "preview":
+                terminals["t1"]["cwd"] = str(state / "missing")
+                shared = terminals[panes["shared"]]
+                shared["foreground"]["cwd"] = shared["cwd"]
+                shared["cwd"] = str(checkouts["clean"])
             if scenario == "wrapper":
                 terminals["t1"]["foreground"].update(
                     name="zsh", argv=["/bin/zsh", "-ic", '"$@"; exec "$0" -i', "/bin/zsh", "codex", "--no-daemon"])
+            if scenario.startswith("npm"):
+                terminals["t1"]["foreground"].update(name="node", argv=["node", "/opt/bin/codex", "--no-daemon"])
             if scenario == "cursor":
                 terminals["t1"]["status"]["app"] = "cursor"
                 terminals["t1"]["foreground"].update(
@@ -3768,24 +4039,21 @@ class ReapTests(unittest.TestCase):
             def run(*args):
                 argv = [str(BIN / "field_status.py"), "--state-dir", str(state), "--herdr", str(desktop.READER),
                         "--plain", *args]
-                stdout, stderr = io.StringIO(), io.StringIO()
-                with patch.object(sys, "argv", argv), redirect_stdout(stdout), redirect_stderr(stderr):
-                    try:
-                        result = status.main()
-                    except SystemExit as exc:
-                        result = exc.code
-                return subprocess.CompletedProcess(argv, result, stdout.getvalue(), stderr.getvalue())
+                return self.run_cli(argv)
 
             with patch.object(desktop, "reads", return_value=True), patch.object(desktop, "read_world", snapshot), \
                     patch.object(desktop, "run", external), ExitStack() as processes:
-                if scenario == "wrapper":
+                if scenario == "wrapper" or scenario.startswith("npm"):
+                    child = {"wrapper": "codex", "npm-other": "worker"}.get(scenario, "/opt/vendor/codex")
                     parent = terminals["t1"]["foreground"]["pid"]
+                    children = set() if scenario == "npm-alone" else {200}
                     processes.enter_context(patch.object(
-                        desktop.runtime, "child_pids", side_effect=lambda pid: {200} if pid == parent else set()))
+                        desktop.runtime, "child_pids", side_effect=lambda pid: children if pid == parent else set()))
                     processes.enter_context(patch.object(
                         desktop.runtime, "process_start", side_effect=lambda pid: "live-child" if pid == 200 else ""))
+                    child_args = [child] if scenario == "npm-missing-arg" else [child, "--no-daemon"]
                     processes.enter_context(patch.object(
-                        desktop, "process_argv", side_effect=lambda pid: ["codex", "--no-daemon"] if pid == 200 else None))
+                        desktop, "process_argv", side_effect=lambda pid: child_args if pid == 200 else None))
                 for pane in panes:
                     self.reviewed(run, state, pane, "complete")
                 if scenario == "pending":
@@ -3796,10 +4064,56 @@ class ReapTests(unittest.TestCase):
                     reply = run(*command)
             return reply, closes
 
+    def test_reap_preview_checks_shared_checkout_once_and_distinguishes_unavailable(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            checkouts = {name: root / name for name in ("clean", "staged", "unstaged", "untracked")}
+            env = {key: value for key, value in os.environ.items() if not key.startswith("GIT_")}
+            env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+            for directory in checkouts.values():
+                subprocess.run(["git", "init", "-q", str(directory)], env=env, check=True)
+            (checkouts["staged"] / "new").touch()
+            subprocess.run(["git", "add", "new"], cwd=checkouts["staged"], env=env, check=True)
+            tracked = checkouts["unstaged"] / "tracked"
+            tracked.touch()
+            subprocess.run(["git", "add", "tracked"], cwd=tracked.parent, env=env, check=True)
+            subprocess.run(["git", "-c", "user.name=Test", "-c", "user.email=test@example.org",
+                            "commit", "--no-gpg-sign", "-qm", "fixture"], cwd=tracked.parent, env=env, check=True)
+            tracked.write_text("edited", encoding="utf-8")
+            (checkouts["untracked"] / "new").touch()
+            checkouts["shared"] = tracked.parent / "subdir"
+            checkouts["shared"].mkdir()
+            with patch.dict(os.environ, GIT_DIR=str(checkouts["clean"] / ".git"),
+                            GIT_WORK_TREE=str(checkouts["clean"])), \
+                    patch.object(subprocess, "run", wraps=subprocess.run) as calls:
+                reply, closes = self.desktop_reap("preview", ("reap",), checkouts)
+            self.assertEqual(reply.returncode, 0, reply.stderr)
+            self.assertEqual(closes, [])
+            lines = reply.stdout.splitlines()
+            self.assertIn("would close clean codex", lines)
+            for pane in ("staged", "unstaged", "untracked", "shared"):
+                self.assertTrue(any(line.startswith(f"would close {pane} codex")
+                                    and "uncommitted changes in checkout" in line for line in lines), lines)
+            self.assertTrue(any(line.startswith("would close target codex")
+                                and "could not check for uncommitted changes" in line for line in lines), lines)
+            self.assertEqual(sum("status" in call.args[0] for call in calls.call_args_list), 4)
+
+            with patch.object(subprocess, "run", wraps=subprocess.run) as calls:
+                reply, closes = self.desktop_reap("preview", ("reap", "--pane", "clean", "--yes"), checkouts)
+            self.assertEqual(reply.returncode, 0, reply.stderr)
+            self.assertEqual(closes, ["clean"])
+            self.assertIn("would close staged codex: uncommitted changes in checkout", reply.stdout)
+            self.assertIn("would close target codex: could not check for uncommitted changes", reply.stdout)
+            self.assertEqual(sum("status" in call.args[0] for call in calls.call_args_list), 3)
+
     def test_reap_desktop_closes_with_pane_close_and_protects_home_children_and_bridges(self):
         cases = (
             ("direct", 0, ["target"], "closed target "),
             ("wrapper", 0, ["target"], "closed target "),
+            ("npm", 0, ["target"], "closed target "),
+            ("npm-alone", 0, [], "foreground is not the agent"),
+            ("npm-other", 0, [], "foreground is not the agent"),
+            ("npm-missing-arg", 0, [], "foreground is not the agent"),
             ("cursor", 0, ["target"], "closed target "),
             ("moved", 0, [], "changed since listing"),
             ("missing-spaces", 1, ["next"], "failed target "),
