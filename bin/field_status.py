@@ -678,8 +678,8 @@ def state_lock(state_dir: Path):
         lock.close()
 
 
-def kata_text(value: object) -> str:
-    return clean("".join(c if c.isprintable() else " " for c in str(value or "")))
+def kata_text(value: object, limit: int | None = 90) -> str:
+    return clean("".join(c if c.isprintable() else " " for c in str(value or "")), limit)
 
 
 def parse_schedule_time(value: str) -> datetime:
@@ -759,11 +759,7 @@ def kata_display(state_dir: Path, binary: str) -> tuple[str | None, bool | None,
             if mode not in ("", "lantern") or (mode and not project.strip()):
                 return None, None, "", ""
             if project.strip():
-                uid = settings.get("HELPER_KATA_PROJECT_UID", "")
-                if mode and not uid:
-                    start = desktop.read_state(state_dir / "chat-start.json")
-                    if start.get("project") == project:
-                        uid = start.get("project_uid", "")
+                uid = kata_runtime.project_binding(state_dir, settings)
                 return project, mode == "lantern", settings.get("HELPER_KATA_INBOX", ""), uid
         except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
             return None, tracked_chat(state_dir, binary), "", ""
@@ -1482,7 +1478,7 @@ def main() -> int:
                 bound = kata_runtime.task_project(state_dir, binary, task)
                 if bound:
                     task["project"] = bound
-                    kata_runtime.register(state_dir, task)
+                    claim = kata_runtime.register(state_dir, task)
             with state_lock(state_dir):
                 rows, data = current()
                 if args.command == "pending":
@@ -1494,6 +1490,10 @@ def main() -> int:
                     find_agent(rows, args.pane)
                     if bound != kata_runtime.task_project(state_dir, binary, task):
                         raise ValueError("Project changed. Register the task again.")
+                    if bound:
+                        # A handoff can leave the original expiry in the future.
+                        kata_runtime.register(state_dir, task, expected=claim)
+                        task["registered_at"] = kata_runtime.stamp()
                     data["tasks"][args.pane] = task
                     data["outcomes"].pop(args.pane, None)
                 else:

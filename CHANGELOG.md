@@ -4,11 +4,24 @@ All notable changes to Lantern, by Elves are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- `lantern-app kata recover` lists open assignments after a restart with their
+  claims, what remains, pull requests and the next step for each. It only
+  reads. Automatic pickup waits for kenn-io/kata#2638.
+
 ### Changed
 
 - Codex Astra coordinators use persistent mode when the installed catalog
   advertises it and no explicit effort is configured. Worker and reviewer
   defaults remain unchanged, and `astra persistent` is now a valid route.
+
+- In Kata record mode, every assignment needs a live timed claim before an
+  agent starts. Field Status refuses to register an unclaimed issue or a local
+  work key. The chat is told to renew its claims during monitor passes and
+  to stop work when one is lost. Nothing renews them in the background.
+- PROJECT shows what remains for ready, blocked and parent issues. Work marked
+  stuck counts as blocked instead of needing you.
 - `lantern-app open` no longer sets up **Copy terminal ID** or changes your
   desktop layout, tab bar or menus. Run `lantern-app tab-copy enable` to add
   it. Existing copies stay active, but `open` no longer upgrades older ones. If
