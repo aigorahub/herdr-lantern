@@ -1478,7 +1478,7 @@ def main() -> int:
                 bound = kata_runtime.task_project(state_dir, binary, task)
                 if bound:
                     task["project"] = bound
-                    expires = kata_runtime.register(state_dir, task)
+                    claim = kata_runtime.register(state_dir, task)
             with state_lock(state_dir):
                 rows, data = current()
                 if args.command == "pending":
@@ -1491,9 +1491,8 @@ def main() -> int:
                     if bound != kata_runtime.task_project(state_dir, binary, task):
                         raise ValueError("Project changed. Register the task again.")
                     if bound:
-                        # The claim can expire while we wait for the lock and read the live desktop.
-                        if expires <= time.time():
-                            raise ValueError("Kata claim expired before registration. Do not start work.")
+                        # A handoff can leave the original expiry in the future.
+                        kata_runtime.register(state_dir, task, expected=claim)
                         task["registered_at"] = kata_runtime.stamp()
                     data["tasks"][args.pane] = task
                     data["outcomes"].pop(args.pane, None)

@@ -1828,6 +1828,30 @@ class MonitorTests(unittest.TestCase):
         saved = self.state / "field-status-outcomes.json"
         status.write_json(saved, dict(tasks=tasks, outcomes={"w3:p1": {"status": "complete"}}))
         before = saved.read_bytes()
+        with self.subTest("same project name, different status UID"), patch.dict(names, project_uid="other"):
+            self.assertEqual(register(), (1, tasks))
+            self.assertEqual(saved.read_bytes(), before)
+
+        for changed_issue, changed_status in (
+            (dict(owner="Mira"), dict(owner="Mira", holder="Mira", timed_claim_actor="Mira")),
+            (dict(uid="replacement"), {}),
+            (dict(revision=5), dict(revision=5)),
+            ({}, dict(issue_uid="replacement")),
+        ):
+            with self.subTest(during_lock_wait=changed_issue or changed_status), patch.dict(issue), patch.dict(names), \
+                    ExitStack() as lock:
+                lock.enter_context(status.state_lock(self.state))
+
+                def release(_):
+                    issue.update(changed_issue)
+                    names.update(changed_status)
+                    lock.close()
+
+                with patch.object(status, "time", wraps=status.time) as clock:
+                    clock.sleep.side_effect = release
+                    self.assertEqual(register(), (1, tasks))
+                self.assertEqual(saved.read_bytes(), before)
+
         state_lock = status.state_lock
 
         def late_lock(state):

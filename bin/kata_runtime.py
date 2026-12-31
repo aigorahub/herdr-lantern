@@ -147,11 +147,12 @@ def tracked_issue(kata, ref, expected_project):
     uid = kata.resolve_project()
     if not expected_project or uid != expected_project:
         raise ValueError("Kata project changed. Restart the Lantern chat.")
+    kata.project_uid = uid
     reply = kata.read("show", ref)
     issue = reply["issue"]
     if (not isinstance(issue, dict) or issue.get("short_id") != ref
             or not isinstance(issue.get("uid"), str) or not issue["uid"].strip()
-            or issue.get("project_uid", uid) != uid or reply.get("project_uid", uid) != uid):
+            or issue.get("project_uid", uid) != uid):
         raise ValueError("Kata issue identity changed")
     return reply
 
@@ -162,10 +163,12 @@ def holds_claim(kata, issue):
     status = kata.read("status", issue["short_id"])
     actor = status.get("timed_claim_actor") or status["actor"]
     return (status["project"] == kata.project and status["issue"] == issue["short_id"]
+            and status.get("issue_uid", issue["uid"]) == issue["uid"]
             and status["issue_status"] == issue["status"] == "open" and (
                 status["hold"] == "assigned" or (status["hold"] == "active" and status.get("holder") == actor))
             and isinstance(actor, str) and bool(actor.strip()) and status.get("owner") == issue.get("owner") == actor
-            and type(status["revision"]) is int and status["revision"] == issue["revision"]
+            and type(status["revision"]) is int and type(issue["revision"]) is int
+            and status["revision"] == issue["revision"]
             and status.get("assignment_expires_on") == issue.get("assignment_expires_on") and claim_live(issue))
 
 
@@ -181,13 +184,14 @@ def claim_owner(issue):
     return issue.get("owner")
 
 
-def register(state, task):
+def register(state, task, *, expected=None):
     ref = task["id"]
     if not re.fullmatch("[a-z0-9]{4,}", ref):
         raise ValueError("Claim a Kata issue and register its ref. A local work key cannot start work.")
-    project_uid = field.read_json(state / "chat-start.json", {}).get("project_uid")
+    project_uid = task.get("project_uid") or field.read_json(state / "chat-start.json", {}).get("project_uid")
     try:
-        kata = Kata.local(task["project"], 10)
+        # The final read runs under the Field Status lock, whose other callers wait at most five seconds.
+        kata = Kata.local(task["project"], 2 if expected is not None else 10)
         issue = tracked_issue(kata, ref, project_uid)["issue"]
         # Kata binds a claim to an actor, so this cannot tell two chats with the same actor apart.
         held = holds_claim(kata, issue)
@@ -197,8 +201,11 @@ def register(state, task):
         raise ValueError(f"{ref} needs to be open, labeled lantern-task and under your live timed claim. Do not start work.")
     if "lantern-parent" in issue["labels"]:
         raise ValueError("Register a child assignment, not its parent.")
+    claim = (project_uid, issue["uid"], issue["owner"], issue["revision"], issue["assignment_expires_on"])
+    if expected is not None and claim != expected:
+        raise ValueError("Kata claim changed before registration. Do not start work.")
     task.update(project_uid=project_uid, issue_uid=issue["uid"])
-    return field.parse_schedule_time(issue["assignment_expires_on"]).timestamp()
+    return claim
 
 
 def require_close_proof(entries: object, proof: str) -> None:
@@ -419,8 +426,18 @@ class Kata:
         return reply["run"]
 
 
-def remaining_work(issue, limit=90, fallback=""):
-    meta = issue.get("metadata") or {}
+def work_metadata(issue):
+    # Recovery can offer unflagged work, but malformed flags need a manual check.
+    meta = issue.get("metadata")
+    if meta is None:
+        return {}, ""
+    if not isinstance(meta, dict):
+        return {}, None
+    signal = meta.get("work.attention", "")
+    return meta, signal if isinstance(signal, str) else None
+
+
+def remaining_work(meta, limit=90, fallback=""):
     parts = [field.kata_text(meta.get("work.attention_msg"), limit) or fallback]
     steps = meta.get("checklist")
     if isinstance(steps, list) and steps and all(isinstance(step, dict) for step in steps):
@@ -507,8 +524,7 @@ def project_rows(project, timeout, uid=None):
     rows = []
     for uid in uids:
         issue = ready.get(uid, {}) | opened.get(uid, {})
-        meta = issue.get("metadata") or {}
-        signal = meta.get("work.attention")
+        meta, signal = work_metadata(issue)
         needs, stuck, gated = signal == "needs-human", signal == "stuck", issue.get("blocked") is True
         blocked += stuck or gated
         attention += needs
@@ -522,7 +538,7 @@ def project_rows(project, timeout, uid=None):
             if uid not in ready:
                 continue
             state = "ready"
-        remains = remaining_work(issue)
+        remains = remaining_work(meta)
         parts = [f"  {field.kata_text(issue['short_id'])}  {field.kata_text(issue['title'])}", progress,
                  "" if remains else state]
         owner = field.kata_text(claim_owner(issue))
@@ -575,8 +591,8 @@ def recover(conf, state):
     rows = [f"{field.kata_text(project)} · {len(issues)} open assignments"
             + (" shown, more in Kata" if partial else "")]
     for uid, issue in issues.items():
-        meta = issue.get("metadata") or {}
-        signal, progress = meta.get("work.attention"), child_progress(issue)
+        meta, signal = work_metadata(issue)
+        progress = child_progress(issue)
         expires, owner = issue.get("assignment_expires_on"), claim_owner(issue)
         claim = "unclaimed"
         if owner:
@@ -590,6 +606,8 @@ def recover(conf, state):
         if owner:
             # Claims carry an actor, not a session (kenn-io/kata#2638), so a matching name proves nothing.
             step = "leave it until the claim is released or expires, even if the name is yours"
+        elif signal is None:
+            step = "check the assignment in Kata before continuing"
         elif retry:
             step = "check the previous agent has stopped"
         elif signal == "needs-human":
@@ -620,7 +638,7 @@ def recover(conf, state):
                  uid in panes and "registered to " + ", ".join(map(field.kata_text, panes[uid]))]
         rows.append(" · ".join(filter(None, parts)))
         label = {"needs-human": "needs you", "stuck": "blocked"}.get(signal, "remains")
-        reason = remaining_work(issue, None, fallback="no reason recorded" if label != "remains" else "")
+        reason = remaining_work(meta, None, fallback="no reason recorded" if label != "remains" else "")
         details = ((label, reason), ("PR", pr_url),
                    ("PR state", field.kata_text(meta.get("work.pr_state"))), ("next", step))
         rows.extend(f"  {name}: {text}" for name, text in details if text)

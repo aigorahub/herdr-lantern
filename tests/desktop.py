@@ -945,6 +945,14 @@ class DesktopTests(unittest.TestCase):
             retry = output.split("late  Retry")[1].split("free  Free")[0]
             self.assertIn("check the previous agent", retry)
             self.assertNotIn("check the PR", retry)
+            for metadata in ({"work.attention": ["stuck"], "work.attention_msg": "run tests"}, ["stuck"]):
+                with self.subTest(malformed=metadata), patch.dict(issues[2], metadata=metadata):
+                    output = self.kata("recover")
+                    row = output.split("gone  Fix parser")[1].split("wait  Wait")[0]
+                    self.assertNotIn("ask Lantern to take it", row)
+                    self.assertIn("free  Free", output)
+                    if isinstance(metadata, dict):
+                        self.assertIn("remains: run tests", row)
             for issue, label in zip(issues[5:7], ("needs you", "blocked")):
                 with self.subTest(checklist=label), patch.dict(issue["metadata"], {
                         "work.attention_msg": "\x1b ", "checklist": [dict(done=True), dict(done=True)]}):
