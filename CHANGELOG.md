@@ -6,6 +6,9 @@ All notable changes to Lantern, by Elves are documented here.
 
 ### Changed
 
+- Codex Astra coordinators use persistent mode when the installed catalog
+  advertises it and no explicit effort is configured. Worker and reviewer
+  defaults remain unchanged, and `astra persistent` is now a valid route.
 - `lantern-app open` no longer sets up **Copy terminal ID** or changes your
   desktop layout, tab bar or menus. Run `lantern-app tab-copy enable` to add
   it. Existing copies stay active, but `open` no longer upgrades older ones. If
