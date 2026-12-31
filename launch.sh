@@ -695,15 +695,15 @@ if [ -n "$helper_python" ]; then
         snapshot_unavailable "$workdir/goals-floor.txt" \
             "the real herdr binary was not found from this pane"
     fi
-    if [ "$search_root" = "$HOME" ]; then
-        # shellcheck disable=SC2086
-        $helper_python "$plugin_root/bin/elves-floor" \
-            >"$workdir/elves-floor.txt" 2>/dev/null || true
-    else
-        # shellcheck disable=SC2086
-        $helper_python "$plugin_root/bin/elves-floor" --root "$search_root" \
-            >"$workdir/elves-floor.txt" 2>/dev/null || true
+    # The chat refreshes with no arguments after changing to the workdir.
+    unset LANTERN_ELVES_ROOT
+    if ! [ "$search_root" -ef "$HOME" ]; then
+        LANTERN_ELVES_ROOT=$(helper_native_path "$(CDPATH= cd -- "$search_root" && pwd)")
+        export LANTERN_ELVES_ROOT
     fi
+    # shellcheck disable=SC2086
+    $helper_python "$plugin_root/bin/elves-floor" \
+        >"$workdir/elves-floor.txt" 2>/dev/null || true
 else
     snapshot_unavailable "$workdir/goals-floor.txt" \
         "no working python 3 interpreter was found on PATH"

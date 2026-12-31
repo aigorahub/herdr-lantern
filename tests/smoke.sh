@@ -2100,7 +2100,7 @@ if grep -q 'outside' "$tmp"; then
 fi
 grep -q 'elves_detected 0' "$tmp" ||
     fail "elves-floor --root should scan only the roots it was given"
-rm -rf "$elves_tmp/home"
+rm -rf "$elves_tmp/home" "$elves_tmp/scan"
 
 # One session file with one byte that is not UTF-8 used to end the whole
 # scan: load_session caught OSError and JSONDecodeError, and read_text raises
@@ -2149,6 +2149,8 @@ printf '%s\n' \
 # Non-ASCII on purpose. goals-floor reads real pane text, which carries box
 # drawing, arrows, and emoji, and it must not decode that with a code page.
 printf '%s\n' \
+    '※ recap: Goal: draft the invoice.' \
+    '❯ Switch tasks' \
     '※ recap: Goal: fix login. Next: your go-ahead to merge #12.' \
     '◎ /goal active (2h)' \
     >"$fake/read.txt"
@@ -2193,6 +2195,32 @@ goals=$($smoke_python "$root/bin/goals-floor" --herdr "$fake_herdr_arg") || fail
 printf '%s\n' "$goals" | grep -q 'herd_detected 1' || fail "goals-floor herd_detected"
 printf '%s\n' "$goals" | grep -q 'NEEDS YOU' || fail "goals-floor needs you"
 printf '%s\n' "$goals" | grep -q '/goal 2h' || fail "goals-floor goal age"
+printf '%s\n' "$goals" | grep -q 'go-ahead to merge #12' || fail "goals-floor missed the latest recap"
+if printf '%s\n' "$goals" | grep -q 'draft the invoice'; then
+    fail "goals-floor reported an earlier recap"
+fi
+
+printf '%s\n' '❯ Switch tasks' '  recap: Goal: ship invoice export.' \
+    '❯ Update the recap: remove “May I merge?”' >>"$fake/read.txt"
+goals=$($smoke_python "$root/bin/goals-floor" --herdr "$fake_herdr_arg") || fail "updated goal"
+printf '%s\n' "$goals" | grep -q 'ship invoice export' || fail "prompt replaced the latest recap"
+printf '%s\n' "$goals" | grep -q 'needs_you 0' || fail "superseded recap still needs approval"
+
+printf '%s\n' '  ※ recap: Goal: check invoices.' \
+    '› recap: Goal: fix login. Next: May I merge?' \
+    '│ ❯ Remove these questions' '│   May I merge?' '  May I merge?' \
+    '┃ ❯ Remove “May I merge?”' '┃   May I merge?' >>"$fake/read.txt"
+goals=$($smoke_python "$root/bin/goals-floor" --herdr "$fake_herdr_arg") || fail "marked goal"
+printf '%s\n' "$goals" | grep -q 'check invoices' || fail "missed indented marked recap"
+printf '%s\n' "$goals" | grep -q 'needs_you 0' || fail "quoted approval counted as a request"
+
+printf '%s\n' 'May I merge?' '※ recap: Goal: finish tests.' >>"$fake/read.txt"
+goals=$($smoke_python "$root/bin/goals-floor" --herdr "$fake_herdr_arg") || fail "separate request"
+printf '%s\n' "$goals" | grep -q 'needs_you 1' || fail "missed approval request outside recaps"
+
+printf '%s\n' '⏺ Summary:' '  > CI is green' '  May I merge?' >"$fake/read.txt"
+goals=$($smoke_python "$root/bin/goals-floor" --herdr "$fake_herdr_arg") || fail "agent summary"
+printf '%s\n' "$goals" | grep -q 'needs_you 1' || fail "missed approval after a blockquote"
 
 printf '%s\n' '{"result":{"agents":[null]}}' >"$fake/list.json"
 if goals=$($smoke_python "$root/bin/goals-floor" --herdr "$fake_herdr_arg"); then
@@ -2240,6 +2268,7 @@ run_launch() {
     fi
     mkdir -p "$argv_dir/state"
     env -i \
+        USERPROFILE="$(helper_native_path "$argv_home")" \
         HOME="$argv_home" \
         PATH="/usr/bin:/bin" \
         LANTERN_UPDATE_URL="file:///nonexistent-lantern-update" \
@@ -2250,6 +2279,52 @@ run_launch() {
         sh "$root/launch.sh" </dev/null 2>/dev/null |
         grep '^ARGV:' | tail -1
 }
+
+mkdir -p "$argv_dir/work/current" "$argv_home/code/old" "$argv_home/code/other"
+printf '%s' '{"run_id":"shared","status":"executing"}' >"$argv_dir/work/current/.elves-session.json"
+printf '%s' '{"run_id":"shared","status":"ready"}' >"$argv_home/code/old/.elves-session.json"
+printf '%s' '{"run_id":"other","status":"executing"}' >"$argv_home/code/other/.elves-session.json"
+mkdir -p "$argv_dir/work/closed-repo" "$argv_home/code/open-repo"
+printf '%s' '{"pr":12,"status":"terminal"}' >"$argv_dir/work/closed-repo/.elves-session.json"
+printf '%s' '{"pr":12,"status":"executing"}' >"$argv_home/code/open-repo/.elves-session.json"
+mkdir -p "$argv_dir/work/finished" "$argv_home/code/obsolete"
+printf '%s' '{"run_id":"finished","status":"terminal"}' >"$argv_dir/work/finished/.elves-session.json"
+printf '%s' '{"run_id":"finished","status":"executing"}' >"$argv_home/code/obsolete/.elves-session.json"
+# The isolated PATH can omit Windows Python, including the py -3 launcher.
+# shellcheck disable=SC2086
+launch_python=$($smoke_python -c 'import pathlib, shlex, sys; sys.stdout.write(shlex.quote(pathlib.Path(sys.executable).as_posix()))')
+printf '#!/bin/sh\nexec %s "$@"\n' "$launch_python" >"$argv_bin/python3"
+chmod +x "$argv_bin/python3"
+cat >"$argv_bin/claude" <<'EOF'
+#!/bin/sh
+. "$HERDR_PLUGIN_ROOT/lib.sh"
+refresh_python=$(helper_detect_python) || exit 1
+# shellcheck disable=SC2086
+$refresh_python "$HERDR_PLUGIN_ROOT/bin/elves-floor" >refresh.txt
+EOF
+(cd "$argv_dir" && run_launch 'HELPER_AGENT="claude"
+HELPER_CWD="work"') >/dev/null
+rm "$argv_bin/python3"
+cp "$argv_bin/herdr" "$argv_bin/claude"
+for snapshot in elves-floor.txt refresh.txt; do
+    floor="$argv_dir/state/workdir/$snapshot"
+    grep -q -- '- current — executing' "$floor" && grep -q -- '- other — executing' "$floor" ||
+        fail "$snapshot missed the configured run or a distinct usual run"
+    grep -q -- '- obsolete — executing' "$floor" ||
+        fail "$snapshot hid an active copy behind a dormant configured run"
+    grep -q -- '- open-repo — executing' "$floor" ||
+        fail "$snapshot hid an active PR with the same number in another repository"
+done
+
+mkdir -p "$argv_home/aigora"
+cp "$argv_dir/work/finished/.elves-session.json" "$argv_home/aigora/"
+USERPROFILE="$(helper_native_path "$argv_home")" HOME="$argv_home" LANTERN_ELVES_ROOT= \
+    $smoke_python "$root/bin/elves-floor" | grep -q -- '- obsolete — executing' ||
+    fail "a dormant run in a usual root hid an active copy"
+LANTERN_ELVES_ROOT="$(helper_native_path "$argv_dir/work")" \
+    $smoke_python "$root/bin/elves-floor" --root "$argv_dir/work" --root "$argv_home/code" |
+    grep -q -- '- obsolete — executing' ||
+    fail "a dormant run in an explicit root hid an active copy"
 
 argv_is() {
     # $1 label, $2 conf body, $3 expected leading arguments
