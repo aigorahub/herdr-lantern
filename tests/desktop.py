@@ -1019,6 +1019,7 @@ class DesktopTests(unittest.TestCase):
                    for i in range(29)]
         updated = created[:1] + created[24:] + created[1:24]
         fail_list = False
+        close_help = False
 
         def run(argv, **kwargs):
             def option(flag, default=None):
@@ -1035,6 +1036,8 @@ class DesktopTests(unittest.TestCase):
                 if "--meta" in argv:
                     key, value = option("--meta").split("=")
                     rows = [row for row in rows if row["metadata"].get(key) == value]
+                    if close_help and rows:
+                        created.remove(rows[0])
                 elif fail_list or option("--cursor") == "invalid":
                     error = "unavailable" if fail_list else "validation"
                     return subprocess.CompletedProcess(argv, 1, "", json.dumps({"error": {"code": error}}))
@@ -1075,16 +1078,20 @@ class DesktopTests(unittest.TestCase):
             updated.reverse()
             last, output = page("--cursor", "1")
             self.assertEqual(last, [*range(27, 20, -1), 1, 0])
-            self.assertIn("raised or changed since the first page may not have been shown yet", output)
+            self.assertIn("raised or changed since your first page may not have been shown yet", output)
             self.assertIn("Run lantern-app kata recover without a cursor to list requests first", output)
             self.assertNotIn("--cursor", output)
 
-            created = created[:20]
+            created = created[:21]
             for row in created[1:]:
                 row["metadata"].clear()
-            _, output = page()
-            self.assertNotIn("more in Kata", output)
-            self.assertNotIn("--cursor", output)
+            close_help = True
+            first, output = page()
+            self.assertEqual(first, [0, *range(20, 1, -1)])
+            self.assertIn("more in Kata", output)
+            self.assertIn("lantern-app kata recover --cursor 19", output)
+            last, _ = page("--cursor", "19")
+            self.assertEqual(last, [1])
             for args in (["--cursor"], ["--cursor", ""]):
                 self.assertIn("Usage:", self.kata("recover", *args, code=1))
             self.assertIn("lantern-app kata recover again without a cursor",

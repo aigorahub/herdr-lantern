@@ -617,9 +617,6 @@ def recover(conf, state, cursor=None):
             else:
                 issues[uid] = issue
         total = page.get("total")
-        if not cursor and type(total) is int and total <= len(issues):
-            # The cursor can point to help requests already shown above.
-            page = {}
         next_cursor = page.get("next_cursor")
         if not next_cursor or len(issues) >= 20:
             break
@@ -631,7 +628,8 @@ def recover(conf, state, cursor=None):
     rows = [f"{field.kata_text(project)} · {len(issues)} open assignments"
             + (" shown, more in Kata" if partial else "")]
     if cursor and skipped_help:
-        rows.append("Some requests for help are left out. One raised or changed since the first page may not have been shown yet. "
+        rows.append("Requests for help listed at the top of a first page are not repeated here. "
+                    "One raised or changed since your first page may not have been shown yet. "
                     "Run lantern-app kata recover without a cursor to list requests first.")
     for uid, issue in issues.items():
         meta, signal = work_metadata(issue)
