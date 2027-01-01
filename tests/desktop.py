@@ -539,15 +539,19 @@ else:
                 health = dict(kata_api_version=1, ok=True, selected=dict(kind="remote", state="ready"))
                 config = dict(HELPER_KATA_PROJECT="acme", HELPER_KATA_PROJECT_UID="one", HELPER_KATA_RUNTIME="lantern")
                 reply = subprocess.CompletedProcess([], 0, json.dumps(health))
-                with patch.object(subprocess, "run", return_value=reply), patch.object(desktop, "read_config", return_value=config):
-                    self.assertIn("local", self.kata("worker", "--", "claude", code=1))
-                    self.assertIn("claude: unavailable", self.kata("worker"))
-                    with self.subTest("missing provider"), patch.dict(os.environ, PATH=tmp):
+                with patch.dict(os.environ, PATH=tmp), patch.object(subprocess, "run", return_value=reply), \
+                        patch.object(desktop, "read_config", return_value=config):
+                    with self.subTest("remote daemon"), patch.object(shutil, "which", return_value="claude"):
+                        self.assertRegex(self.kata("worker"), r"(?m)^claude: unavailable, .*local")
+                    with self.subTest("missing provider"):
                         support = self.kata("worker")
                         self.assertIn("claude: unavailable, not installed", support)
                         self.assertIn("grok: unavailable, Lantern has not verified it", support)
                     with self.subTest("inactive runtime"), patch.dict(config, HELPER_KATA_RUNTIME="off"):
                         self.assertIn("HELPER_KATA_RUNTIME", self.kata("worker", "--", "claude", code=1))
+                    if os.name == "nt":
+                        execute.assert_not_called()
+                        return
                     address = "unix://" + tmp + "/daemon"
                     health.update(selected=dict(kind="local", state="ready", home=tmp, endpoint=address),
                                   project=dict(name="acme", active=True, uid="one"),
@@ -562,10 +566,10 @@ else:
                                 subprocess.CompletedProcess([], 1)]) as run:
                         self.assertIn("claude: unavailable, sandbox", self.kata("worker"))
                         self.assertEqual(run.call_args.args[0][-1], "/usr/bin/true")
-                    if os.name != "nt":
-                        with self.subTest("shared launcher"), patch.dict(os.environ, PATH=tmp):
-                            (Path(tmp) / "hc").symlink_to(sys.executable)
-                            self.assertIn("hc", self.kata("worker", "--", "claude", code=1))
+                    with self.subTest("shared launcher"), tempfile.TemporaryDirectory() as tools, \
+                            patch.dict(os.environ, PATH=tools):
+                        (Path(tools) / "hc").symlink_to(sys.executable)
+                        self.assertIn("hc", self.kata("worker", "--", "claude", code=1))
                     execute.assert_not_called()
                     with self.subTest("TCP endpoint missing from lsof"):
                         health["selected"]["endpoint"] = health["daemons"][0]["address"] = "127.0.0.1:4321"
