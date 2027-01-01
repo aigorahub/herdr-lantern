@@ -72,9 +72,8 @@ def read(leads, timeout):
         tool = agent["agent"].capitalize()
         try:
             if parent := parent_session(agent, terminal, claude_sessions):
-                if tool == "Codex":
-                    parent = "codex:" + parent
-                results[key] = activity(parent, tool, program, deadline)
+                session = "codex:" + parent if tool == "Codex" else parent
+                results[key] = activity(session, tool, program, deadline)
         except (RuntimeError, OSError, subprocess.TimeoutExpired, ValueError, TypeError, LookupError,
                 AttributeError, OverflowError):
             results[key] = f"Couldn't check for helpers inside {tool}"

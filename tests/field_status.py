@@ -649,6 +649,11 @@ class FieldStatusTests(unittest.TestCase):
         self.assertNotIn("inside Claude", run("refresh", code=3)[0])
         child["termination_status"] = "clean"
         self.assertIn(warning, run("pending", code=3)[0])
+        run("outcome", "p1", "--task", "lead", "--token", item["token"], "--summary", "Waiting",
+            "--evidence", "PR open", "--status", "incomplete")
+        refreshed = run("refresh")[0]
+        self.assertIn("NOT COMPLETE", refreshed)
+        self.assertIn(warning, " ".join(refreshed.split()))
         run("outcome", "p1", "--task", "lead", "--token", item["token"], "--summary", "Reviewed",
             "--evidence", "Tests passed", "--status", "complete")
 

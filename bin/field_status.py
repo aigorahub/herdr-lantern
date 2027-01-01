@@ -34,6 +34,7 @@ RESET = "\x1b[0m"
 ORDER = {"working": 0, "blocked": 1, "error": 1, "done": 2, "idle": 3, "unknown": 4}
 # An agent in one of these states has stopped its turn and awaits review.
 STOPPED = ("done", "idle", "blocked", "error")
+REVIEW_SECTIONS = ("VERIFICATION PENDING", "NOT COMPLETE")
 LOAD_WARN_DEFAULT = 2.0
 DONE_WARN_DEFAULT = 20.0
 AGENT_PROGRAMS = {
@@ -1173,16 +1174,14 @@ def attach_tool_helpers(field, timeout, feed=None):
     agents = {a.get("terminal_id"): a for a in field.agents if a.get("agent") in ("claude", "codex")}
     leads = {(address, row["outcome_token"]): (agents[address], field.world.terminals[address])
              for row in field.rows if row.get("task") and (address := row["terminal_id"]) in agents
-             and address in field.world.terminals and section_for(row, {}, field.home_pane_id) == "VERIFICATION PENDING"}
-    if leads:
-        if feed:
-            details = feed.lookup(leads, timeout)
-        else:
-            import tool_helpers
-            details = tool_helpers.read(leads, timeout)
-        for row in field.rows:
-            if detail := details.get((row["terminal_id"], row["outcome_token"])):
-                row["tool_helpers"] = detail
+             and address in field.world.terminals and section_for(row, {}, field.home_pane_id) in REVIEW_SECTIONS}
+    if not leads:
+        return
+    import tool_helpers
+    details = feed.lookup(leads, timeout) if feed else tool_helpers.read(leads, timeout)
+    for row in field.rows:
+        if detail := details.get((row["terminal_id"], row["outcome_token"])):
+            row["tool_helpers"] = detail
 
 
 def refresh(state_dir: Path, binary: str, timeout: float, now: datetime, colors: bool,
@@ -1193,7 +1192,7 @@ def refresh(state_dir: Path, binary: str, timeout: float, now: datetime, colors:
     attach_tool_helpers(field, timeout, helpers)
     # The viewport clips at the measured width even below render's layout floor.
     columns = shutil.get_terminal_size((88, 24)).columns
-    if field.unlinked and any(section_for(row, note_data, field.home_pane_id) in ("VERIFICATION PENDING", "NOT COMPLETE")
+    if field.unlinked and any(section_for(row, note_data, field.home_pane_id) in REVIEW_SECTIONS
                               for row in field.rows):
         alerts = [*alerts, unlinked_warning(field.unlinked)]
     return render(field.rows, note_data, now, colors, columns, field.home_pane_id,
