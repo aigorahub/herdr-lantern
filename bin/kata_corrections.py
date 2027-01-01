@@ -27,11 +27,20 @@ def agent(terminal):
         return None
 
 
-def registration(state, project, uid):
-    data = field.acceptance_state(state)
+def registration(data, project, uid):
     generation = data.get("kata_latest", {}).get(project, {}).get(uid)
     return next(((pane, task.get("agent")) for pane, task in data["tasks"].items()
-                 if generation and task.get("generation") == generation), ("", None))
+                 if (task.get("generation") == generation if generation else
+                     (task.get("project_uid"), task.get("issue_uid")) == (project, uid))), ("", None))
+
+
+def effective_state(entry, seat, live):
+    if not entry:
+        return "held"
+    status = entry["state"]
+    if status in ("awaiting", "uncertain", "changing") and (not seat or seat != entry["agent"] or live and live != seat):
+        return "held"
+    return status
 
 
 def message(rev, ref, text):
@@ -40,20 +49,18 @@ def message(rev, ref, text):
             f"`Correction {rev} {ref}: already covered`, `changing code` or `needs review`.")
 
 
-def show(state, project, children, records):
+def show(registrations, project, children, records):
     groups = {key: [] for key in GROUPS}
     for uid, issue in children.items():
         ref = issue["short_id"]
-        pane, seat = registration(state, project, uid)
+        pane, seat = registration(registrations, project, uid)
         live = agent(seat[0]) if seat else None
         label = "no agent" if not pane else "agent not verified, register again"
         if live:
             label = "agent present" if live == seat else "agent replaced, not sent"
         kata_print(f'{ref} {field.kata_text(issue["title"])}  {pane + " " if pane else ""}{label}')
         for rev, entry in records.get(uid, {}).items():
-            status = entry["state"]
-            if status in ("awaiting", "uncertain", "changing") and (not pane or seat != entry["agent"] or live and live != seat):
-                status = "held"
+            status = effective_state(entry, seat, live)
             line = f'  {ref} {rev} {entry["reason"]}'.rstrip()
             if status == "held" or not live:
                 line += "\n  " + entry["text"].replace("\n", "\n  ")
@@ -75,7 +82,7 @@ def send(path, project, uid, ref, rev, preview):
         entry = pending.pop(rev)
         records = data["records"].setdefault(uid, {})
         old = records.get(rev)
-        pane, seat = registration(path.parent, project, uid)
+        pane, seat = registration(field.acceptance_state(path.parent), project, uid)
         reason = ""
         if not seat:
             reason = "agent not verified, register again" if pane else "no agent, kept for the next brief"
@@ -99,7 +106,7 @@ def send(path, project, uid, ref, rev, preview):
         reason = json.loads(result.stderr)["error"]["kind"] if result.returncode else ""
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         return kata_print(f"{ref} {GROUPS['uncertain']}")
-    if result.returncode and (reason not in runtime.SEND_REFUSALS or old and old["state"] == "uncertain"):
+    if result.returncode and (reason not in runtime.SEND_REFUSALS or effective_state(old, seat, live) == "uncertain"):
         return kata_print(f"{ref} {GROUPS['uncertain']} {field.kata_text(str(reason))}")
     status = "held" if result.returncode else "awaiting"
     with field.state_lock(path.parent):
@@ -110,7 +117,7 @@ def send(path, project, uid, ref, rev, preview):
     kata_print(f"{ref} {GROUPS[status]} {reason}".rstrip())
 
 
-def command(state, args):
+def parse_args(args):
     parser = argparse.ArgumentParser(prog="lantern-app kata-correction", allow_abbrev=False)
     parser.add_argument("ref")
     parser.add_argument("--revision")
@@ -132,26 +139,37 @@ def command(state, args):
                 raise ValueError("Select assignments with --to or --all")
         elif opts.all or opts.again or not (opts.send and opts.to or opts.reply and len(opts.to) == 1):
             raise ValueError("Send with --to REF ... or reply with --to REF")
+    return opts
+
+
+def command(state, args):
+    opts = parse_args(args)
     rev = opts.revision
     _, kata, project = runtime.chat(state)
     reply = runtime.tracked_issue(kata, opts.ref, project)
     issue = reply["issue"]
     parent = issue["uid"]
-    rows = reply.get("children") or ([] if "lantern-parent" in (issue.get("labels") or ()) else [issue])
+    rows = [row for row in reply.get("children") or () if row["status"] == "open"]
+    if not rows and "lantern-parent" not in (issue.get("labels") or ()):
+        rows = [issue]
     children = {uid: row for uid, row in runtime.issues_by_uid({"issues": rows}, kata).items() if row["status"] == "open"}
     path = state / "kata-corrections.json"
     data = field.read_json(path, {"records": {}, "pending": {}})
     if (not rev or opts.reply) and parent in data["records"] and issue["status"] == "open":
         children[parent] = issue
-    if not children:
+    if not children and not opts.send:
         raise ValueError("No open child assignments")
     refs = {row["short_id"]: uid for uid, row in children.items()}
-    if len(refs) != len(children) or not set(opts.to) <= refs.keys() or any(not re.fullmatch("[a-z0-9]{4,}", r) for r in refs):
+    missing = set(opts.to) - refs.keys()
+    if (len(refs) != len(children) or (missing and not opts.send)
+            or any(not re.fullmatch("[a-z0-9]{4,}", r) for r in refs.keys() | missing)):
         raise ValueError("Select open assignments from this group")
     if not rev:
-        return show(state, project, children, data["records"])
+        return show(field.acceptance_state(state), project, children, data["records"])
     selected = {ref: uid for ref, uid in refs.items() if opts.all or ref in opts.to}
     if opts.send:
+        for ref in sorted(missing):
+            kata_print(f"{ref} not an open assignment, skipped")
         for ref, uid in selected.items():
             preview = data["pending"].get(uid, {}).get(rev)
             if preview and preview["parent_uid"] == parent:
@@ -160,12 +178,13 @@ def command(state, args):
                 kata_print(f"{ref} No pending preview")
         return
     if opts.file:
-        text = opts.file.read_text(encoding="utf-8").rstrip("\n")
-        if not text.strip() or not text.replace("\n", "").isprintable():
+        text = opts.file.read_text(encoding="utf-8-sig").rstrip("\n")
+        if not text.strip() or field.CONTROL.search(text.replace("\n", "").replace("\t", "")):
             raise ValueError("Expected printable correction text")
     with field.state_lock(state):
         data = field.read_json(path, {"records": {}, "pending": {}})
         records, pending = data["records"], data["pending"]
+        registrations = field.acceptance_state(state)
         count = 0
         if opts.file:
             for entries in (*records.values(), *pending.values()):
@@ -176,8 +195,10 @@ def command(state, args):
                     if "state" not in entry:
                         del entries[rev]
         for ref, uid in selected.items():
-            pane, seat = registration(state, project, uid)
+            pane, seat = registration(registrations, project, uid)
             old = records.get(uid, {}).get(rev)
+            live = agent(seat[0]) if opts.file and old and seat else None
+            status = effective_state(old, seat, live)
             previews = pending.setdefault(uid, {})
             if opts.reply:
                 brief = opts.reply == "awaiting"
@@ -189,8 +210,8 @@ def command(state, args):
                 kata_print(f"{ref} {GROUPS[opts.reply]}")
             elif rev in previews or old and old["parent_uid"] != parent:
                 raise ValueError("Revision belongs to another group")
-            elif old and old["state"] != "held" and not (opts.again and old["state"] == "uncertain" and seat == old["agent"]):
-                kata_print(f'{ref} skipped: {GROUPS[old["state"]]}')
+            elif status != "held" and not (opts.again and status == "uncertain"):
+                kata_print(f'{ref} skipped: {GROUPS[status]}')
             else:
                 count += 1
                 previews[rev] = {"parent_uid": parent, "text": text, "agent": seat}

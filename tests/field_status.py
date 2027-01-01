@@ -1840,8 +1840,22 @@ class MonitorTests(unittest.TestCase):
     def select_correction(self, *refs):
         return self.correction("--file", str(self.section), "--to", *refs)
 
-    def test_correction_targets_only_previewed_original_agents(self):
-        self.correction_group()
+    def check_assignment_preview(self):
+        with self.subTest("closed children"):
+            self.children["kid9"]["status"] = "closed"
+            self.assertIn("kid1 Part 1", self.correction(ref="kid1"))
+        self.children["kid9"]["status"] = "open"
+        with self.subTest("ordinary plan text"):
+            section = "Use\u00a0seconds\n\t👩‍💻"
+            self.section.write_text(section, encoding="utf-8-sig")
+            self.assertIn("\n" + section, self.correction("--file", str(self.section), "--all", ref="kid3"))
+        self.section.write_text("Use seconds", encoding="utf-8")
+        self.seat("kid2")
+        saved = status.acceptance_state(self.state)
+        del saved["kata_latest"], saved["tasks"]["w2:p1"]["agent"]
+        status.write_json(self.state / "field-status-outcomes.json", saved)
+        with self.subTest("pre-upgrade registration"):
+            self.assertIn("agent not verified, register again", self.correction(ref="kid2"))
         self.select_correction("kid2")
         listed = self.correction(ref="kid2")
         self.assertNotIn("Use seconds", listed)
@@ -1850,6 +1864,10 @@ class MonitorTests(unittest.TestCase):
         self.section.write_text("Use\x1bseconds", encoding="utf-8")
         self.correction("--file", str(self.section), "--all", code=1)
         self.section.write_text("Use seconds", encoding="utf-8")
+
+    def test_correction_targets_only_previewed_original_agents(self):
+        self.correction_group()
+        self.check_assignment_preview()
         self.seat("kid2")
         self.seat("kid2", 3)
         self.seat("kid1", 3)
@@ -1891,8 +1909,7 @@ class MonitorTests(unittest.TestCase):
         self.section.write_text("Use minutes", encoding="utf-8")
         self.correction("--file", str(self.section), "--all", code=1)
 
-    def test_uncertain_correction_requires_explicit_retry(self):
-        self.correction_group()
+    def check_uncertain_retry(self):
         self.seat("kid0")
         self.select_correction("kid1")
         self.select_correction("kid0")
@@ -1926,9 +1943,23 @@ class MonitorTests(unittest.TestCase):
         self.pids["term2"] = 42
         self.select_correction("kid0", "--again")
         self.assertIn("delivery uncertain", self.correction(ref="kid0"))
+
+    def test_uncertain_correction_requires_explicit_retry(self):
+        self.correction_group()
+        self.check_uncertain_retry()
+        self.pids["term2"] += 1
+        self.seat("kid0")
+        self.assertIn("Not sent", self.correction(ref="kid0"))
+        self.assertIn("1 selected", self.select_correction("kid0"))
+        self.assertIn("Not sent blocked", self.correction("--send", "--to", "kid0"))
+
+        self.select_correction("kid0")
+        self.send_error = subprocess.TimeoutExpired("hc", 75)
+        self.assertIn("delivery uncertain", self.correction("--send", "--to", "kid0"))
+        self.select_correction("kid0", "--again")
         self.correction("--reply", "covered", "--to", "kid0", ref="kid0")
         self.correction("--send", "--to", "kid0")
-        self.assertEqual(len(self.sent), 2)
+        self.assertEqual(len(self.sent), 4)
 
     def test_correction_after_claim_handoff_or_expiry(self):
         self.correction_group()
@@ -1941,8 +1972,17 @@ class MonitorTests(unittest.TestCase):
         self.children["kid0"].update(owner="bot", assignment_expires_on=None)
         self.assertIn("claim lapsed", self.correction("--send", "--to", "kid0"))
         self.assertFalse(self.sent)
+        self.check_closed_assignment()
+
+    def check_closed_assignment(self):
         self.group_rows = []
         self.correction(code=1)
+        self.group_rows = self.children.values()
+        self.children["kid0"].update(self.claimed("kid0", uid="uid0"))
+        self.select_correction("kid0", "kid1")
+        self.children["kid1"]["status"] = "closed"
+        self.assertIn("kid1 not an open assignment, skipped", self.correction("--send", "--to", "kid1", "kid0"))
+        self.assertEqual(len(self.sent), 1)
 
     def test_registration_requires_an_open_issue_under_a_live_timed_claim(self):
         live = field("working")
