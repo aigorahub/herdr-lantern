@@ -1,7 +1,7 @@
 """Desktop protocol and configuration boundaries. No live user processes."""
 from __future__ import annotations
 
-from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from contextlib import closing, contextmanager, redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from itertools import count
 from pathlib import Path
@@ -1269,8 +1269,16 @@ class DesktopTests(unittest.TestCase):
                 self.kata("pr-check", "ab12")
                 return other
 
+            write = desktop.field.write_json
+
+            def save_history(path, data):
+                with closing(desktop.runtime.FileLock(path.parent / "field-status.lock")) as contender:
+                    self.assertFalse(contender.acquire(), "another check can save after the history reread")
+                write(path, data)
+
             prs[good] = overlapping_check
-            self.assertNotIn("reopened", self.kata("pr-check", "ab12"))
+            with patch.object(desktop.field, "write_json", save_history):
+                self.assertNotIn("reopened", self.kata("pr-check", "ab12"))
             self.assertIn("2 unchanged", self.kata("pr-check", "ab12"))
 
     def test_replaced_live_home_releases_kata_claim(self):

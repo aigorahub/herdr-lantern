@@ -139,6 +139,7 @@ def check(conf, state, ref, apply):
         lines.append(", ".join(f"{counts[key]} {key}" for key in order if counts[key]))
     desktop.kata_print("\n".join(lines))
     if verified:
-        current = desktop.read_state(path)
-        field.write_json(path, {**current, **{url: pr for url, pr in verified.items()
-                                              if current.get(url) == previous.get(url)}})
+        with field.state_lock(state):
+            current = desktop.read_state(path)
+            field.write_json(path, {**current, **{url: pr for url, pr in verified.items()
+                                                  if current.get(url) == previous.get(url)}})
