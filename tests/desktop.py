@@ -190,6 +190,7 @@ class ShellCheckTests(unittest.TestCase):
                 os.environ["SHELL"] = shutil.which(shell)
                 rc = self.home / f".{shell}rc"
                 rc.write_text("""echo starting
+alias tail='tail -f'
 alias cat='touch "$HOME/ran"; read answer'
 ls() { touch "$HOME/ran"; read answer; }
 go() { echo wrapped; }
@@ -198,6 +199,7 @@ go() { echo wrapped; }
                 before = rc.read_bytes()
                 result = self.check()
                 self.assertIn("cat (alias)", result["message"])
+                self.assertIn("tail (alias)", result["message"])
                 self.assertIn("ls (function)", result["message"])
                 self.assertNotIn("ran", result["message"])
                 self.assertFalse((self.home / "ran").exists())
@@ -213,7 +215,10 @@ go() { echo wrapped; }
                 setup = f'. ./.{shell}rc\n'
                 if shell == "bash":
                     setup += "shopt -s expand_aliases\n"
-                script = setup + ". ./session\ncat sample; ls sample; go"
+                script = setup
+                if shell == "zsh":
+                    script += "alias -g cat=false\n"
+                script += ". ./session\neval 'cat sample; ls sample; go'"
                 with tempfile.TemporaryFile() as out, subprocess.Popen(
                         [shell, "-c", script], cwd=self.home, stdin=subprocess.PIPE, stdout=out) as child:
                     try:
@@ -225,7 +230,7 @@ go() { echo wrapped; }
                     self.assertEqual(out.read().splitlines(), [b"starting", b"inherited", b"contents", b"sample", b"wrapped"])
                 self.assertEqual(rc.read_bytes(), before)
                 self.assertIn(b"alias cat=", subprocess.check_output([shell, "-c", setup + "command -v cat"], cwd=self.home))
-                rc.write_text("alias ls='ls -G'\n")
+                rc.write_text("alias ls='ls -G --color=auto'\n")
                 self.assertEqual(self.check(), {"message": "", "plain": []})
 
     def test_hanging_startup_leaves_detached_job_running(self):

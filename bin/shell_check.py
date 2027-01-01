@@ -45,7 +45,7 @@ def probe(shell, claude):
         if value == cmd:
             shortcuts.append(f"{cmd} (function)")
         elif value.startswith(f"alias {cmd}="):
-            if not re.fullmatch(rf"alias {cmd}=('?){cmd}(?: +--?[\w-]+)*\1", value):
+            if cmd != "ls" or not re.fullmatch(r"alias ls=('?)ls(?: +--?[\w-]+(?:=[\w-]+)?)*\1", value):
                 shortcuts.append(f"{cmd} (alias)")
         elif not value.startswith("/"):
             return None

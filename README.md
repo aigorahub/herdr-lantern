@@ -1031,6 +1031,7 @@ command. The option loads a small Claude Code plugin for that session and has
 no effect if hooks are disabled. Each agent reports its command paths first, so
 Lantern can tell you what is still replaced. Agents on other machines are not
 checked and do not get the option.
+Lantern reports `agent-switch` replacements because they can't take the option.
 
 ### Managerial guidance
 

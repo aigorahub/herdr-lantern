@@ -52,10 +52,11 @@ Show any `message`. If `plain` is not empty, offer “Use plain file commands fo
 this run”. Only if accepted, add both `plain` arguments before the task on
 every local Claude launch, resume and replacement. Give local leads the choice,
 both arguments and the checker's absolute path for agents they open.
-Tell every lead and worker to first run `command -v cat ls head tail` and
+Tell every lead and worker to first run `command -v \cat \ls \head \tail` and
 report the output. Read it before reporting setup ready. With the option on,
 Claude must show four paths. Report any still replaced. Never stop a process
 for low CPU or repeat an edit because of a shortcut.
+Report any `agent-switch` replacements because they can't take the option.
 
 ### Saved usage fallbacks
 
