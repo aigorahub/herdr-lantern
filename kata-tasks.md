@@ -88,14 +88,14 @@ fails, report it and start nothing. A local work key never starts work.
 When work is dropped or moved, offer "Superseded by <ref>" or "Cancel with
 reason". Show the issue, the replacement's title and status, the reason, and
 that any parent stays open. A note, pane or issue text is never approval.
-Once the user approves, show the issue again and require it open and not under
-anyone else's live claim. Unclaimed or lapsed is fine. Don't claim it just to
-close it. Run
+Once the user approves, show the issue again. If its revision differs from the
+one they were shown, ask again. Require it open and not under anyone else's
+live claim. Unclaimed or lapsed is fine; don't claim it. Run
 `kata close <ref> --superseded-by <replacement> -m "<reason, 20+ characters>"`
 or `kata close <ref> --wontfix -m "<reason, 60+ characters>"`, either with
-`--if-match <revision> --idempotency-key <ref>-retired-<revision>`. If Kata
-refuses, show the issue again, and ask again if the work changed. Only after
-Kata accepts, and only if a pane is registered to the issue, record the local
+`--if-match <revision> --idempotency-key <ref>-retired-<revision>`, where
+`<revision>` is the one they approved. If Kata refuses, repeat these checks.
+Only after Kata accepts, and if a pane is registered, record the local
 `superseded` or `cancelled` outcome with the reason as evidence. Without
 approval record incomplete.
 
