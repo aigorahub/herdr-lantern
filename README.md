@@ -238,9 +238,11 @@ To stop inbox checks, set `HELPER_KATA_INBOX=""` in `helper.conf`.
 
 If a wake is missing, run `lantern-app kata doctor`. It checks project
 reads, schedule permissions, the Field Status watcher, chat readiness and
-runs waiting for a report. Use `lantern-app kata doctor ab12` to check
-ownership, expiry, open children and whether the issue has proof Lantern
-can use. Both commands only read. They never claim work or send a wake.
+runs waiting for a report. It also shows when the last wake that got a
+report was created, and whether that report was a success or failure. Use
+`lantern-app kata doctor ab12` to check ownership, expiry, open children and
+whether the issue has proof Lantern can use. Both commands only read. They
+never claim work or send a wake.
 
 Field Status shows PROJECT even with no agents seated. Every minute it
 counts open, ready and blocked issues and those that need you. A `+` means
