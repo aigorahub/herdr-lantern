@@ -598,31 +598,41 @@ def recover(conf, state, cursor=None):
         raise RuntimeError("Recovery needs Kata record mode. Run lantern-app kata on --project NAME.")
     kata = Kata.local(project, 15, project_binding(state, config))
     query = ("list", "--status", "open", "--label", "lantern-task", "--sort", "created")
+    # Reserve at least one row so the cursor advances. Kata treats limit zero as unlimited.
     requests = kata.read(*query, "--meta", "work.attention=needs-human", "--limit", "19")
     priority = issues_by_uid(requests, kata)
-    # Reserve at least one row so the cursor advances. Kata treats limit zero as unlimited.
-    limit = 20 if cursor else 20 - len(priority)
-    after = ("--cursor", cursor) if cursor else ()
-    try:
-        page = kata.read(*query, "--limit", str(limit), "--include-total", *after)
-    except RequestFailed as exc:
-        if cursor and exc.code == "validation":
-            raise RuntimeError("Kata refused the cursor. Run lantern-app kata recover again without a cursor.") from exc
-        raise
-    created = issues_by_uid(page, kata)
     issues = {} if cursor else priority.copy()
-    issues.update((uid, issue) for uid, issue in created.items() if uid not in priority)
+    next_cursor = cursor
+    skipped_help = False
+    while True:
+        after = ("--cursor", next_cursor) if next_cursor else ()
+        try:
+            page = kata.read(*query, "--limit", str(20 - len(issues)), "--include-total", *after)
+        except RequestFailed as exc:
+            if next_cursor and exc.code == "validation":
+                raise RuntimeError("Kata refused the cursor. Run lantern-app kata recover again without a cursor.") from exc
+            raise
+        for uid, issue in issues_by_uid(page, kata).items():
+            if uid in priority:
+                skipped_help = True
+            else:
+                issues[uid] = issue
+        total = page.get("total")
+        if not cursor and type(total) is int and total <= len(issues):
+            # The cursor can point to help requests already shown above.
+            page = {}
+        next_cursor = page.get("next_cursor")
+        if not next_cursor or len(issues) >= 20:
+            break
     panes = {}
     for pane, task in field.acceptance_state(state)["tasks"].items():
         panes.setdefault(task.get("issue_uid"), []).append(pane)
-    total = page.get("total")
-    next_cursor = page.get("next_cursor")
     partial = (page.get("complete") is False or page.get("truncated") or next_cursor
-               or (not cursor and type(total) is int and total > len(issues)))
+               or (type(total) is int and total > len(issues)))
     rows = [f"{field.kata_text(project)} · {len(issues)} open assignments"
             + (" shown, more in Kata" if partial else "")]
-    if cursor and len(issues) < len(created):
-        rows.append("Requests for help are on the first page. Run lantern-app kata recover to see them.")
+    if cursor and skipped_help:
+        rows.append("Requests for help are listed first when you run lantern-app kata recover without a cursor.")
     for uid, issue in issues.items():
         meta, signal = work_metadata(issue)
         progress = child_progress(issue)

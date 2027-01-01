@@ -1052,14 +1052,13 @@ class DesktopTests(unittest.TestCase):
             updated.reverse()
             last, output = page("--cursor", "19")
             self.assertEqual(last, list(range(9, 0, -1)))
-            self.assertIn("first page", output)
-            self.assertNotIn("more in Kata", output)
+            self.assertIn("9 open assignments shown, more in Kata", output)
             self.assertNotIn("--cursor", output)
 
             with patch.dict(created[26]["metadata"], {"work.attention": "needs-human"}):
                 first, output = page()
-                self.assertEqual(first, [26, 0, 28, 27, *range(25, 10, -1)])
-                self.assertIn("lantern-app kata recover --cursor 18", output)
+                self.assertEqual(first, [26, 0, 28, 27, *range(25, 9, -1)])
+                self.assertIn("lantern-app kata recover --cursor 19", output)
 
             for row in created[:21]:
                 row["metadata"]["work.attention"] = "needs-human"
@@ -1067,11 +1066,16 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(first, [*range(20, 1, -1), 28])
             self.assertIn("lantern-app kata recover --cursor 1", output)
             updated.reverse()
-            middle, output = page("--cursor", "1")
-            self.assertEqual(middle, list(range(27, 20, -1)))
-            self.assertIn("lantern-app kata recover --cursor 21", output)
-            last, output = page("--cursor", "21")
-            self.assertEqual(last, [1, 0])
+            last, output = page("--cursor", "1")
+            self.assertEqual(last, [*range(27, 20, -1), 1, 0])
+            self.assertIn("listed first when you run lantern-app kata recover without a cursor", output)
+            self.assertNotIn("--cursor", output)
+
+            created = created[:20]
+            for row in created[1:]:
+                row["metadata"].clear()
+            _, output = page()
+            self.assertNotIn("more in Kata", output)
             self.assertNotIn("--cursor", output)
             for args in (["--cursor"], ["--cursor", ""]):
                 self.assertIn("Usage:", self.kata("recover", *args, code=1))
