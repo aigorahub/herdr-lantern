@@ -134,26 +134,28 @@ new request from that actor. If `changed` is false, refresh and report it.
 
 ## Send a finished PR back for a fix
 
-After each PR review run `kata comment <ref> -m "Reviewed commit <full SHA>:
-<result>"`. Never edit an old one. Until a fix clears, this overrides steps 5 and
-6: don't merge or close, and a review keeps the `Fix requested` note and `stuck`.
-- Request: run `gh pr view <work.pr_url> --json
-  state,headRefName,headRefOid,isDraft`. Require an open PR and open issue,
-  claimed by this chat or unowned and claimed as in step 2. Else write nothing and
-  say so. Set `work.attention_msg` to `Fix requested, not sent, reviewed
-  <7-character SHA>: <reason>`, then `work.attention` to `stuck`. Keep any other
-  blocker. If a fix is noted, add only a new reason and set `send tried` back to
-  `not sent`. With no saved review write `unreviewed` and comment `Unreviewed head
-  <full SHA>`. If not a draft, ask before `gh pr ready <work.pr_url> --undo`.
+Before any write or send here, require this chat's live claim, or claim an unowned or
+expired issue as in step 2. Expiry alone is not step 4's lost claim: don't stop the
+agent. If the claim fails or someone else holds it, write and send nothing and say so.
+After each PR review run `kata comment <ref> -m "Reviewed commit <full SHA>: <result>"`.
+Never edit an old one. Until a fix clears, this overrides steps 5 and 6: don't merge
+or close, and keep the `Fix requested` note and `stuck`.
+- Request: run `gh pr view <PR> --json url,state,headRefName,headRefOid,isDraft`
+  and `kata list --status open --meta work.pr_url=<url> --limit 0 --json`. Require
+  an open PR and exactly one issue. Never create one. Set `work.attention_msg` to
+  `Fix requested, not sent, reviewed <7-character SHA>: <reason>`, then `work.attention`
+  to `stuck`. Keep any other blocker after it. Repeating the same request changes
+  nothing. Only a different reason is added and sets `send tried` back to `not sent`.
+  With no saved review write `unreviewed` and comment `Unreviewed head <full SHA>`.
+  If not a draft, ask before `gh pr ready <url> --undo`.
 - Send only when the user says so. Change `not sent` to `send tried`, then run
-  `"$LANTERN_DESKTOP_COMMAND" kata doctor <ref>`. Only on `agent: original, in
-  <terminal>.` and `hc get --json <terminal>` showing idle or done, run `hc send
-  --json <terminal> "<reason and PR URL>"` at once, once. If a check fails or hc
-  says `blocked`, `not_found` or `finished`, restore `not sent`. On any other
-  failure read the terminal and ask. Never resend unasked.
-- If not original, show the PR's branch, commit and checkout from `kwt pr list
-  --project <repo> --state all --json` or else `kwt list -g --json`. Call sessions
-  that only mention the PR "possible history". Start or resume nothing unasked.
-- Once the agent has worked on it and stopped, `pending` lists its new turn. Review
-  the current `work.pr_url` head. Clear only if it differs from the saved commit and
-  fixes every reason. If nothing else blocks set "PR open, awaiting merge" and `ok`.
+  `"$LANTERN_DESKTOP_COMMAND" kata doctor <ref>`. Only on `agent: original, in <terminal>.`
+  and `hc get --json <terminal>` showing idle or done, run `hc send --json <terminal>
+  "<reasons and PR URL>"` once. If a check fails or hc says `blocked`, `not_found` or
+  `finished`, restore `not sent`. On other failures read the terminal. Never resend unasked.
+- If not original, show branch and commit from `gh` and the checkout from `kwt list -g
+  --json`. Call sessions that only mention the PR "possible history". Start nothing.
+- Once the agent stops, `pending` lists its turn. If its pane moved and has no task, run
+  `task <pane> <ref>` and read `pending` again. Review the PR head. Clear only if it is
+  not the saved commit and fixes every reason. Then keep any other blocker, or set "PR
+  open, awaiting merge" and `ok`.
