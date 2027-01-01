@@ -270,6 +270,8 @@ the parent when all are done.
 When an assignment's pull request opens, the chat runs
 `lantern-app kata pr-open <ref> <url>` to save the link, mark the issue as
 awaiting merge and, once the agent finishes, record its review as not complete.
+It can't tell when a claim expired and another chat took it again under the same
+Kata name (kenn-io/kata#2638).
 
 After a restart, run `lantern-app kata recover` to list open assignments with
 their claims, what remains, pull requests and the next step for each. It only

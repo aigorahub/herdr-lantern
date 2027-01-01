@@ -507,7 +507,7 @@ def pr_open(state, ref, url, *, replace=False):
                 or not task.get("project_uid") or not task.get("issue_uid")
                 or not isinstance(task.get("registered_at"), str) or type(start.get("created_ms")) is not int
                 or field.parse_schedule_time(task["registered_at"]).timestamp() * 1000 < start["created_ms"]):
-            raise ValueError(f"The registration is incomplete, older than this chat or for another project. Run lantern-app kata doctor {ref}.")
+            raise ValueError(f"The registration is incomplete, older than this chat or for another project. Register the agent again from this chat with field-status task {pane} {ref}, then run pr-open again.")
         return pane, task
 
     pane, task = registration()
