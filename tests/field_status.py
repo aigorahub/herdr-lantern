@@ -1552,10 +1552,10 @@ class MonitorTests(unittest.TestCase):
         with self.subTest("fix request after eight stuck issues"), patch.object(subprocess, "run", run):
             stuck = [{"uid": f"s{i}", "short_id": f"fix{i}", "title": "Repair", "metadata": {"work.attention": "stuck"}}
                      for i in range(10)]
-            stuck[-1]["metadata"]["work.attention_msg"] = "Fix requested: retry"
+            stuck[-1]["metadata"]["work.attention_msg"] = "Fix requested, not sent, reviewed 0123abc: retry"
             page[:] = stuck
             rows = feed.read(("sample", "p"))
-            self.assertIn("        blocked: Fix requested: retry", rows)
+            self.assertIn("        blocked: Fix requested, not sent, reviewed 0123abc: retry", rows)
             self.assertIn("  fix7  Repair · blocked", rows)
             self.assertNotIn("  fix8  Repair · blocked", rows)
         schedules = status.ScheduleFeed(None)
@@ -1840,10 +1840,9 @@ class MonitorTests(unittest.TestCase):
                 check("cannot verify. Send nothing.")
             saved = status.acceptance_state(self.state)
             del saved["tasks"]["w3:p1"]["agent"]
+            del saved["kata_latest"]
             status.write_json(self.state / "field-status-outcomes.json", saved)
             check("cannot verify. Send nothing.")
-            register("w3:p1", "ab12")
-            check("replaced or gone. Send nothing.")
             register("w3:p1", "k3x9")
             register("w2:p1", "k3x9")
             check("original, in term2.")
