@@ -287,8 +287,8 @@ The chat labels the issue `lantern-coordinator-only` and is told to use the
 same launch when it retries or resumes the work.
 
 Run `lantern-app kata worker` in the worker’s folder to see which providers
-are supported there. Other providers, Linux and Windows are unavailable, and
-so is a Kata local profile. So are setups where a version manager’s shared
+are supported there. Other providers, Linux and Windows are unavailable.
+So are setups where a version manager’s shared
 launcher runs `kata`, `hc`, `herdr-app` or `herdr`. Lantern tells you why and
 leaves the work unstarted. Codex must already be allowed to run with its own
 sandbox off. Nothing the worker runs can start its own macOS sandbox, so for

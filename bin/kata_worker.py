@@ -30,15 +30,13 @@ def profile():
     if not uid:
         raise ValueError("No saved Kata project UID")
     kata = Kata.local(config["HELPER_KATA_PROJECT"], 5, uid)
-    selected = kata.selected
-    if selected["kind"] == "local_profile":
-        raise ValueError("unavailable with a Kata local profile")
-    daemons = kata.read("daemon", "status").get("daemons") or []
-    daemon = next((d for d in daemons if d.get("address") == selected.get("endpoint")), None)
-    if not daemon or not daemon.get("address") or not selected.get("home"):
+    status = kata.read("daemon", "status")
+    selected = status.get("selected") or {}
+    if selected.get("state") != "ready" or any(
+            not selected.get(key) or selected[key] != kata.selected.get(key) for key in ("home", "endpoint")):
         raise ValueError("Cannot identify the selected Kata daemon")
     home = Path(selected["home"]).resolve()
-    if not daemon.get("db_path") or home not in Path(daemon["db_path"]).resolve().parents:
+    if not kata.db_path or home not in Path(kata.db_path).resolve().parents:
         raise ValueError("Kata database is outside its home")
 
     params = []
@@ -50,7 +48,8 @@ def profile():
         params.extend(["-D", f"{key}={os.path.realpath(path)}"])
         return f'(param "{key}")'
 
-    rules.append(f"(deny file-read* file-write* (subpath {parameter(home)}))")
+    for folder in {home, Path(os.getenv("KATA_HOME") or Path.home() / ".kata").resolve()}:
+        rules.append(f"(deny file-read* file-write* (subpath {parameter(folder)}))")
     tools = {desktop.HC, desktop.APP}
     aliases = {"kata": "kata", "hc": "herdr-core", "herdr-app": "Herdr", "herdr": "Herdr"}
     for folder in os.get_exec_path():
@@ -70,25 +69,26 @@ def profile():
     # The control symlink may only appear after the sandbox starts.
     runtime = f"/private/tmp/codex-daemon-{os.getuid()}"
     rules.append(f"(deny network-outbound (remote unix-socket (subpath {parameter(runtime)})))")
-    address = daemon["address"]
-    url = urlsplit(address if "://" in address else "//" + address)
-    if url.scheme == "unix" and url.path.startswith("/"):
-        sockets.append(url.path)
-    elif not url.port:
-        raise ValueError("Cannot identify the Kata listener")
-    else:
-        rules.append(f'(deny network-outbound (remote ip "localhost:{url.port}"))')
-    pid = daemon.get("pid")
-    if type(pid) is not int or pid <= 0:
-        raise ValueError("Cannot identify the Kata daemon PID")
-    command = ["/usr/sbin/lsof", "-nP", "-a", "-p", str(pid), "-iTCP", "-sTCP:LISTEN", "-Fn"]
-    result = subprocess.run(command, capture_output=True, text=True, timeout=3)
-    if result.returncode and (result.returncode != 1 or result.stdout or result.stderr):
-        raise ValueError("lsof could not identify the Kata listeners")
-    for line in result.stdout.splitlines():
-        if line.startswith("n"):
-            port = int(line.rsplit(":", 1)[-1])
-            rules.append(f'(deny network-outbound (remote ip "localhost:{port}"))')
+    listeners = {(selected["endpoint"], selected.get("pid"))}
+    listeners.update((d.get("address", ""), d.get("pid")) for d in status.get("daemons") or [])
+    for address, pid in listeners:
+        url = urlsplit(address if "://" in address else "//" + address)
+        if url.scheme == "unix" and url.path.startswith("/"):
+            sockets.append(url.path)
+        elif not url.port:
+            raise ValueError("Cannot identify the Kata listener")
+        else:
+            rules.append(f'(deny network-outbound (remote ip "localhost:{url.port}"))')
+        if type(pid) is not int or pid <= 0:
+            raise ValueError("Cannot identify the Kata daemon PID")
+        command = ["/usr/sbin/lsof", "-nP", "-a", "-p", str(pid), "-iTCP", "-sTCP:LISTEN", "-Fn"]
+        result = subprocess.run(command, capture_output=True, text=True, timeout=3)
+        if result.returncode and (result.returncode != 1 or result.stdout or result.stderr):
+            raise ValueError("lsof could not identify the Kata listeners")
+        for line in result.stdout.splitlines():
+            if line.startswith("n"):
+                port = int(line.rsplit(":", 1)[-1])
+                rules.append(f'(deny network-outbound (remote ip "localhost:{port}"))')
     for path in sockets:
         if path:
             rules.append(f"(deny network-outbound (remote unix-socket (literal {parameter(path)})))")

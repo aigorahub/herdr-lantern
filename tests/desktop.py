@@ -442,15 +442,18 @@ class DesktopTests(unittest.TestCase):
     @unittest.skipUnless(sys.platform == "darwin", "requires macOS sandbox-exec")
     def test_kata_worker_isolates_descendants(self):
         with tempfile.TemporaryDirectory(dir="/tmp") as tmp, socket.socket(socket.AF_UNIX) as daemon, \
-                socket.socket(socket.AF_UNIX) as control, \
+                socket.socket(socket.AF_UNIX) as ordinary, socket.socket(socket.AF_UNIX) as control, \
                 socket.socket() as web, socket.socket(socket.AF_UNIX) as unrelated:
             root = Path(tmp).resolve()
             home = root / "tracker"
-            home.mkdir()
-            (home / "kata.db").write_text("private")
+            client = root / "client"
+            for folder in (home, client):
+                folder.mkdir()
+                (folder / "kata.db").write_text("private")
             (root / "helper.conf").write_text('HELPER_KATA_RUNTIME="lantern"\nHELPER_KATA_PROJECT="acme"\n'
                                               'HELPER_KATA_PROJECT_UID="one"\n')
             daemon.bind(str(root / "daemon"))
+            ordinary.bind(str(root / "ordinary"))
             web.bind(("127.0.0.1", 0))
             unrelated.bind(str(root / "other"))
             directory = root / ".codex" / "app-server-control"
@@ -459,19 +462,20 @@ class DesktopTests(unittest.TestCase):
             target.parent.mkdir()
             control.bind(str(target))
             (directory / "app-server-control.sock").symlink_to(target)
-            for listener in (daemon, web, control, unrelated):
+            for listener in (daemon, ordinary, web, control, unrelated):
                 listener.listen()
                 listener.setblocking(False)
             port = web.getsockname()[1]
             address = "unix://" + daemon.getsockname()
-            selected = dict(state="ready", source="local runtime", kind="local", home=str(home),
+            selected = dict(state="ready", source=".kata.local.toml", kind="local_profile", profile="work",
+                            home=str(home),
                             schema_version=65, binary_version="v0.28.0", endpoint=address, next_action="...")
             replies = {
-                "health": dict(ok=True, selected=selected),
+                "health": dict(ok=True, selected=selected, db_path=str(home / "kata.db")),
                 "projects": dict(project=dict(name="acme", active=True, uid="one")),
-                "daemon": dict(selected=selected, daemons=[
-                    dict(pid=os.getpid(), version="v0.28.0", address=address, web_url="https://tracker.example",
-                         db_path=str(home / "kata.db"), started_at="2026-12-20T12:00:00Z"),
+                "daemon": dict(selected=dict(selected, pid=os.getpid()), daemons=[
+                    dict(pid=os.getpid(), version="v0.28.0", address="unix://" + ordinary.getsockname(),
+                         db_path=str(client / "kata.db"), started_at="2026-12-20T12:00:00Z"),
                 ]),
             }
             tracker = root / "kata"
@@ -491,12 +495,13 @@ if sys.argv[1:] != ['review']:
     subprocess.run([sys.executable, __file__, 'review'], check=True)
 else:
     subprocess.run(['sh', '-c', 'kata search'])
-    try:
-        with open('tracker/kata.db') as db:
-            print(db.read())
-    except PermissionError:
-        pass
-    for addr in ('daemon', ('127.0.0.1', {port}), '.codex/app-server-control/app-server-control.sock', 'other'):
+    for path in ('tracker/kata.db', 'client/kata.db'):
+        try:
+            with open(path) as db:
+                print(db.read())
+        except PermissionError:
+            pass
+    for addr in ('daemon', 'ordinary', ('127.0.0.1', {port}), '.codex/app-server-control/app-server-control.sock', 'other'):
         with socket.socket(socket.AF_UNIX if isinstance(addr, str) else socket.AF_INET) as s:
             if s.connect_ex(addr) == 0:
                 print(addr)
@@ -505,7 +510,7 @@ else:
 """)
             worker.chmod(0o755)
             (root / "codex").symlink_to(worker)
-            env = dict(HOME=str(root), KATA_HOME=str(home), PATH=f"{root}:/usr/bin:/bin", OSC7577_TOKEN="inherited",
+            env = dict(HOME=str(root), KATA_HOME=str(client), PATH=f"{root}:/usr/bin:/bin", OSC7577_TOKEN="inherited",
                        LANTERN_CONFIG_DIR=str(root), LANTERN_DESKTOP_STATE_DIR=str(root))
             prefix = [sys.executable, desktop.__file__, "kata", "worker", "--"]
             support = subprocess.check_output(prefix[:-1], cwd=root, env=env, text=True, timeout=15)
@@ -520,7 +525,7 @@ else:
                 self.assertEqual((root / "calls").read_text().splitlines(), ["health", "projects", "daemon"], result.stdout)
                 self.assertEqual(result.stdout.splitlines(), ["other", "finished"])
                 unrelated.accept()[0].close()
-                for listener in (daemon, web, control):
+                for listener in (daemon, ordinary, web, control):
                     with self.assertRaises(BlockingIOError):
                         listener.accept()[0].close()
 
@@ -553,29 +558,47 @@ else:
                         execute.assert_not_called()
                         return
                     address = "unix://" + tmp + "/daemon"
-                    health.update(selected=dict(kind="local", state="ready", home=tmp, endpoint=address),
-                                  project=dict(name="acme", active=True, uid="one"),
-                                  daemons=[dict(address=address, pid=os.getpid(), db_path=tmp + "/kata.db")])
+                    selected = dict(kind="local", state="ready", home=tmp, endpoint=address)
+                    health.update(selected=selected, db_path=tmp + "/kata.db")
                     reply.stdout = json.dumps(health)
+                    project = subprocess.CompletedProcess([], 0, json.dumps(dict(
+                        kata_api_version=1, project=dict(name="acme", active=True, uid="one"))))
+                    status = dict(kata_api_version=1, selected=dict(selected, pid=os.getpid()),
+                                  daemons=[dict(address=address, pid=os.getpid(), db_path=health["db_path"])])
+                    report = subprocess.CompletedProcess([], 0, json.dumps(status))
+                    no_tcp = subprocess.CompletedProcess([], 1, "", "")
+                    for change in (dict(state="unhealthy"), dict(home=tmp + "/other"), dict(endpoint="unix:///other"),
+                                   dict(pid=0)):
+                        changed = dict(status, selected=dict(status["selected"], **change))
+                        with self.subTest(change=change), patch.object(subprocess, "run", side_effect=[
+                                reply, project, subprocess.CompletedProcess([], 0, json.dumps(changed)), no_tcp]):
+                            self.assertIn("daemon", self.kata("worker", "--", "claude", code=1))
+                    outside = dict(health, db_path=tmp + "/../other.db")
+                    with self.subTest("outside database"), patch.object(subprocess, "run", side_effect=[
+                            subprocess.CompletedProcess([], 0, json.dumps(outside)), project, report, no_tcp]):
+                        self.assertIn("outside", self.kata("worker", "--", "claude", code=1))
                     with self.subTest("lsof error"), patch.object(subprocess, "run", side_effect=[
-                            reply, reply, reply, subprocess.CompletedProcess([], 1, "", "failed")]):
+                            reply, project, report, subprocess.CompletedProcess([], 1, "", "failed")]):
                         self.assertIn("lsof", self.kata("worker", "--", "claude", code=1))
                     with self.subTest("sandbox rejects profile"), patch.object(shutil, "which", return_value="claude"), \
                             patch.object(subprocess, "run", side_effect=[
-                                reply, reply, reply, subprocess.CompletedProcess([], 1, "", ""),
+                                reply, project, report, no_tcp,
                                 subprocess.CompletedProcess([], 1)]) as run:
                         self.assertIn("claude: unavailable, sandbox", self.kata("worker"))
                         self.assertEqual(run.call_args.args[0][-1], "/usr/bin/true")
                     with self.subTest("shared launcher"), tempfile.TemporaryDirectory() as tools, \
-                            patch.dict(os.environ, PATH=tools):
+                            patch.dict(os.environ, PATH=tools), \
+                            patch.object(subprocess, "run", side_effect=[reply, project, report]):
                         (Path(tools) / "hc").symlink_to(sys.executable)
                         self.assertIn("hc", self.kata("worker", "--", "claude", code=1))
                     execute.assert_not_called()
                     with self.subTest("TCP endpoint missing from lsof"):
-                        health["selected"]["endpoint"] = health["daemons"][0]["address"] = "127.0.0.1:4321"
+                        selected["endpoint"] = status["selected"]["endpoint"] = "127.0.0.1:4321"
+                        status["daemons"][0]["address"] = selected["endpoint"]
+                        report.stdout = json.dumps(status)
                         reply.stdout = json.dumps(health)
                         with patch.object(subprocess, "run", side_effect=[
-                                reply, reply, reply, subprocess.CompletedProcess([], 1, "", "")]):
+                                reply, project, report, no_tcp]):
                             self.kata("worker", "--", "claude")
                         self.assertIn('(deny network-outbound (remote ip "localhost:4321"))', execute.call_args.args[1][-2])
 
