@@ -190,10 +190,11 @@ def job_checks(kata, catalog, state, target):
 
 def run_checks(kata, target):
     waiting = probe("runs", lambda: pending_reports(kata, target))
-    missed = probe("run history", lambda: runtime.missed_wake(kata, target, diagnostic=True) is not None)
-    if missed:
-        print("runs: a recent wake got no report. Check the chat and Field Status.")
-    elif waiting is False and missed is False:
+    warnings = probe("run history", lambda: runtime.alerts(kata, target, diagnostic=True))
+    if warnings:
+        for warning in warnings:
+            print(f"runs: {warning}. Check the chat and Field Status.")
+    elif waiting is False and warnings == []:
         print("runs: none awaiting a report")
     elif waiting is None:
         print("runs: indeterminate. Check the running observations.")

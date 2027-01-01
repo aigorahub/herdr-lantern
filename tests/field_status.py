@@ -3461,6 +3461,30 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(len(self.sent), 1)
         self.assertEqual(len(self.runs), 1)
 
+    def test_monitor_success_leaves_missed_reminder_visible_for_an_hour_after_settlement(self):
+        import kata_runtime
+        self.now = 1797256801
+        reminder = self.schedule(dict(kind="once", at="2026-12-14T14:00:00Z"))
+        self.read()
+        missed = next(iter(self.runs.values()))
+        self.assertEqual(missed["job_uid"], reminder["uid"])
+        self.now += 75 * 60
+        self.read()
+        missed = self.runs[missed["uid"]]
+        missed["job_name"] = reminder["name"]
+        self.assertEqual(missed["summary"]["message"], "reason: no_result")
+        monitor = next(reversed(self.runs.values()))
+        self.assertEqual(monitor["job_uid"], self.monitor["uid"])
+        kata_runtime.report(self.state, [monitor["uid"], "succeeded", "All work verified"])
+        self.cap["project_pause"] = {}
+        feed = status.ScheduleFeed(None)
+        self.now += 3599
+        self.read(feed)
+        self.assertIn("Check PRs at " + status.schedule_time(missed["created_at"]), "\n".join(feed.alerts))
+        self.now += 1
+        self.read(feed)
+        self.assertFalse(feed.alerts)
+
     def test_bad_history_rows_do_not_hide_a_missed_wake(self):
         self.read()
         self.now += 900
@@ -3474,14 +3498,23 @@ class MonitorTests(unittest.TestCase):
 
         def page(argv, **kwargs):
             if "--status=failed,succeeded" in argv:
-                return subprocess.CompletedProcess(argv, 0, json.dumps(dict(kata_api_version=1, runs=[*bad, missed])))
+                cursor, row = next(pages)
+                data = dict(kata_api_version=1, runs=[row], next_before_uid=str(cursor))
+                return subprocess.CompletedProcess(argv, 0, json.dumps(data))
             return self.command(argv, **kwargs)
 
-        feed = status.ScheduleFeed(None)
-        with patch.object(subprocess, "run", page):
-            rows = self.read(feed)
-        self.assertTrue(rows[-1].endswith(" failed"), rows)
-        self.assertIn("got no report", "\n".join(feed.alerts))
+        for match, last in ((True, missed), (False, bad[0])):
+            with self.subTest(match=match), patch.object(subprocess, "run", page):
+                pages = iter(enumerate([*bad, last], 1))
+                feed = status.ScheduleFeed(None)
+                rows = self.read(feed)
+                self.assertTrue(rows[-1].endswith(" failed"), rows)
+                alerts = "\n".join(feed.alerts)
+                if match:
+                    self.assertIn("got no report", alerts)
+                else:
+                    self.assertNotIn("got no report", alerts)
+                self.assertIn("history is incomplete", alerts)
 
     def test_executor_scans_keep_the_filter_on_every_page_and_ignore_foreign_runs(self):
         self.read()
