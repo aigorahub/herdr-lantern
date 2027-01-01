@@ -1171,12 +1171,13 @@ def attach_tool_helpers(field, timeout, feed=None, sections=REVIEW_SECTIONS):
         return
     agents = {a.get("terminal_id"): a for a in field.agents if a.get("agent") in ("claude", "codex")}
     leads = {(address, row["outcome_token"]): (agents[address], field.world.terminals[address])
-             for row in field.rows if row.get("task") and (address := row["terminal_id"]) in agents
+             for row in field.rows if (address := row["terminal_id"]) in agents
              and address in field.world.terminals and section_for(row, {}, field.home_pane_id) in sections}
     if not leads:
         return
     import tool_helpers
-    details = feed.lookup(leads, timeout) if feed else tool_helpers.read(leads, timeout)
+    details = feed.lookup(leads, timeout) if feed else tool_helpers.read(
+        leads, timeout, report_errors="DONE" not in sections)
     for row in field.rows:
         if detail := details.get((row["terminal_id"], row["outcome_token"])):
             row["tool_helpers"] = detail
@@ -1469,6 +1470,8 @@ def reap(state_dir: Path, binary: str, timeout: float, panes: list[str], yes: bo
     with state_lock(state_dir):
         field = live_field(state_dir, binary, timeout, datetime.now(timezone.utc))
         plan = reap_plan(field, notes(state_dir)["keep"])
+    candidates = [row for row, verdict, _ in plan if verdict == "close"]
+    attach_tool_helpers(field._replace(rows=candidates), timeout, sections=("DONE",))
     warning = machine_warning(field.rows)
     if warning:
         print(warning)
@@ -1483,15 +1486,16 @@ def reap(state_dir: Path, binary: str, timeout: float, panes: list[str], yes: bo
         pane = row["pane_id"]
         listed_panes.add(pane)
         label = f'{pane} {row["agent"]}'
-        if verdict == "skip":
+        if verdict == "skip" or (reason := row.get("tool_helpers")):
             print(f"skipped {pane if pane in requested else label}: {reason}")
         elif not yes or (requested and pane not in requested):
             hint = checkout_hint(row["cwd"], timeout, hints)
             print(f"would close {label}{hint}")
         else:
+            attach_tool_helpers(field._replace(rows=[row]), timeout, sections=("DONE",))
             with state_lock(state_dir):
                 try:
-                    reason = reap_candidate(state_dir, binary, timeout, row)
+                    reason = row.get("tool_helpers") or reap_candidate(state_dir, binary, timeout, row)
                 except (RuntimeError, OSError, ValueError, KeyError, TypeError, IndexError,
                         subprocess.SubprocessError) as exc:
                     print(f"failed {label}: {exc}")
@@ -1501,7 +1505,7 @@ def reap(state_dir: Path, binary: str, timeout: float, panes: list[str], yes: bo
     for pane in requested:
         if pane not in listed_panes:
             print(f"skipped {pane}: not found")
-    if not any(verdict == "close" for _, verdict, _ in plan):
+    if all(row.get("tool_helpers") for row in candidates):
         print("nothing to close")
     return int(failed)
 

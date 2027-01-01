@@ -141,9 +141,9 @@ waiting for input holds Complete until it stops. Check helpers with unclear
 status or missing parents before closing the assignment.
 
 Both views flag direct helpers with no recorded finish and show their latest
-activity. AgentsView must be reachable on this machine without sign-in or
-the line says it couldn't check. Complete checks again, but these helpers
-never hold Complete.
+activity. Without AgentsView there is no line. If it's installed but
+unreachable or requires sign-in, the line says it couldn't check.
+Complete checks again, but these helpers never hold Complete.
 This covers Claude leads matched by process ID, Codex resumed by UUID and
 bridged Claude or Codex leads with a session ID. Fresh Codex sessions and
 other tools aren't covered. Field Status updates this check once a minute.

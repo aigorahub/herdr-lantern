@@ -555,7 +555,7 @@ class FieldStatusTests(unittest.TestCase):
             rows = status.rows_for(*status.snapshot(str(desktop.READER), 2))
         self.assertEqual([(row["terminal_id"], row["agent"]) for row in rows], [("t1", "claude")])
 
-    def helper_review(self, helpers, *, claude=False):
+    def helper_review(self, helpers, *, claude=False, tasked=True):
         import desktop
 
         root = tempfile.TemporaryDirectory()
@@ -580,8 +580,10 @@ class FieldStatusTests(unittest.TestCase):
             missing = patch.object(desktop, "tool", side_effect=lambda name: name)
             missing.start()
             self.addCleanup(missing.stop)
-        status.write_json(state / "field-status-outcomes.json",
-                          dict(tasks={"p1": dict(id="lead"), "p4": dict(id="other")}, outcomes={}))
+        tasks = {"p4": dict(id="other")}
+        if tasked:
+            tasks["p1"] = dict(id="lead")
+        status.write_json(state / "field-status-outcomes.json", dict(tasks=tasks, outcomes={}))
 
         def run(*args, code=0):
             view = desktop.snapshot(inventory, terminals, {})
@@ -641,6 +643,11 @@ class FieldStatusTests(unittest.TestCase):
                                   dict(child, relationship_type="fork")])
         item, = json.loads(run("pending", code=3)[0])
         warning = "Check 1 helper inside Claude: no finish recorded, last active Jun 01 14:02 ET"
+        untasked = self.helper_review({}, claude=True, tasked=False)
+        with patch("desktop.tool", side_effect=lambda name: name), patch("desktop.run", side_effect=AssertionError):
+            self.assertNotIn("helpers", json.loads(run("pending", code=3)[0])[0])
+        self.assertEqual(json.loads(untasked("pending", code=3)[0])[0].get("helpers"), warning)
+        self.assertIn(warning, " ".join(untasked("refresh", code=3)[0].split()))
         self.assertEqual(item.get("helpers"), warning)
         self.assertIn(warning, " ".join(run("refresh", code=3)[0].split()))
         child["termination_status"] = "awaiting_user"
@@ -672,6 +679,7 @@ class FieldStatusTests(unittest.TestCase):
             (dict(claude, legacy_binary="bridge", agent_session=dict(kind="path", value=ident)), {}, None),
             (codex, dict(argv=["codex", "resume", ident]), ident),
             (codex, dict(argv=["codex", "--dangerously-bypass-approvals-and-sandbox", "resume", ident]), ident),
+            (codex, dict(argv=["codex", "resume", "--cd", "work", ident, "0" * 8 + ident[8:]]), ident),
             (codex, dict(argv=["codex", "resume", "--last"]), None),
             (codex, dict(argv=["codex", "please resume " + ident]), None),
         ):
@@ -4417,8 +4425,10 @@ class ReapTests(unittest.TestCase):
             closes = []
             inventory_reads = 0
 
-            def external(argv, timeout=15):
+            def external(argv, timeout=15, env=None):
                 nonlocal inventory_reads
+                if argv[0] == "fake-agentsview":
+                    return json.dumps(dict(id=argv[3], web_url="http://localhost/sessions/test"))
                 if argv == [desktop.APP, "ls"]:
                     layout = inventory()
                     inventory_reads += 1
@@ -4449,6 +4459,7 @@ class ReapTests(unittest.TestCase):
                 return self.run_cli(argv)
 
             with patch.object(desktop, "reads", return_value=True), patch.object(desktop, "read_world", snapshot), \
+                    patch.object(desktop, "tool", side_effect=lambda name: name) as tool, \
                     patch.object(desktop, "run", external), ExitStack() as processes:
                 if scenario == "wrapper" or scenario.startswith("npm"):
                     child = {"wrapper": "codex", "npm-other": "worker"}.get(scenario, "/opt/vendor/codex")
@@ -4463,6 +4474,12 @@ class ReapTests(unittest.TestCase):
                         desktop, "process_argv", side_effect=lambda pid: child_args if pid == 200 else None))
                 for pane in panes:
                     self.reviewed(run, state, pane, "complete")
+                if scenario.startswith("inside"):
+                    tool.side_effect = lambda name: "fake-" + name
+                    terminals["t1"]["foreground"]["argv"] += ["resume", "12345678-1234-1234-1234-123456789abc"]
+                    child = [dict(relationship_type="subagent")]
+                    replies = {"inside": [child], "inside-late": [[], child], "inside-down": [OSError, OSError]}
+                    processes.enter_context(patch("tool_helpers.quota_read", side_effect=replies[scenario]))
                 if scenario == "pending":
                     with patch.object(status.time, "monotonic", side_effect=count(step=0.25)), \
                             patch.object(status.time, "sleep"):
@@ -4516,6 +4533,9 @@ class ReapTests(unittest.TestCase):
     def test_reap_desktop_closes_with_pane_close_and_protects_home_children_and_bridges(self):
         cases = (
             ("direct", 0, ["target"], "closed target "),
+            ("inside", 0, [], "skipped target codex: Check 1 helper inside Codex"),
+            ("inside-late", 0, [], "skipped target codex: Check 1 helper inside Codex"),
+            ("inside-down", 0, ["target"], "closed target "),
             ("wrapper", 0, ["target"], "closed target "),
             ("npm", 0, ["target"], "closed target "),
             ("npm-alone", 0, [], "foreground is not the agent"),
@@ -4531,7 +4551,7 @@ class ReapTests(unittest.TestCase):
         )
         for scenario, code, expected_closes, phrase in cases:
             with self.subTest(scenario=scenario):
-                reply, closes = self.desktop_reap(scenario, ("reap", "--yes"))
+                reply, closes = self.desktop_reap(scenario, ("reap",) if scenario == "inside" else ("reap", "--yes"))
                 self.assertEqual(reply.returncode, code, reply.stderr)
                 self.assertEqual(closes, expected_closes)
                 self.assertIn(phrase, reply.stdout)

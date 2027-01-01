@@ -25,10 +25,9 @@ def parent_session(agent, terminal, claude_sessions):
         if not argv or not launcher and field.executable(argv[0]) != "codex":
             return None
         args = argv[2:] if launcher else argv[1:]
-        if "resume" in args[:-1]:
-            session = args[args.index("resume") + 1]
-            if re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", session):
-                return session
+        if "resume" in args:
+            uuid = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
+            return next((arg for arg in args[args.index("resume") + 1:] if re.fullmatch(uuid, arg)), None)
 
 
 def activity(parent, tool, program, deadline):
@@ -51,7 +50,7 @@ def activity(parent, tool, program, deadline):
         return f"Check {field.helper_label(pending)} inside {tool}: no finish recorded, {when}"
 
 
-def read(leads, timeout):
+def read(leads, timeout, *, report_errors=True):
     deadline = time.monotonic() + timeout
     program = desktop.tool("agentsview")
     if program == "agentsview":
@@ -77,5 +76,6 @@ def read(leads, timeout):
                 results[key] = activity(session, tool, program, deadline)
         except (RuntimeError, OSError, subprocess.TimeoutExpired, ValueError, TypeError, LookupError,
                 AttributeError, OverflowError):
-            results[key] = f"Couldn't check for helpers inside {tool}"
+            if report_errors:
+                results[key] = f"Couldn't check for helpers inside {tool}"
     return results
