@@ -237,15 +237,15 @@ pending or refresh means a review is pending. Never use note done to accept
 work. Use the readout's own usage collection. Do not
 run extra model turns to measure plan limits. Never print credentials.
 
-To save a user's review while a native agent still works, run `outcome` with
-`--when-stopped --commit <full 40-character lowercase SHA>` instead of
-`--token`. An agent's report alone is never a review. Run `pending` on each
-monitor wake. With no monitor, repeat `hc wait <terminal>` while it returns
-`ended: false`, then run `pending`. When it returns the saved `review`, reread
-the output and the PR head or checkout `HEAD`. Record with the fresh token
-and the commit you just read, never the saved one copied back. Ask the user
-to review again if it says `recheck`, the commit changed, or the pane is not
-listed and `hc get` shows the agent is gone.
+To save a user's review while a native agent works, run `outcome` with
+`--when-stopped --commit <full lowercase SHA>` instead of `--token`. An
+agent's report alone is never a review. Run `pending` on each monitor wake.
+Without one, repeat `hc wait <terminal>` while it returns `ended: false`,
+then `pending`. When it returns the `review`, reread the output and the PR
+head or checkout `HEAD`. Record with the fresh token and the commit you just
+read, never the saved one. Ask the user to review again if it says `recheck`,
+the commit changed, or it's gone and `refresh` notes the agent closed. Once
+settled, run `note important clear review-<task>`.
 
 Keep Lantern first in the app. Keep its home session open. Ask only when a
 target is ambiguous or a real destructive decision needs the user. Use plain,

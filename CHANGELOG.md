@@ -8,8 +8,8 @@ All notable changes to Lantern, by Elves are documented here.
 
 - In the desktop app, you can ask Lantern to record a review while the agent is
   still working. Field Status shows "Waiting for agent to stop", and Lantern
-  records the review once that run stops. If the commit or run changed, it asks
-  you to review again (#223).
+  records the review once that run finishes. If the agent is blocked or closes,
+  or the commit or run changed, it asks you to review again (#223).
 
 ## [0.24.0] - 2026-12-30
 

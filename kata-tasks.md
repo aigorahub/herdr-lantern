@@ -62,7 +62,8 @@ fails, report it and start nothing. A local work key never starts work.
    Otherwise name the next steps in what remains. A step that needs its own
    agent, claim or evidence is a child issue.
    While a saved review waits, write no review note and keep the monitor.
-   Repeat step 4 before recording it.
+   Repeat step 4 before recording it. If the claim is lost or can't be
+   verified, don't run `outcome`. Report it and ask the user to review again.
 6. For an open PR record incomplete first. Then run `kata label add <ref>
    needs-review` and set what remains to "PR open, awaiting merge". Keep the
    turn token for later review. Only Complete closes an assignment issue.

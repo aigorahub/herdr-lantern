@@ -535,9 +535,13 @@ Herdr 0.7.5 minimum.
 In the desktop app, you can ask Lantern to save a review while a native agent is
 still working. It runs `outcome` with `--when-stopped --commit <sha>` instead of
 `--token`, using the full 40-character lowercase SHA. Field Status shows “Waiting
-for agent to stop” and keeps the review on this machine. Once that turn ends,
-`pending` returns the review with a fresh token. Lantern rechecks the commit before
-recording it. If the commit or run changed, Field Status asks you to review again.
+for agent to stop” and keeps the review on this machine. Once that turn ends as
+done or idle, `pending` returns the review with a fresh token. Lantern rechecks the
+commit before recording it. If the agent stopped blocked or with an error, or the
+commit or run changed, Field Status asks you to review again. If the agent closes
+first, Field Status drops the review and leaves an Important note, `review-<task>`.
+Lantern asks you about it, then clears it with `note important clear review-<task>`
+once it's settled.
 
 Plan Usage includes plans with an open agent tab anywhere on this Herdr
 server. Idle and Done tabs count. Tabs hidden from Field Status still count.
