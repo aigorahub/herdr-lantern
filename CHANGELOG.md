@@ -4,6 +4,11 @@ All notable changes to Lantern, by Elves are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- `lantern-app run -- <command>` can queue one user account's builds, tests and
+  linters by the slot count and CPU limit in `limits.json`. Off by default.
+
 ## [0.24.0] - 2026-12-30
 
 ### Added

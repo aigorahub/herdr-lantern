@@ -513,6 +513,30 @@ warn once on stderr when the one-minute load exceeds `LANTERN_LOAD_WARN` times
 the CPU count. The guard is off by default, checks only local load, and gives
 up after a few seconds with the launch's output and exit code unchanged.
 
+**Queue builds, tests and linters.** To limit heavy commands for one user
+account, in all its workspaces, create
+`~/.config/herdr/plugins/config/aigora.lantern/limits.json`:
+
+```json
+{"slots": 4, "cpu_percent": 50}
+```
+
+Then run `lantern-app run -- go test ./...`. With these numbers, up to four
+commands run at once. The first in line starts when a slot is free and the
+whole machine's CPU use is below 50%. The first reading takes about two seconds.
+Waiting commands say why on stderr. Edit the file to change the limits, or
+delete it to turn them off. Running commands keep going.
+
+Only commands started this way count. Start a new desktop chat so it tells
+agents to use the queue. On Linux, run `lantern-app run` outside sandboxes
+with their own process list, such as Codex's or Claude Code's. Other
+sandboxes need write access to
+`~/.local/state/herdr/plugins/aigora.lantern/limit/`. For other agents,
+including legacy plugin chats, paste this line into `AGENTS.md` with the
+full path to your launcher:
+
+> Run builds, tests and linters as `lantern-app run -- <command>` with a long timeout because they may wait. Do not use it for servers or watchers.
+
 Register each new assignment with `field-status task <pane-id> <task-id>`. Run
 `field-status pending` to get JSON with the current task and token. Inspect the
 output and record the review:
