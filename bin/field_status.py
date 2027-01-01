@@ -1317,7 +1317,8 @@ def reap_candidate(state_dir: Path, binary: str, timeout: float, listed: dict) -
     row = next((row for row, verdict, _ in reap_plan(current, notes(state_dir)["keep"])
                 if row["pane_id"] == pane and verdict == "close"
                 and row["outcome_token"] == listed["outcome_token"]), None)
-    if row is None:
+    # A new review can replace the verified close without changing the stopped turn.
+    if row is None or ("closed_at" in listed["outcome"] and row["outcome"] != listed["outcome"]):
         return "changed since listing"
     if not foreground_matches(current, binary, pane, timeout):
         return "foreground is not the agent"
@@ -1355,10 +1356,35 @@ def checkout_hint(cwd: object, timeout: float, hints: dict[str, str]) -> str:
     return hints[cwd]
 
 
+def reap_close_reason(state_dir: Path, binary: str, task: dict, outcome: dict, timeout: float) -> str:
+    import kata_runtime
+
+    unverified = "Could not verify close"
+    try:
+        project = kata_runtime.task_project(state_dir, binary, task)
+        if not project:
+            return ""
+        kata = kata_runtime.Kata.local(project, timeout)
+        reply = kata_runtime.tracked_issue(kata, task["id"], task["project_uid"])
+        issue = reply["issue"]
+        if issue["uid"] != task["issue_uid"]:
+            return unverified
+        if issue["status"] == "open":
+            return "Reopened in Kata"
+        if (issue["status"] != "closed" or issue["closed_reason"] != "done"
+                or parse_schedule_time(issue["closed_at"]) != parse_schedule_time(outcome["closed_at"])):
+            return unverified
+        kata_runtime.require_close_proof(reply.get("close_evidence"), outcome["evidence"])
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
+        return unverified
+    return ""
+
+
 def reap(state_dir: Path, binary: str, timeout: float, panes: list[str], yes: bool) -> int:
     with state_lock(state_dir):
         field = live_field(state_dir, binary, timeout, datetime.now(timezone.utc))
         plan = reap_plan(field, notes(state_dir)["keep"])
+        tasks = acceptance_state(state_dir)["tasks"]
     warning = machine_warning(field.rows)
     if warning:
         print(warning)
@@ -1369,13 +1395,19 @@ def reap(state_dir: Path, binary: str, timeout: float, panes: list[str], yes: bo
     hints = {}
     listed_panes = set()
     failed = False
+    eligible = False
     for row, verdict, reason in plan:
         pane = row["pane_id"]
         listed_panes.add(pane)
         label = f'{pane} {row["agent"]}'
-        if verdict == "skip":
+        task = tasks.get(pane, {})
+        if verdict == "close" and task.get("project"):
+            reason = reap_close_reason(state_dir, binary, task, row["outcome"], timeout)
+        if reason:
             print(f"skipped {pane if pane in requested else label}: {reason}")
-        elif not yes or (requested and pane not in requested):
+            continue
+        eligible = True
+        if not yes or (requested and pane not in requested):
             hint = checkout_hint(row["cwd"], timeout, hints)
             print(f"would close {label}{hint}")
         else:
@@ -1391,7 +1423,7 @@ def reap(state_dir: Path, binary: str, timeout: float, panes: list[str], yes: bo
     for pane in requested:
         if pane not in listed_panes:
             print(f"skipped {pane}: not found")
-    if not any(verdict == "close" for _, verdict, _ in plan):
+    if not eligible:
         print("nothing to close")
     return int(failed)
 

@@ -4,6 +4,11 @@ All notable changes to Lantern, by Elves are documented here.
 
 ## [Unreleased]
 
+### Fixed
+
+- Cleanup now skips helpers if their Kata issue reopened or Lantern can’t
+  verify the original close, both at preview and when you confirm.
+
 ## [0.24.0] - 2026-12-30
 
 ### Added

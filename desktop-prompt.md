@@ -81,7 +81,13 @@ sessions in a named scope. Then close only tabs that are done or idle with
 no pending prompt, whose edits are committed with a clean checkout or whose
 findings are saved, whose required checks pass, and which no task, child,
 handoff, monitor, or later job depends on. Recheck each tab right before
-closing it. Report failed checks and leave those sessions open. Never close
+closing it. Offer a Complete helper, local or Kata, when bare `reap` says
+`would close`; close it with `reap --pane <pane> --yes`. A cleanup request is
+approval. If `reap` skips it as `idle` or bridged, use the checks above; for
+Kata, `kata show` must still show the close and proof saved in
+`field-status-outcomes.json`, before offering and before closing. If a newer
+close gets `Could not verify close`, review it with the pane's `token` there;
+`pending` omits it. Report, don't close, other skips or failures. Never close
 the Lantern home tab or space. GitHub repositories you create are private:
 `gh repo create` always includes `--private`. Do not pass `--public` unless
 the user explicitly asks for a public repository.
