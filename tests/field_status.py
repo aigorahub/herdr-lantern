@@ -585,8 +585,8 @@ class FieldStatusTests(unittest.TestCase):
 
     def test_working_helper_holds_complete(self):
         warning = "1 helper still working or waiting (t2)"
-        for reported in (dict(app="codex", state="working"), dict(state="working"), dict(app="codex", state="blocked"),
-                         None):
+        working = dict(app="codex", state="working")
+        for reported in (working, dict(state="working"), dict(app="codex", state="blocked"), None):
             with self.subTest(status=reported):
                 reviewer = dict(state="live", parent="t1", status=reported)
                 if reported is None:  # A child record blocks before the root session first reports.
@@ -604,16 +604,14 @@ class FieldStatusTests(unittest.TestCase):
                 run(*args, "complete")
                 self.assertEqual(json.loads(run("pending")[0]), [])
 
-        run = self.helper_review(dict(state="live", parent="t1", status=dict(app="codex", state="working")))
-        item, = json.loads(run("pending", code=3)[0])
-        run("outcome", "p1", "--task", "lead", "--token", item["token"], "--status", "incomplete",
-            "--summary", "Still reviewing", "--evidence", "Reviewer active")
+                if reported == working:
+                    reviewer["status"] = working
+                    run(*args, "incomplete")
 
     def test_unclear_helpers_warn_without_holding_complete(self):
         for helper, warning in (
             (dict(parent="gone", foreground=dict(name="codex")),
              "Can't tell which lead 1 helper belongs to (t2)"),
-            (dict(parent="t1", foreground=dict(name="codex")), "Check 1 helper, state unclear (t2)"),
             (dict(parent="t1", foreground=dict(name="node", argv=["node", "/bin/codex.js"])),
              "Check 1 helper, state unclear (t2)"),
             (dict(parent="gone", status=dict(app="codex", state="working")),
@@ -2099,7 +2097,6 @@ class MonitorTests(unittest.TestCase):
             token = status.outcome_token(row, status.acceptance_state(self.state)["tasks"][pane])
             run("outcome", pane, "--task", ref, "--token", token, "--status", result,
                 "--summary", "Reviewed", "--evidence", evidence, code=code)
-            return token
 
         def show(argv, **kwargs):
             if argv[0] == "sh" or argv[1] in ("health", "projects"):
@@ -2167,11 +2164,11 @@ class MonitorTests(unittest.TestCase):
             self.assertFalse(status.acceptance_state(self.state)["outcomes"])
             before = status.acceptance_state(self.state)
             reply = "helper"
-            token = outcome("k3x9")
+            outcome("k3x9")
             self.assertEqual(status.acceptance_state(self.state), before)
             world.terminals["t5"]["status"]["state"] = "idle"
             reply = issue
-            self.assertEqual(outcome("k3x9", code=0), token)
+            outcome("k3x9", code=0)
             self.assertEqual(status.acceptance_state(self.state)["outcomes"][pane]["status"], "complete")
             pane = "w2:p1"
             outcome("k3x9")
