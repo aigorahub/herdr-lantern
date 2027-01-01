@@ -14,6 +14,7 @@ import sys
 import uuid
 
 import field_status as field
+import machine_limit
 import usage_runtime as runtime
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -201,7 +202,9 @@ def main() -> int:
             raise ValueError("Cannot verify the source session on this Herdr version")
         if not isinstance(cwd, str) or not cwd:
             raise ValueError("Source workspace has no working directory")
-        # The source may have resumed while the route catalog was loading.
+        if b'"agents"' in machine_limit.configured_limits():
+            machine_limit.run(["--herdr", binary, "--pane", ""], "start")
+        # The source may have resumed while waiting for a place or loading the catalog.
         if identity(*target(binary, args.pane)) != source:
             raise ValueError("Source session changed; inspect the source limit again")
         slug = "continue-" + uuid.uuid4().hex[:10]

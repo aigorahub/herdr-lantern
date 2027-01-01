@@ -144,6 +144,10 @@ class FieldStatusTests(unittest.TestCase):
                 lines = status.refresh(state_dir, "herdr", 1, NOW, False).splitlines()
                 self.assertIn("2 of 2 working or starting (1 behind). Heavy commands 1 of 4", lines[2])
 
+                os.environ["COLUMNS"] = "60"
+                narrow = status.refresh(state_dir, "herdr", 1, NOW, False).splitlines()
+                self.assertEqual(" ".join(narrow[2:4]), lines[2])
+
             os.environ["LANTERN_DONE_WARN"] = "0"
             lines = status.refresh(state_dir, "herdr", 1, NOW, False).splitlines()
             self.assertEqual(lines[1], "")

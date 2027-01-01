@@ -615,8 +615,7 @@ def render(rows: list[dict], note_data: dict, now: datetime, colors: bool = True
     warning_text = clean(warning, 240)
     if warning_text:
         lines.append(color(fit(warning_text, width), "red", colors))
-    if start_wait:
-        lines.append(color(fit(clean(start_wait, 240), columns), "yellow", colors))
+    lines.extend(color(line, "yellow", colors) for line in wrap_cells(clean(start_wait, 240), columns))
     lines.append("")
     important = dict(note_data.get("important", {}))
     important.update(enumerate(alerts))

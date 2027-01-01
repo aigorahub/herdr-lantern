@@ -230,18 +230,21 @@ sys.exit(desktop.main())
 
         working("busy")
         task = "two words\nnext line"
-        script = 'import pathlib,sys,os; pathlib.Path(os.environ["HC_TERMINAL_ID"]).write_text(sys.argv[1])'
+        redirected = self.home / "redirected"
+        redirected.mkdir()
+        script = ('import pathlib,sys,os; '
+                  'pathlib.Path(os.environ["HOME"], os.environ["HC_TERMINAL_ID"]).write_text(sys.argv[1])')
         processes = []
         for address in ("first", "second"):
             proc = subprocess.Popen(self.driver[:2] + ["start", "--", sys.executable, "-c", script, task],
-                                    cwd=self.home, env=dict(self.env, HC_TERMINAL_ID=address))
+                                    env=dict(self.env, HOME=str(redirected), HC_TERMINAL_ID=address))
             processes.append(proc)
             self.addCleanup(proc.wait, 3)
             self.addCleanup(proc.kill)
 
         def one_started():
             for _ in range(100):
-                started = [a for a in ("first", "second") if (self.home / a).exists()]
+                started = [a for a in ("first", "second") if (redirected / a).exists()]
                 waiting = desktop.field.read_json(self.queue, {}).get("starts", [])
                 if started and waiting and "2 of 2" in waiting[0]["reason"]:
                     self.assertEqual(len(started), 1)
@@ -257,11 +260,11 @@ sys.exit(desktop.main())
         for proc in processes:
             self.assertEqual(proc.wait(3), 0)
         for name in ("first", "second"):
-            self.assertEqual((self.home / name).read_text(), task)
+            self.assertEqual((redirected / name).read_text(), task)
 
     def test_start_waits_for_inventory_cpu_and_expiry(self):
         limit = desktop.machine_limit
-        self.settings.write_text('{"agents":3,"cpu_percent":50}')
+        self.settings.write_text('{"agents":4,"cpu_percent":50}')
         subprocess.run(self.driver + [sys.executable, "-V"], env=self.env, check=True, timeout=3)
         self.assertFalse(self.queue.exists())
         binary = str(self.home / "legacy" / "herdr")
@@ -269,7 +272,9 @@ sys.exit(desktop.main())
         helper = dict(address="helper", state="live", status=dict(app="pi", state="working"))
         terminals = [helper, dict(helper, address="remote", machine="other"), dict(helper, address="caller"),
                      dict(helper, address="bridge", foreground=bridge)]
-        (self.home / "home.json").touch()
+        state = self.home / ".local/state/herdr/plugins/aigora.lantern/desktop"
+        state.mkdir(parents=True)
+        (state / "home.json").touch()
         now = [0]
         reasons = []
 
@@ -277,7 +282,7 @@ sys.exit(desktop.main())
             reasons.append(limit.start_status())
             now[0] = next(ticks)
 
-        ticks = iter([2, 4, 63, 64, 66])
+        ticks = iter([2, 4, 6, 65, 67])
         clock = SimpleNamespace(time=lambda: now[0], sleep=advance)
 
         def inventory(server, item, timeout):
@@ -286,17 +291,19 @@ sys.exit(desktop.main())
             return [{"tab_id": "t", "agent_status": "working"}] if item == "tab" else [{"tab_id": "t"}]
 
         with patch.object(limit, "account_home", return_value=self.home), patch.object(limit, "time", clock), \
-                patch.dict(os.environ, HC_TERMINAL_ID="caller", LANTERN_DESKTOP_STATE_DIR=str(self.home)), \
-                patch.object(desktop, "core", side_effect=[RuntimeError(), *[dict(terminals=terminals)] * 6]), \
+                patch.dict(os.environ, HC_TERMINAL_ID="caller", HOME=str(self.home / "other")), \
+                patch.object(desktop, "HC", sys.executable), \
+                patch.object(desktop, "core_calls", side_effect=[RuntimeError(), *[[dict(terminals=terminals)]] * 3]), \
                 patch.object(limit, "herdr_list", side_effect=inventory), \
                 patch.object(limit, "counters", side_effect=[(0, 0), (50, 100), (150, 200), (250, 300),
                                                             (350, 400), (450, 500)]):
+            os.environ.pop("LANTERN_DESKTOP_STATE_DIR", None)
             for pane in ("a", "b"):
                 limit.run(["--herdr", binary, "--pane", pane], "start")
-        self.assertEqual(now[0], 66)
-        self.assertIn("can't count", reasons[0])
+        self.assertIn("4 of 4", reasons[-2])
+        self.assertEqual(now[0], 67)
+        self.assertIn("can't count", reasons[2])
         self.assertTrue(any("50%" in reason for reason in reasons))
-        self.assertIn("3 of 3", reasons[-2])
         self.assertIn("CPU reading", reasons[-1])
 
     def check_apple_launcher(self):
@@ -1336,16 +1343,17 @@ class DesktopTests(unittest.TestCase):
                     patch.object(desktop.os, "chdir"), patch.object(desktop.os, "execv") as execute:
                 tasks = (desktop.ROOT / "kata-tasks.md").read_text(encoding="utf-8")
                 os.environ.pop("KATA_CLOSE_TRANSCRIPT_ENABLED", None)
-                for project in ("", "example-project"):
+                for limits in ('', '{', '{"slots":1}', '{"agents":2}', '{"slots":1,"agents":2}'):
+                    project = "example-project" if limits else ""
                     os.environ.pop("LANTERN_CONFIG_DIR", None)
                     (config / "helper.conf").write_bytes(
                         f'HELPER_KATA_PROJECT="{project}"\n'.encode() if project else b"")
                     if project:
-                        (config / "limits.json").write_text("{")
+                        (config / "limits.json").write_text(limits)
                     desktop.chat()
                     prompt = execute.call_args.args[1][1]
-                    self.assertEqual(f"'{desktop.launcher('lantern-app')}' run --" in prompt, bool(project))
-                    self.assertEqual(json.dumps(desktop.desktop_launch("start", "--")) in prompt, bool(project))
+                    self.assertEqual(f"'{desktop.launcher('lantern-app')}' run --" in prompt, "slots" in limits)
+                    self.assertEqual(json.dumps(desktop.desktop_launch("start", "--")) in prompt, "agents" in limits)
                     self.assertNotIn(tasks, prompt)
                     for step in ("--if-unowned --ttl 2h", "--parent <parent>"):
                         self.assertNotIn(step, prompt)

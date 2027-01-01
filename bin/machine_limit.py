@@ -30,6 +30,12 @@ def settings_path() -> Path:
     return account_home() / ".config/herdr/plugins/config/aigora.lantern/limits.json"
 
 
+def configured_limits() -> bytes:
+    with suppress(OSError):
+        return settings_path().read_bytes()
+    return b""
+
+
 def queue_path() -> Path:
     return account_home() / ".local/state/herdr/plugins/aigora.lantern/limit/queue.json"
 
@@ -120,8 +126,9 @@ def working_agents(binary: str) -> set[str]:
     working = set()
     binaries = {binary} if binary else set()
     # Connecting to a missing core would start it for legacy-only users.
-    if not binary or (desktop.state_path() / "home.json").exists():
-        terminals = desktop.core("terminal.list")["terminals"]
+    home = account_home()
+    if not binary or ((desktop.state_path(home) / "home.json").exists() and shutil.which(desktop.HC)):
+        terminals = desktop.core_calls([("terminal.list", {})], env=dict(os.environ, HOME=str(home)))[0]["terminals"]
         if not isinstance(terminals, list):
             raise ValueError("Invalid terminal list")
         for terminal in terminals:
@@ -132,14 +139,13 @@ def working_agents(binary: str) -> set[str]:
                 binaries.add(os.path.realpath(bridge[0]))
             elif status.get("app") and status.get("state") == "working":
                 working.add(desktop.inventory_id(terminal, "address"))
-    working.discard(os.getenv("HC_TERMINAL_ID"))
+    if not binary:
+        working.discard(os.getenv("HC_TERMINAL_ID"))
     for server in binaries:
         tabs, agents = (herdr_list(server, item, 5) for item in ("tab", "agent"))
         for row in rows_for(tabs, agents, []):
             if row["raw_status"] == "working":
                 working.add(server + ":" + (row["pane_id"] or row["tab_id"]))
-    if binary and (caller := os.getenv("HERDR_PANE_ID")):
-        working.discard(binary + ":" + caller)
     return working
 
 
@@ -151,11 +157,6 @@ def admit(queue: dict, entry: dict, limits: dict, line="waiting", observed=None)
     if line == "starts":
         if waiting[0] != entry:
             return f"in line ({waiting.index(entry)} ahead)"
-        if observed is None:
-            return "can't count working agents"
-        busy = len(observed.union(item["key"] for item in queue["held"]))
-        if busy >= limits["agents"]:
-            return f"{busy} of {limits['agents']} working or starting"
     else:
         busy = len({item["id"] for item in queue["running"]})
         if waiting[0] != entry or busy >= limits["slots"]:
@@ -166,11 +167,16 @@ def admit(queue: dict, entry: dict, limits: dict, line="waiting", observed=None)
         if line == "starts":
             return f"CPU {cpu:.0f}%, must be below {level}%"
         return f"CPU use to fall below {level}% (now {cpu:.0f}%)"
-    waiting.pop(0)
     if line == "starts":
+        if observed is None:
+            return "can't count working agents"
+        busy = len(observed.union(item["key"] for item in queue["held"]))
+        if busy >= limits["agents"]:
+            return f"{busy} of {limits['agents']} working or starting"
         queue["held"].append({"key": entry["key"], "until": time.time() + 60})
     else:
         queue["running"].append(entry)
+    waiting.pop(0)
     return ""
 
 
@@ -239,10 +245,11 @@ def wait_for_slot(argv: list[str] | str, limits: dict, limit="slots", binary="",
                 return None
             child = None
             waiting = queue[line]
-            if starting and held is None and (not waiting or waiting[0] == entry):
+            if (starting and held is None and (not waiting or waiting[0] == entry)
+                    and (cpu := cpu_percent(queue)) is not None and cpu < limits["cpu_percent"]):
                 if not waiting:
                     waiting.append(entry)
-                    write_json(path, queue)
+                write_json(path, queue)
                 # Keep reservations that expire while the inventory is read outside the lock.
                 held = {item["key"] for item in queue["held"]}
                 continue

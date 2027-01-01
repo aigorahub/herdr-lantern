@@ -71,9 +71,9 @@ def state_dir() -> Path:
     return runtime.private_dir(state_path())
 
 
-def state_path() -> Path:
+def state_path(home=None) -> Path:
     path = Path(os.environ.get(
-        "LANTERN_DESKTOP_STATE_DIR", str(Path.home() / ".local/state/herdr/plugins/aigora.lantern/desktop")))
+        "LANTERN_DESKTOP_STATE_DIR", str((home or Path.home()) / ".local/state/herdr/plugins/aigora.lantern/desktop")))
     # Keep the final symlink visible to private_dir even across working directory changes.
     return path.absolute()
 
@@ -121,12 +121,12 @@ def run(argv: list[str], timeout: float = 15, *, config_output=False) -> str:
     return output
 
 
-def core_calls(calls: list[tuple[str, dict]], timeout: float = 10) -> list[dict]:
+def core_calls(calls: list[tuple[str, dict]], timeout: float = 10, *, env=None) -> list[dict]:
     """Send several requests over one core connection and return their results in order."""
     requests = [{"jsonrpc": "2.0", "id": index, "method": method, "params": params}
                 for index, (method, params) in enumerate(calls, 1)]
     proc = subprocess.run(native_command([HC, "connect"]), input="".join(json.dumps(r) + "\n" for r in requests),
-                          capture_output=True, encoding="utf-8", timeout=timeout, check=False)
+                          capture_output=True, encoding="utf-8", timeout=timeout, check=False, env=env)
     if proc.returncode:
         raise RuntimeError(field.clean(proc.stderr, 300))
     responses = {}
@@ -893,12 +893,14 @@ def chat() -> int | None:
     prompt += f"\nSaved Codex reset helper: {ROOT / 'bin/codex_resets.py'}\n"
     prompt += "\n" + (ROOT / "guidance.md").read_text(encoding="utf-8") + "\n"
     prompt += "\n" + (ROOT / "manager-duty.md").read_text(encoding="utf-8") + "\n"
-    if machine_limit.settings_path().exists():
-        path = str(launcher("lantern-app"))
-        command = cmd_command_line([path]) if os.name == "nt" else shlex.quote(path)
+    limits = machine_limit.configured_limits()
+    if b'"agents"' in limits:
         prompt += (f"Put {json.dumps(desktop_launch('start', '--'))} before the argv of every local agent "
                    "you start or resume with tab.new, space.new or hc run. Tell leads the same. "
                    "Leave a terminal showing `lantern: agent start waiting` alone. It starts by itself.\n")
+    if b'"slots"' in limits:
+        path = str(launcher("lantern-app"))
+        command = cmd_command_line([path]) if os.name == "nt" else shlex.quote(path)
         prompt += ("Tell every agent you brief to run builds, tests and linters as "
                    f"`{command} run -- <command>` with a long timeout because they may wait. "
                    "Do not use it for servers or watchers.\n")

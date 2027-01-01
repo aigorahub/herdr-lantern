@@ -1774,10 +1774,10 @@ case "$1 $2" in
 "tab list") printf '%s\n' '{"result":{"tabs":[{"tab_id":"t"}]}}'; exit 0 ;;
 "agent list")
     if [ -f "$HOME/polled" ]; then
-        printf '%s\n' '{"result":{"agents":[{"tab_id":"t","pane_id":"caller","agent_status":"working"}]}}'
+        printf '%s\n' '{"result":{"agents":[{"tab_id":"t","pane_id":"caller","agent_status":"idle"}]}}'
     else
         touch "$HOME/polled"
-        printf '%s\n' '{"result":{"agents":[{"tab_id":"t","pane_id":"busy","agent_status":"working"}]}}'
+        printf '%s\n' '{"result":{"agents":[{"tab_id":"t","pane_id":"caller","agent_status":"working"}]}}'
     fi
     exit 0 ;;
 "agent start")
@@ -1815,6 +1815,10 @@ export HERDR_HELPER_OK=1
 export FAKE_START_OK=1
 export FAKE_START_LOG="$fake_start/start.log"
 (
+    unset OLDPWD
+    printf '%s\n' '#!/bin/sh' 'echo -' >"$fake_start/id"
+    chmod +x "$fake_start/id"
+    export PATH="$fake_start:$PATH"
     config=$HOME/.config/herdr/plugins/config/aigora.lantern
     mkdir -p "$config"
     export PYTHONPATH="$USERPROFILE" LANTERN_HC_BIN="$HOME/missing-hc" LANTERN_APP_BIN="$HOME/missing-app"
@@ -1824,20 +1828,33 @@ from pathlib import Path
 sys.path.insert(0, str(Path.cwd() / "bin"))
 import machine_limit
 machine_limit.account_home = lambda: Path(__file__).parent
-ticks = iter(range(0, 20, 2))
-machine_limit.time = types.SimpleNamespace(time=lambda: next(ticks), sleep=lambda n: None)
-machine_limit.counters = iter([(0, 0), (100, 100), (200, 200)]).__next__
+ticks = iter(range(2, 20, 2))
+clock = types.SimpleNamespace(now=0, time=lambda: clock.now, sleep=lambda n: setattr(clock, "now", next(ticks)))
+machine_limit.time = clock
+machine_limit.counters = lambda: (clock.now, clock.now)
 PYSITE
     printf '%s\n' '{"agents":1,"cpu_percent":50}' >"$config/limits.json"
+    desktop_state=$HOME/.local/state/herdr/plugins/aigora.lantern/desktop
+    mkdir -p "$desktop_state"
+    touch "$desktop_state/home.json"
     export HERDR_PANE_ID=caller FAKE_START_LOG="$HOME/limited.log"
+    # Bash expands ~- from OLDPWD, so it can stand in for a separate account home.
+    mkdir "$HOME/redirected"
     code=0
-    FAKE_START_OK=0 FAKE_START_EXIT=7 sh "$root/bin/herdr" agent start test --kind pi --pane p 2>"$HOME/log" || code=$?
+    FAKE_START_OK=0 FAKE_START_EXIT=7 sh -c '
+        OLDPWD=$HOME
+        if [ ~- = "$HOME" ]; then HOME=$HOME/redirected; fi
+        . "$0"
+    ' "$root/bin/herdr" agent start test --kind pi --pane p 2>"$HOME/log" || code=$?
     [ "$code" = 7 ] && grep -q '1 of 1' "$HOME/log" || fail "agent start did not wait or preserve exit"
     printf '<%s>\n' agent start test --kind pi --pane p | diff - "$FAKE_START_LOG" || fail "start argv"
-    printf '{' >"$config/limits.json"
+    printf '%s\n' '{"slots":0,"cpu_percent":50}' >"$config/limits.json"
+    sh "$root/bin/herdr" agent start test --kind pi || fail "slots blocked a start"
+    printf '{"agents":' >"$config/limits.json"
     LANTERN_START_PLACE=1 sh "$root/bin/herdr" agent start test --kind pi || fail "switch waited"
     mv "$config/limits.json" "$HOME/disabled"
 )
+export LANTERN_START_PLACE=1
 codex_start_head='<agent>
 <start>
 <reviewer>

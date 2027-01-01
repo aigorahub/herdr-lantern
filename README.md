@@ -545,29 +545,33 @@ same `limits.json`. `cpu_percent` is required and `slots` is optional:
 {"agents": 20, "cpu_percent": 50}
 ```
 
-Then start a new desktop chat. It starts and resumes agents with
-`lantern-app start -- <command>`. Each tab opens at once, but its agent waits
-until fewer than 20 agents are working or starting and CPU use is below 50%.
+Then start a new chat in the desktop app or legacy plugin. The desktop chat
+starts and resumes agents with `lantern-app start -- <command>`. Each tab
+opens at once, but its agent waits until fewer than 20 agents are working or
+starting and CPU use is below 50%.
 The tab and Field Status say why. Close the tab to cancel.
 
-In legacy plugin chats, `herdr agent start` through Lantern's wrapper waits
-without a new chat. To turn the limit off, remove `agents`, or delete the file
-if it has no `slots`. Waiting agents then start.
+In the legacy plugin, `herdr agent start` counts the chat making the request,
+so set `agents` to at least 2. If every working agent is waiting on a legacy
+start, stop one of them to free a place.
+
+To turn the limit off, remove `agents`, or delete the file if it has no
+`slots`. Waiting agents then start.
 
 Idle agents do not count. Each start holds a place for 60 seconds, even if it
-fails. Legacy agents count if they are open in the desktop app or on the
-server making the start.
+fails. An agent that takes longer to report working doesn't count until it
+does, so another can start in the meantime. Legacy agents count if they are
+open in the desktop app or on the server making the start.
 
 These do not wait:
 
 - desktop starts without `lantern-app start --`
 - work sent to open agents
-- remote starts, automatic restores and agent switches
+- remote starts and automatic restores
 - headless Codex jobs, which do not count either
 
-The agent making a legacy start is not counted, so the total can go one over.
-Switches can also go over. On Windows, usage and `reap` cannot identify agents
-started with `lantern-app start --`.
+On Windows, usage and `reap` cannot identify agents started with
+`lantern-app start --`.
 
 Register each new assignment with `field-status task <pane-id> <task-id>`. Run
 `field-status pending` to get JSON with the current task and token. Inspect the

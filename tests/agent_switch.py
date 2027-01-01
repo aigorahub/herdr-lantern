@@ -14,6 +14,7 @@ from unittest.mock import patch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'bin'))
 import agent_switch as switch
+import machine_limit
 from usage_runtime import FileLock
 
 
@@ -91,6 +92,7 @@ print(json.dumps(payload))
 sys.exit(0 if fixture['available'] else 3)
 ''')
         self.addCleanup(patch.stopall)
+        patch.object(machine_limit, 'account_home', return_value=self.root).start()
         patch.object(switch, 'ROOT', self.root).start()
         patch.dict(os.environ, {'HERDR_REAL': launcher.as_posix(), 'SWITCH_FIXTURE': str(self.fixture), 'SWITCH_LOG': str(self.log)}).start()
 
@@ -133,6 +135,14 @@ sys.exit(0 if fixture['available'] else 3)
 
     def test_selected_route_gets_task_in_same_workspace_and_source_is_untouched(self):
         offer = self.configure_offer()
+        switch.field.write_json(machine_limit.settings_path(), dict(agents=1, cpu_percent=50))
+        with patch.object(machine_limit, 'counters', return_value=(0, 0)), \
+                patch.object(machine_limit, 'time') as clock, self.assertRaises(KeyboardInterrupt):
+            clock.time.return_value = 0
+            clock.sleep.side_effect = KeyboardInterrupt
+            self.start(offer)
+        self.assertFalse(any(row[:2] == ['tab', 'create'] for row in self.commands()))
+        switch.field.write_json(machine_limit.settings_path(), dict(slots=0, cpu_percent=50))
         code, value = self.start(offer)
         self.assertEqual(code, 0, value)
         commands = self.commands()

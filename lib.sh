@@ -879,6 +879,17 @@ helper_is_agent_prompt() {
     [ "${1:-}" = agent ] && [ "${2:-}" = prompt ] && [ -n "${3:-}" ] && [ -n "${4:-}" ]
 }
 
+helper_limits_agent_starts() {
+    _helper_user=$(id -un) || _helper_user=
+    _helper_home=
+    case $_helper_user in
+    '' | *[!a-zA-Z0-9_.-]*) ;;
+    *) eval "_helper_home=~$_helper_user" ;;
+    esac
+    [ -d "$_helper_home" ] || _helper_home=${HOME:-${USERPROFILE:-}}
+    grep -q '"agents"' "$_helper_home/.config/herdr/plugins/config/aigora.lantern/limits.json" 2>/dev/null
+}
+
 helper_is_agent_start() {
     [ "${1:-}" = agent ] && [ "${2:-}" = start ] && [ -n "${3:-}" ] || return 1
     case $3 in
