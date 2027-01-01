@@ -267,6 +267,15 @@ needs several new assignments, Lantern groups them under a parent labeled
 showing `3/5` means three of its five children are closed. Lantern closes
 the parent when all are done.
 
+To make one assignment wait for another, say “Block the app update on the
+library release.” Lantern shows both issues and what clears the block. The app
+update then leaves the ready list. Its Field Status row, when shown, reads
+`blocked by` and the release's ref. Lantern will not claim it to start work
+until the release closes. Closing the release does not launch an agent or
+merge anything. Lantern checks that it closed as done, and the PR advances
+only once the app uses the released version. To make a parent wait, name the
+child that should.
+
 After a restart, run `lantern-app kata recover` to list open assignments with
 their claims, what remains, pull requests and the next step for each. It only
 reads, and shows up to 20. To resume an unclaimed one, ask Lantern to take
