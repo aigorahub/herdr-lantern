@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import NamedTuple
 
+import agent_status
 import desktop
 import field_status as field
 
@@ -1319,14 +1320,15 @@ def bound_helper(terminal, binary, start):
     return desktop.active_helper({"foreground": dict(fg, argv=[*argv[:1], script])}, {}, binary)
 
 
-def idle(state, start, kata):
+def idle(state, start, kata, settle=False):
     home = field.read_json(state / "home.json", {})
     address = start.get("terminal")
     if (not address or home.get("terminal") != address or "/" in address or address.startswith("-")
             or not home.get("instance")
             or field.read_json(state / "chat-start.json", {}) != start):
         return "restart the Lantern chat"
-    terminal = json.loads(desktop.run([executable("hc"), "get", "--json", address], timeout=kata.remaining()))
+    get = [executable("hc"), "get", "--json", address]
+    terminal = json.loads(desktop.run(get, timeout=kata.remaining()))
     labels = terminal["labels"]
     if "herdr-kata.agent" in labels:
         return "herdr-kata is delivering"
@@ -1340,6 +1342,16 @@ def idle(state, start, kata):
     if terminal.get("reported") is not True:
         return "helper must report idle (no status)"
     reported = terminal["status"]["state"]
+    if reported == "done" and terminal["status"].get("app") == "claude-code" and os.name != "nt":
+        if not settle:
+            return ""
+        # Claude's done can replace the Stop hook's idle, and hc can only send conditionally on idle.
+        path = agent_status.terminal_path(start["pid"])
+        terminal = json.loads(desktop.run(get, timeout=kata.remaining()))
+        reported = terminal["status"]["state"]
+        if reported == "done" and path and terminal["status"].get("app") == "claude-code":
+            agent_status.report(path, "idle")
+            return ""
     if reported == "done":
         return "helper must report idle (reports done)"
     return "" if reported == "idle" else "home not idle"
@@ -1409,7 +1421,7 @@ def deliver(kata, state, data, target, feed):
     if (start.get("target") != target or start.get("project") != kata.project
             or start.get("project_uid") != project_uid):
         return "restart the Lantern chat"
-    block = idle(state, start, kata)
+    block = idle(state, start, kata, settle=True)
     if int(time.time() // 60) != due:
         feed.pending = False
         return block

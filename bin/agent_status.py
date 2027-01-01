@@ -7,14 +7,15 @@ import subprocess
 import sys
 
 
-def terminal_path() -> str | None:
-    for fd in (0, 1, 2):
-        try:
-            return os.ttyname(fd)
-        except (OSError, AttributeError):
-            pass
-    # Hooks inherit pipes. The owning agent still has a controlling terminal.
-    pid = os.getppid()
+def terminal_path(pid: int | None = None) -> str | None:
+    if pid is None:
+        for fd in (0, 1, 2):
+            try:
+                return os.ttyname(fd)
+            except (OSError, AttributeError):
+                pass
+        # Hooks inherit pipes. The owning agent still has a controlling terminal.
+        pid = os.getppid()
     seen = set()
     while pid > 1 and pid not in seen:
         seen.add(pid)
@@ -32,15 +33,7 @@ def terminal_path() -> str | None:
     return None
 
 
-def main() -> None:
-    if not os.environ.get("HC_TERMINAL_ID") or len(sys.argv) != 2:
-        return
-    state = sys.argv[1]
-    if state not in {"idle", "working", "blocked", "done"}:
-        return
-    path = terminal_path()
-    if not path:
-        return
+def report(path: str, state: str) -> None:
     try:
         fd = os.open(path, os.O_WRONLY | os.O_NOCTTY | os.O_NONBLOCK)
         try:
@@ -50,6 +43,17 @@ def main() -> None:
             os.close(fd)
     except OSError:
         pass
+
+
+def main() -> None:
+    if not os.environ.get("HC_TERMINAL_ID") or len(sys.argv) != 2:
+        return
+    state = sys.argv[1]
+    if state not in {"idle", "working", "blocked", "done"}:
+        return
+    path = terminal_path()
+    if path:
+        report(path, state)
 
 
 if __name__ == "__main__":
