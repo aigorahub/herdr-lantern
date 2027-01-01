@@ -1176,11 +1176,13 @@ def attach_tool_helpers(field, timeout, feed=None, sections=REVIEW_SECTIONS):
     if not leads:
         return
     import tool_helpers
-    details = feed.lookup(leads, timeout) if feed else tool_helpers.read(
-        leads, timeout, report_errors="DONE" not in sections)
+    details = feed.lookup(leads, timeout) if feed else tool_helpers.read(leads, timeout)
     for row in field.rows:
         if detail := details.get((row["terminal_id"], row["outcome_token"])):
-            row["tool_helpers"] = detail
+            if "DONE" in sections and detail.startswith("Couldn't check"):
+                row["helper_hint"] = f": {detail}"
+            else:
+                row["tool_helpers"] = detail
 
 
 def refresh(state_dir: Path, binary: str, timeout: float, now: datetime, colors: bool,
@@ -1489,8 +1491,7 @@ def reap(state_dir: Path, binary: str, timeout: float, panes: list[str], yes: bo
         if verdict == "skip" or (reason := row.get("tool_helpers")):
             print(f"skipped {pane if pane in requested else label}: {reason}")
         elif not yes or (requested and pane not in requested):
-            hint = checkout_hint(row["cwd"], timeout, hints)
-            print(f"would close {label}{hint}")
+            print(f"would close {label}{row.get('helper_hint', '')}{checkout_hint(row['cwd'], timeout, hints)}")
         else:
             attach_tool_helpers(field._replace(rows=[row]), timeout, sections=("DONE",))
             with state_lock(state_dir):
@@ -1501,7 +1502,7 @@ def reap(state_dir: Path, binary: str, timeout: float, panes: list[str], yes: bo
                     print(f"failed {label}: {exc}")
                     failed = True
                 else:
-                    print(f"skipped {label}: {reason}" if reason else f"closed {label}")
+                    print(f"skipped {label}: {reason}" if reason else f"closed {label}{row.get('helper_hint', '')}")
     for pane in requested:
         if pane not in listed_panes:
             print(f"skipped {pane}: not found")

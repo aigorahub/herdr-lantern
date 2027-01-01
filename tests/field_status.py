@@ -674,7 +674,7 @@ class FieldStatusTests(unittest.TestCase):
         codex = dict(agent="codex")
         for agent, process, expected in (
             (claude, dict(pid=42), ident),
-            (claude, dict(pid=43), None),
+            (claude, dict(pid=43), KeyError),
             (dict(codex, legacy_binary="bridge", agent_session=dict(kind="id", value=ident)), {}, ident),
             (dict(claude, legacy_binary="bridge", agent_session=dict(kind="path", value=ident)), {}, None),
             (codex, dict(argv=["codex", "resume", ident]), ident),
@@ -684,9 +684,12 @@ class FieldStatusTests(unittest.TestCase):
             (codex, dict(argv=["codex", "please resume " + ident]), None),
         ):
             terminal = dict(cwd=str(Path.cwd()), foreground=process)
-            with self.subTest(agent=agent, process=process):
-                self.assertEqual(tool_helpers.parent_session(agent, terminal,
-                                 lambda: [dict(sessionId="offline"), dict(pid=42, sessionId=ident)]), expected)
+            with self.subTest(agent=agent, process=process), ExitStack() as stack:
+                if expected is KeyError:
+                    stack.enter_context(self.assertRaises(KeyError))
+                actual = tool_helpers.parent_session(agent, terminal,
+                         lambda: [dict(sessionId="offline"), dict(pid=42, sessionId=ident)])
+                self.assertEqual(actual, expected)
 
     def test_stalled_children_time_out_without_holding_watch(self):
         import time
@@ -4535,7 +4538,7 @@ class ReapTests(unittest.TestCase):
             ("direct", 0, ["target"], "closed target "),
             ("inside", 0, [], "skipped target codex: Check 1 helper inside Codex"),
             ("inside-late", 0, [], "skipped target codex: Check 1 helper inside Codex"),
-            ("inside-down", 0, ["target"], "closed target "),
+            ("inside-down", 0, ["target"], "closed target codex: Couldn't check for helpers inside Codex"),
             ("wrapper", 0, ["target"], "closed target "),
             ("npm", 0, ["target"], "closed target "),
             ("npm-alone", 0, [], "foreground is not the agent"),
@@ -4555,6 +4558,9 @@ class ReapTests(unittest.TestCase):
                 self.assertEqual(reply.returncode, code, reply.stderr)
                 self.assertEqual(closes, expected_closes)
                 self.assertIn(phrase, reply.stdout)
+                if scenario == "inside-down":
+                    preview, _ = self.desktop_reap(scenario, ("reap",))
+                    self.assertIn("would close target codex: Couldn't check for helpers inside Codex", preview.stdout)
                 for pane, reason in (("parent", "running child t6"), ("bridge", "bridged legacy pane"),
                                      ("home", "Lantern home"), ("other-home", "Lantern home")):
                     self.assertTrue(any(line.startswith(f"skipped {pane} ") and line.endswith(f": {reason}")

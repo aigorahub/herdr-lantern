@@ -18,7 +18,7 @@ def parent_session(agent, terminal, claude_sessions):
         return session.get("value") if session.get("kind") == "id" else None
     process = desktop.native_process(terminal)
     if agent["agent"] == "claude" and (pid := process.get("pid")):
-        return next((s["sessionId"] for s in claude_sessions() if s.get("pid") == pid), None)
+        return {s.get("pid"): s for s in claude_sessions()}[pid]["sessionId"]
     if agent["agent"] == "codex":
         argv = process.get("argv") or []
         launcher = field.is_codex_launcher(argv)
@@ -50,7 +50,7 @@ def activity(parent, tool, program, deadline):
         return f"Check {field.helper_label(pending)} inside {tool}: no finish recorded, {when}"
 
 
-def read(leads, timeout, *, report_errors=True):
+def read(leads, timeout):
     deadline = time.monotonic() + timeout
     program = desktop.tool("agentsview")
     if program == "agentsview":
@@ -76,6 +76,5 @@ def read(leads, timeout, *, report_errors=True):
                 results[key] = activity(session, tool, program, deadline)
         except (RuntimeError, OSError, subprocess.TimeoutExpired, ValueError, TypeError, LookupError,
                 AttributeError, OverflowError):
-            if report_errors:
-                results[key] = f"Couldn't check for helpers inside {tool}"
+            results[key] = f"Couldn't check for helpers inside {tool}"
     return results
