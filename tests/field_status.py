@@ -1990,7 +1990,6 @@ class MonitorTests(unittest.TestCase):
         outcome("Waiting on checks", result="incomplete")
         settings = self.config.read_bytes()
         self.config.unlink()
-
         missing = "Kata settings missing. Restore them and retry."
         outcome("verified locally", error=missing)
         with patch.object(self.desktop, "read_world", return_value=self.proof_world):
@@ -2001,19 +2000,20 @@ class MonitorTests(unittest.TestCase):
         before = status.acceptance_state(self.state)
         start = self.state / "chat-start.json"
         status.write_json(start, dict(terminal="t1", kata=dict(project="", runtime="")))
-        code, message = self.run_review("task", "w3:p1", "k3x9")
-        self.assertEqual(code, 1, message)
-        self.assertIn(missing, message)
-        self.assertEqual(status.acceptance_state(self.state), before)
+        for pane in ("w3:p1", "w2:p1"):
+            with self.subTest(pane=pane):
+                code, message = self.run_review("task", pane, "k3x9")
+                self.assertEqual(code, 1, message)
+                self.assertIn(missing, message)
+                self.assertEqual(status.acceptance_state(self.state), before)
         status.write_json(start, self.start)
 
-        for name, content in (("empty", b""),
-                              ("reseeded", (BIN.parent / "helper.conf.example").read_bytes()),
-                              ("missing runtime", b'HELPER_KATA_PROJECT="sample"\nHELPER_KATA_PROJECT_UID="p"\n')):
-            with self.subTest(name):
+        project = b'HELPER_KATA_PROJECT="sample"\nHELPER_KATA_PROJECT_UID="p"\n'
+        for content in (b"", (BIN.parent / "helper.conf.example").read_bytes(),
+                        project, project + b"HELPER_KATA_RUNTIME="):
+            with self.subTest(content=content):
                 self.config.write_bytes(content)
                 outcome("verified locally", error=missing)
-
         self.config.write_bytes(settings)
         with patch.dict(reply, issue=self.claimed("k3x9")):
             outcome("test:make", error="issue is still open")

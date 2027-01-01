@@ -1396,13 +1396,13 @@ def reap(state_dir: Path, binary: str, timeout: float, panes: list[str], yes: bo
     return int(failed)
 
 
-def registration_project(state_dir: Path, binary: str, pane: str, task_id: str) -> str:
+def registration_project(state_dir: Path, binary: str, task_id: str) -> str:
     import kata_runtime
 
     if not task_id.strip():
         raise ValueError("task ID must not be empty")
-    saved = acceptance_state(state_dir)["tasks"].get(pane, {})
-    project = saved.get("project") if saved.get("id") == task_id else None
+    project = next((task["project"] for task in acceptance_state(state_dir)["tasks"].values()
+                    if task.get("id") == task_id and task.get("project")), None)
     return kata_runtime.task_project(state_dir, binary, {"project": project})
 
 
@@ -1509,7 +1509,7 @@ def main() -> int:
             path = state_dir / "field-status-outcomes.json"
             project = ""
             if args.command == "task":
-                bound = registration_project(state_dir, binary, args.pane, args.task_id)
+                bound = registration_project(state_dir, binary, args.task_id)
                 task = {"id": args.task_id, "generation": uuid.uuid4().hex}
                 if bound:
                     task["project"] = bound

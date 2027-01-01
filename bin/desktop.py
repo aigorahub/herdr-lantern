@@ -471,10 +471,10 @@ def read_config(path: Path, *, inherit_project=True, shell="sh") -> dict[str, st
     script = (f'project={fallback}; unset HELPER_KATA_RUNTIME HELPER_KATA_PROJECT HELPER_KATA_PROJECT_UID HELPER_KATA_INBOX '
               'HELPER_DECISIONS_FOR; '
               '. "$1"; helper_parse_conf "$2" || exit 1; '
-              # A saved UID means kata on wrote a runtime line too.
-              'HELPER_KATA_CHOICE=${HELPER_KATA_RUNTIME+x}; '
-              'if [ -z "$HELPER_KATA_PROJECT_UID" ] && [ -n "${HELPER_KATA_PROJECT+x}" ]; then '
-              'HELPER_KATA_CHOICE=x; fi; '
+              # With a saved UID, an empty runtime can mean a truncated kata on config.
+              'HELPER_KATA_CHOICE=$HELPER_KATA_RUNTIME; '
+              '[ -n "$HELPER_KATA_PROJECT_UID" ] || '
+              'HELPER_KATA_CHOICE=$HELPER_KATA_CHOICE${HELPER_KATA_PROJECT+x}${HELPER_KATA_RUNTIME+x}; '
               '[ -n "$HELPER_KATA_RUNTIME" ] || HELPER_KATA_PROJECT=${HELPER_KATA_PROJECT-$project}; '
               'printf "%s\\0" ' + " ".join('"$' + key + '"' for key in keys))
     if sys.platform != "win32":
