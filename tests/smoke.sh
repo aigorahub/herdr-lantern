@@ -1837,12 +1837,16 @@ PYSITE
     mkdir -p "$desktop_state"
     touch "$desktop_state/home.json"
     export HERDR_PANE_ID=caller FAKE_START_LOG="$HOME/limited.log"
-    # Bash expands ~- from OLDPWD, so it can stand in for a separate account home.
     mkdir "$HOME/redirected"
     code=0
     FAKE_START_OK=0 FAKE_START_EXIT=7 sh -c '
         OLDPWD=$HOME
-        if [ ~- = "$HOME" ]; then HOME=$HOME/redirected; fi
+        # Dash leaves ~- literal where Bash expands it to OLDPWD.
+        if [ ~- != "$HOME" ]; then
+            [ ! -d ./~- ] && ln -s "$HOME" ./~- || exit 1
+            trap "mv ./~- \"\$OLDPWD/account-link\"" EXIT
+        fi
+        HOME=$HOME/redirected
         . "$0"
     ' "$root/bin/herdr" agent start test --kind pi --pane p 2>"$HOME/log" || code=$?
     [ "$code" = 7 ] && grep -q '1 of 1' "$HOME/log" || fail "agent start did not wait or preserve exit"

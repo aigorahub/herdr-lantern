@@ -140,7 +140,7 @@ class FieldStatusTests(unittest.TestCase):
                 status.write_json(limit.settings_path(), dict(agents=2, slots=4, cpu_percent=50))
                 entry = dict(pid=os.getpid(), start="", id="one", reason="2 of 2 working or starting")
                 queue = state_dir / ".local/state/herdr/plugins/aigora.lantern/limit/queue.json"
-                status.write_json(queue, dict(starts=[entry, entry], running=[entry, entry]))
+                status.write_json(queue, dict(starts=[entry, dict(entry, id="two")], running=[entry, entry]))
                 lines = status.refresh(state_dir, "herdr", 1, NOW, False).splitlines()
                 self.assertIn("2 of 2 working or starting (1 behind). Heavy commands 1 of 4", lines[2])
 
