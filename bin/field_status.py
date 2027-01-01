@@ -1396,6 +1396,16 @@ def reap(state_dir: Path, binary: str, timeout: float, panes: list[str], yes: bo
     return int(failed)
 
 
+def registration_project(state_dir: Path, binary: str, pane: str, task_id: str) -> str:
+    import kata_runtime
+
+    if not task_id.strip():
+        raise ValueError("task ID must not be empty")
+    saved = acceptance_state(state_dir)["tasks"].get(pane, {})
+    project = saved.get("project") if saved.get("id") == task_id else None
+    return kata_runtime.task_project(state_dir, binary, {"project": project})
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state-dir", default=os.environ.get("LANTERN_HERD_STATE_DIR", ""))
@@ -1499,10 +1509,8 @@ def main() -> int:
             path = state_dir / "field-status-outcomes.json"
             project = ""
             if args.command == "task":
-                if not args.task_id.strip():
-                    raise ValueError("task ID must not be empty")
+                bound = registration_project(state_dir, binary, args.pane, args.task_id)
                 task = {"id": args.task_id, "generation": uuid.uuid4().hex}
-                bound = kata_runtime.task_project(state_dir, binary, task)
                 if bound:
                     task["project"] = bound
                     claim = kata_runtime.register(state_dir, task)

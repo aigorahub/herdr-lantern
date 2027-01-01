@@ -50,7 +50,7 @@ HELPER_PERMISSION="smart"
 # Extra CLI tokens appended before the prompt. Unquoted words only.
 HELPER_EXTRA_ARGS=""
 
-# Optional desktop Kata integration. Leave the project and runtime empty for local reviews.
+# Optional desktop Kata integration. Run lantern-app kata off to return to local reviews.
 # Project alone uses the external herdr-kata monitor. Enroll it with a default_checkout first.
 # HELPER_KATA_PROJECT=""
 

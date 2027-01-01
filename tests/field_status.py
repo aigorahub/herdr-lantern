@@ -1913,7 +1913,7 @@ class MonitorTests(unittest.TestCase):
                 self.assertEqual(code, 0, message)
                 self.assertEqual(after["outcomes"][pane]["status"], result)
                 self.assertEqual(after["outcomes"][pane]["evidence"], proof.strip())
-
+        self.run_review = run
         self.assertEqual(run("task", pane, "k3x9"), (0, ""))
         issue.update(status="closed", closed_reason="done",
                      closed_at=datetime.fromtimestamp(self.now + 1, timezone.utc).isoformat())
@@ -1984,6 +1984,17 @@ class MonitorTests(unittest.TestCase):
                 reply["close_evidence"] = [dict(type="commit", sha="abcdef123456"),
                                            dict(type="external", account="SECRET")]
                 outcome(proof, error="Kata proof differs")
+
+    def test_registration_after_restart_preserves_tracked_review_without_settings(self):
+        _, outcome = self.proof_review()
+        outcome("Waiting on checks", result="incomplete")
+        before = status.acceptance_state(self.state)
+        self.config.unlink()
+        status.write_json(self.state / "chat-start.json", {})
+        code, message = self.run_review("task", "w3:p1", "k3x9")
+        self.assertEqual(code, 1, message)
+        self.assertIn("Kata settings missing. Restore them and retry.", message)
+        self.assertEqual(status.acceptance_state(self.state), before)
 
     def test_complete_waits_for_missing_settings_and_a_done_close(self):
         reply, outcome = self.proof_review()

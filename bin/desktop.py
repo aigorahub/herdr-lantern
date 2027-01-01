@@ -597,10 +597,9 @@ def kata_command(args):
         print("chat:", kata_chat_status(config))
         return
     if args == ["off"]:
-        if conf.exists():
-            # The v0.21.0 plugin rejects unknown keys even when their values are empty.
-            edit_config(conf, {"HELPER_KATA_PROJECT": ""}, shell=executable("sh"),
-                        remove=("HELPER_KATA_RUNTIME", "HELPER_KATA_INBOX", "HELPER_KATA_PROJECT_UID"))
+        # The v0.21.0 plugin rejects unknown keys even when their values are empty.
+        edit_config(conf, {"HELPER_KATA_PROJECT": ""}, shell=executable("sh"),
+                    remove=("HELPER_KATA_RUNTIME", "HELPER_KATA_INBOX", "HELPER_KATA_PROJECT_UID"))
         kata_print("mode: off · project: - · start a new Lantern chat")
         return
     options = args[3:]
