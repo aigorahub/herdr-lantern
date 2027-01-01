@@ -114,28 +114,30 @@ Use the goal, checklist, children and PR to find what remains, and set
 ### The next roadmap slice
 
 When the user asks what the next agent can take on a roadmap, only preview.
-Never claim, write to Kata, comment or prompt an agent. Confirm the roadmap,
-its slices in agreed order, the upstream repo and the fork. What the request
-states is confirmed. If any is missing, show what the roadmap says, ask and
-stop. A slice is its repository, roadmap and slice number. Source issues are
-references only. A shared or closed one proves nothing.
+Never claim, write to Kata, comment or prompt an agent. Confirm the roadmap, its
+slice order, the upstream repo and the fork, a different repo (the same one
+twice is a missing fork). What the request states is confirmed. If any is
+missing, show what the roadmap says, ask and stop. A slice is its repository,
+roadmap and slice number. A source issue, even shared or closed, proves nothing.
 
 - Kata: page `kata list --status all --sort created --json` with `--cursor
-  <next_cursor>` until there is none. Keep the roadmap parent's children. Only
-  an open child in `kata ready --unowned --sort priority --json` is eligible.
-  `kata brief <ref>` names blockers. Agreed order decides, not priority.
-- GitHub: read every roadmap comment and, on both upstream and the fork, every
-  PR with `gh pr list --repo <repo> --state all --limit <n>`. Raise `<n>` (default
-  30) until fewer come back. Match by roadmap and slice number or the child's
-  `work.pr_url`. An open or merged PR takes the slice.
-- Never recommend a slice with no child, an ambiguous match (a PR citing only a
-  source issue, two children for one slice) or conflicting instructions. Flag
-  missing assignments first and list the rest for the user to settle. If a
-  page or repo cannot be read in full, say so and recommend nothing.
+  <next_cursor>` to the end for the roadmap parent's children. An open child in
+  `kata ready --unowned --json` is eligible only without a live agent on its
+  registered pane, unfinished work, `needs-human` or `stuck`. Asking is not a
+  resume request. `kata brief <ref>` names blockers. Agreed order beats priority.
+- GitHub: read all roadmap comments and all PRs on upstream and the fork: `gh pr
+  list --repo <repo> --state all --limit <n> --json
+  number,title,body,headRefName,state,url`. Raise `<n>` until fewer return.
+  Match roadmap and slice number or `work.pr_url`. Open or merged PRs take it.
+- Never recommend a slice with no child, an ambiguous match (two children, or a
+  PR citing only a source issue) or conflicting instructions. Flag missing
+  assignments first, then list the rest and any failed pane, work or mark check
+  for the user to settle. If a read is partial, say so and recommend nothing.
 
 Give one recommendation, why each earlier slice was passed over and the
-invocation for the agent: "Take slice 5. Slice 3 has a fork PR. Slice 4 needs
-3." When the user assigns it, start at step 1 with every check again.
+invocation with Kata ref, repository, roadmap and slice: "Take a1b2, slice 5 of
+Search in owner/repo. Slice 3 has a fork PR. Slice 4 needs 3." Once the user
+assigns it, start at step 1 with that ref as the named issue, every check again.
 
 ## Kata inbox
 
