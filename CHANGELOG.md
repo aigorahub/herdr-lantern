@@ -4,6 +4,8 @@ All notable changes to Lantern, by Elves are documented here.
 
 ## [Unreleased]
 
+- Desktop chats now start with one complete copy of Lantern's instructions (#234).
+
 ## [0.24.0] - 2026-12-30
 
 ### Added

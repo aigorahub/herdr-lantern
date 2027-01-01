@@ -1431,6 +1431,41 @@ class DesktopTests(unittest.TestCase):
             command = hooks["Stop"][0]["hooks"][0]["command"]
             self.assertTrue(command.startswith('"' + executable + '" '), command)
 
+    def test_chat_delivers_one_copy_after_switching_helpers(self):
+        marker = (desktop.ROOT / "manager-duty.md").read_text(encoding="utf-8").strip().splitlines()[-1]
+        for kind in ("claude", "codex", "pi", "grok"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp, desktop_platform("posix"), \
+                    patch.dict(os.environ, LANTERN_DESKTOP_STATE_DIR=tmp, LANTERN_CONFIG_DIR=tmp), \
+                    patch.object(desktop, "helper_command", return_value=(kind, kind)), \
+                    patch.object(desktop.os, "chdir"), patch.object(desktop.os, "execv") as execute:
+                work = Path(tmp) / "workdir"
+                work.mkdir()
+                for name in ("CLAUDE.md", "AGENTS.md", "GEMINI.md", "lantern-instructions.md"):
+                    (work / name).write_text(marker, encoding="utf-8")
+                desktop.chat()
+                argv = execute.call_args.args[1]
+                copies = sum(arg.count(marker) for arg in argv)
+                names = ("CLAUDE.md", "AGENTS.md") if kind == "claude" else ("AGENTS.md", "CLAUDE.md")
+                for name in names:
+                    if (work / name).exists() and (kind != "codex" or name == "AGENTS.md"):
+                        copies += (work / name).read_text(encoding="utf-8").count(marker)
+                        if kind != "grok":
+                            break
+                if kind == "claude" and "--append-system-prompt-file" in argv:
+                    path = Path(argv[argv.index("--append-system-prompt-file") + 1])
+                    self.assertEqual(path, work / "lantern-instructions.md")
+                    copies += path.read_text(encoding="utf-8").count(marker)
+                self.assertEqual(copies, 1)
+                if kind == "claude":
+                    self.assertIn("--append-system-prompt-file", argv)
+                chosen = "AGENTS.md" if kind in ("codex", "pi") else "lantern-instructions.md"
+                self.assertEqual(list(work.glob("*.md")), [work / chosen])
+                self.assertIn(marker, (work / chosen).read_text(encoding="utf-8"))
+                if kind == "codex":
+                    self.assertIn(f"project_doc_max_bytes={(work / chosen).stat().st_size + 1048576}", argv)
+                if kind == "grok":
+                    self.assertIn("After compaction, read lantern-instructions.md", argv[-1])
+
     def test_windows_native_chat_moves_oversized_kata_instructions_to_files(self):
         config = dict(HELPER_KATA_PROJECT="sample", HELPER_KATA_RUNTIME="lantern",
                       HELPER_EXTRA_ARGS="--tag " + "🦊" * 750)
@@ -1439,7 +1474,7 @@ class DesktopTests(unittest.TestCase):
                 patch.dict(os.environ, LANTERN_DESKTOP_STATE_DIR=tmp, LANTERN_CONFIG_DIR=tmp, HC_TERMINAL_ID="t1"), \
                 patch.object(desktop, "read_config", return_value=config), \
                 patch.object(desktop, "run", return_value=json.dumps(dict(address="t1", state="live", created_ms=1))), \
-                patch.object(desktop, "helper_command", return_value=("claude", binary)), \
+                patch.object(desktop, "helper_command", return_value=("claude", binary)) as helper, \
                 patch.object(desktop.os, "chdir"), patch.object(subprocess, "run") as launch, \
                 patch.object(kata_runtime, "windows_tool", lambda name: desktop.HC if name == "hc" else name):
             launch.return_value = subprocess.CompletedProcess([], 0, json.dumps(dict(
@@ -1450,15 +1485,21 @@ class DesktopTests(unittest.TestCase):
             self.assertFalse((Path(tmp) / "workdir/.claude/settings.local.json").exists())
             self.assertEqual(argv[0], binary)
             self.assertLess(len(subprocess.list2cmdline(argv).encode("utf-16-le")), 32767 * 2)
-            self.assertIn("Read the full Lantern instructions in this folder.", argv)
             work = Path(tmp) / "workdir"
-            for name in ("CLAUDE.md", "AGENTS.md", "GEMINI.md"):
-                instructions = (work / name).read_text(encoding="utf-8")
-                for source in ("desktop-prompt.md", "manager-duty.md", "guidance.md", "kata-runtime.md", "kata-tasks.md"):
-                    self.assertIn((desktop.ROOT / source).read_text(encoding="utf-8"), instructions)
+            path = work / "lantern-instructions.md"
+            self.assertEqual(argv[argv.index("--append-system-prompt-file") + 1], str(path))
+            instructions = path.read_text(encoding="utf-8")
+            for source in ("desktop-prompt.md", "manager-duty.md", "guidance.md", "kata-runtime.md", "kata-tasks.md"):
+                self.assertIn((desktop.ROOT / source).read_text(encoding="utf-8"), instructions)
+            helper.return_value = ("grok", "grok.exe")
+            desktop.chat()
+            argv, = launch.call_args.args
+            self.assertLess(len(subprocess.list2cmdline(argv).encode("utf-16-le")), 32767 * 2)
+            self.assertIn("Your Lantern instructions are in lantern-instructions.md", argv[-1])
+            self.assertEqual(path.read_text(encoding="utf-8"), instructions)
             config.clear()
             desktop.chat()
-            self.assertIn((work / "CLAUDE.md").read_text(encoding="utf-8"), launch.call_args.args[0])
+            self.assertIn(path.read_text(encoding="utf-8"), launch.call_args.args[0][-1])
 
     def test_windows_codex_oversized_prompt_routes_once(self):
         config = {"HELPER_AGENT": "codex", "HELPER_MODEL": "astra"}
@@ -1473,10 +1514,11 @@ class DesktopTests(unittest.TestCase):
                 patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as launch, \
                 patch.object(Path, "read_text", return_value="x" * 33000):
             desktop.chat()
+            self.assertEqual([p.name for p in (Path(tmp) / "workdir").glob("*.md")], ["AGENTS.md"])
         route.assert_called_once_with("astra", coordinator=True)
         argv, = launch.call_args.args
         self.assertLess(len(subprocess.list2cmdline(argv).encode("utf-16-le")), 32767 * 2)
-        self.assertIn("Read the full Lantern instructions in this folder.", argv[-1])
+        self.assertIn("Your Lantern instructions are in AGENTS.md", argv[-1])
         self.assertIn('model_reasoning_effort="persistent"', argv)
 
     def test_windows_chat_waits_for_a_one_line_batch_helper_command(self):
@@ -1508,11 +1550,13 @@ class DesktopTests(unittest.TestCase):
                 self.assertTrue(command.startswith('fixture-cmd.exe /d /s /c ""' + binary + '" '))
                 self.assertNotIn("\n", command)
                 self.assertTrue(os.environ["LANTERN_DESKTOP_COMMAND"].endswith("lantern-app.cmd"))
-                for name in ("CLAUDE.md", "AGENTS.md", "GEMINI.md"):
-                    instructions = (state / "workdir" / name).read_text(encoding="utf-8")
-                    self.assertIn("manager", instructions.lower())
-                    self.assertIn(guidance, instructions)
-                    self.assertIn(str(config.resolve()), instructions)
+                self.assertIn("Your Lantern instructions are in AGENTS.md", command)
+                work = state / "workdir"
+                self.assertEqual(list(work.glob("*.md")), [work / "AGENTS.md"])
+                instructions = (work / "AGENTS.md").read_text(encoding="utf-8")
+                self.assertIn("manager", instructions.lower())
+                self.assertIn(guidance, instructions)
+                self.assertIn(str(config.resolve()), instructions)
 
     def test_windows_reopen_reuses_batch_helper_names(self):
         for suffix in (".cmd", ".bat"):
