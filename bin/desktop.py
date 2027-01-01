@@ -17,6 +17,7 @@ from typing import Callable, NamedTuple
 
 import desktop_tab_copy as tab_copy
 import field_status as field
+import machine_limit
 from lantern_views import DESKTOP_VIEWS, current_watcher, matches_watcher
 import usage_runtime as runtime
 from win_cmd import batch_file, cmd_command_line, windows_command
@@ -70,9 +71,9 @@ def state_dir() -> Path:
     return runtime.private_dir(state_path())
 
 
-def state_path() -> Path:
+def state_path(home=None) -> Path:
     path = Path(os.environ.get(
-        "LANTERN_DESKTOP_STATE_DIR", str(Path.home() / ".local/state/herdr/plugins/aigora.lantern/desktop")))
+        "LANTERN_DESKTOP_STATE_DIR", str((home or Path.home()) / ".local/state/herdr/plugins/aigora.lantern/desktop")))
     # Keep the final symlink visible to private_dir even across working directory changes.
     return path.absolute()
 
@@ -120,12 +121,12 @@ def run(argv: list[str], timeout: float = 15, *, config_output=False) -> str:
     return output
 
 
-def core_calls(calls: list[tuple[str, dict]], timeout: float = 10) -> list[dict]:
+def core_calls(calls: list[tuple[str, dict]], timeout: float = 10, *, env=None) -> list[dict]:
     """Send several requests over one core connection and return their results in order."""
     requests = [{"jsonrpc": "2.0", "id": index, "method": method, "params": params}
                 for index, (method, params) in enumerate(calls, 1)]
     proc = subprocess.run(native_command([HC, "connect"]), input="".join(json.dumps(r) + "\n" for r in requests),
-                          capture_output=True, encoding="utf-8", timeout=timeout, check=False)
+                          capture_output=True, encoding="utf-8", timeout=timeout, check=False, env=env)
     if proc.returncode:
         raise RuntimeError(field.clean(proc.stderr, 300))
     responses = {}
@@ -389,7 +390,9 @@ def wrapped_argv(argv: object) -> list[str] | None:
     if (isinstance(argv, list) and len(argv) >= 5 and all(isinstance(arg, str) for arg in argv)
             and argv[0] == argv[3] and Path(argv[0]).name in {"sh", "bash", "zsh"}
             and argv[1:3] in (["-ic", '"$@"; exec "$0" -i'], ["-lic", '"$@"; exec "$0" -li'])):
-        return argv[4:]
+        inner = argv[4:]
+        prefix = desktop_launch("start", "--")
+        return inner[len(prefix):] if inner[:len(prefix)] == prefix else inner
     return None
 
 
@@ -890,6 +893,18 @@ def chat() -> int | None:
     prompt += f"\nSaved Codex reset helper: {ROOT / 'bin/codex_resets.py'}\n"
     prompt += "\n" + (ROOT / "guidance.md").read_text(encoding="utf-8") + "\n"
     prompt += "\n" + (ROOT / "manager-duty.md").read_text(encoding="utf-8") + "\n"
+    limits = machine_limit.configured_limits()
+    if b'"agents"' in limits:
+        prompt += (f"Put {json.dumps(desktop_launch('start', '--'))} before the argv of every local agent "
+                   "you start or resume with tab.new, space.new or hc run. Tell leads the same. "
+                   "Leave a terminal showing `lantern: agent start waiting` alone. It starts by itself. "
+                   "If a start's result is unclear, check `hc ls --all` before trying again.\n")
+    if b'"slots"' in limits:
+        path = str(launcher("lantern-app"))
+        command = cmd_command_line([path]) if os.name == "nt" else shlex.quote(path)
+        prompt += ("Tell every agent you brief to run builds, tests and linters as "
+                   f"`{command} run -- <command>` with a long timeout because they may wait. "
+                   "Do not use it for servers or watchers.\n")
     if mode:
         target = binding["target"]
         os.environ["KATA_CLOSE_TRANSCRIPT_ENABLED"] = "false"
@@ -1473,6 +1488,11 @@ def watch_readout(argv: list[str]) -> None:
 def main() -> int:
     try:
         command, *args = sys.argv[1:] or ["open"]
+        if command in ("run", "start"):
+            try:
+                return machine_limit.run(args, command)
+            except KeyboardInterrupt:
+                return 130
         if command == "read-model":
             read_model(args)
         elif command == "install":
@@ -1507,7 +1527,7 @@ def main() -> int:
                 os.environ["HERDR_PANE_ID"] = record["pane"]
             watch_readout(watcher_args(command, state, sys.executable))
         else:
-            raise RuntimeError("Usage: lantern-app [open|install|tab-copy|snapshot|chat|kata|kata-schedule|kata-report|field|system|usage|read-model]")
+            raise RuntimeError("Usage: lantern-app [open|install|run|start|tab-copy|snapshot|chat|kata|kata-schedule|kata-report|field|system|usage|read-model]")
         return 0
     except (RuntimeError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         print("lantern-app: " + field.clean(exc, 400), file=sys.stderr)

@@ -150,7 +150,7 @@ def darwin_process_info(pid: int) -> bytes:
     lib.proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_uint64, ctypes.c_void_p, ctypes.c_int]
     buffer = ctypes.create_string_buffer(136)
     if lib.proc_pidinfo(pid, 3, 0, buffer, len(buffer)) != len(buffer):
-        raise OSError("Process identity unavailable")
+        raise OSError(ctypes.get_errno(), "Process identity unavailable")
     return buffer.raw
 
 

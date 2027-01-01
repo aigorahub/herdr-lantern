@@ -513,6 +513,69 @@ warn once on stderr when the one-minute load exceeds `LANTERN_LOAD_WARN` times
 the CPU count. The guard is off by default, checks only local load, and gives
 up after a few seconds with the launch's output and exit code unchanged.
 
+**Queue builds, tests and linters.** To limit heavy commands for one user
+account, in all its workspaces, create
+`~/.config/herdr/plugins/config/aigora.lantern/limits.json`:
+
+```json
+{"slots": 4, "cpu_percent": 50}
+```
+
+Then run `lantern-app run -- go test ./...`. With these numbers, up to four
+commands run at once. The first in line starts when a slot is free and the
+whole machine's CPU use is below 50%. The first reading takes about two seconds.
+Waiting commands say why on stderr. Edit the file to change the limits, or
+delete it to turn them off. Running commands keep going.
+
+Only commands started this way count. Start a new desktop chat so it tells
+agents to use the queue. On Linux, run `lantern-app run` outside sandboxes
+with their own process list, such as Codex's or Claude Code's. Other
+sandboxes need write access to
+`~/.local/state/herdr/plugins/aigora.lantern/limit/`. For other agents,
+including legacy plugin chats, paste this line into `AGENTS.md` with the
+full path to your launcher:
+
+> Run builds, tests and linters as `lantern-app run -- <command>` with a long timeout because they may wait. Do not use it for servers or watchers.
+
+**Limit agent starts.** Lantern can make new agents on this machine wait while
+too many are working or the CPU is busy. To turn this on, add `agents` to the
+same `limits.json`. `cpu_percent` is required and `slots` is optional:
+
+```json
+{"agents": 20, "cpu_percent": 50}
+```
+
+Then start a new chat in the desktop app or legacy plugin. The desktop chat
+starts and resumes agents with `lantern-app start -- <command>`. Each tab
+opens at once, but its agent waits until fewer than 20 agents are working or
+starting and CPU use is below 50%.
+The tab and Field Status say why. Close the tab to cancel.
+
+In the legacy plugin, `herdr agent start` counts the chat making the request,
+so set `agents` to at least 2. If every working agent is waiting on a legacy
+start, stop one of them to free a place.
+
+To turn the limit off, remove `agents`, or delete the file if it has no
+`slots`. Waiting agents then start.
+
+Idle agents do not count. Each start holds a place for 60 seconds, even if it
+fails. An agent that takes longer to report working doesn't count until it
+does, so another can start in the meantime. Legacy agents count on the
+server making the start; others may not, even those in the app.
+A provider switch waits before it opens its tab, and its replacement may
+count twice for up to 60 seconds.
+
+These do not wait:
+
+- desktop starts without `lantern-app start --`
+- work sent to open agents
+- remote starts and automatic restores
+- starts by agents that the legacy chat opened, which call Herdr directly
+- headless Codex jobs, which do not count either
+
+On Windows, usage and `reap` cannot identify agents started with
+`lantern-app start --`.
+
 Register each new assignment with `field-status task <pane-id> <task-id>`. Run
 `field-status pending` to get JSON with the current task and token. Inspect the
 output and record the review:

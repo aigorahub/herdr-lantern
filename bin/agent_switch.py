@@ -11,9 +11,11 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 import uuid
 
 import field_status as field
+import machine_limit
 import usage_runtime as runtime
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -70,6 +72,8 @@ def invoke(binary: str, args: list[str], *, mutate: bool = False) -> str:
     env = field.herdr_environment(binary)
     if mutate:
         env["HERDR_HELPER_OK"] = "1"
+    if args[:2] == ["agent", "start"]:
+        env["LANTERN_START_PLACE"] = "1"
     if args[:2] == ["agent", "prompt"]:
         env["LANTERN_SWITCH_PROMPT"] = "1"
     proc = subprocess.run(field.herdr_command(binary, args), capture_output=True, text=True,
@@ -109,6 +113,13 @@ def verify_destination(binary: str, pane: str, slug: str, kind: str) -> None:
     after = ready()
     if any(before.get(key) != after.get(key) for key in ("terminal_id", "agent_session", "completion_seq")):
         raise ValueError("Replacement changed during startup")
+
+
+def validate_offer(offered: dict, token: str, source: dict) -> None:
+    if offered.get("token") != token or offered.get("source") != source:
+        raise ValueError("Offer is stale; inspect the source limit again")
+    if offered.get("started"):
+        raise ValueError("This offer already started a replacement agent")
 
 
 def main() -> int:
@@ -175,17 +186,32 @@ def main() -> int:
             field.write_json(offer_path, value)
             print(json.dumps(value))
             return 0
-        offered = field.read_json(offer_path, {})
-        if offered.get("token") != args.token or offered.get("source") != source:
-            raise ValueError("Offer is stale; inspect the source limit again")
-        if offered.get("started"):
-            raise ValueError("This offer already started a replacement agent")
-        route = routes.get(args.route)
-        if not route or offered.get("routes", {}).get(args.route) != route:
-            raise ValueError("Choose an unchanged configured route from this offer")
+
+        def read_offer():
+            offered = field.read_json(offer_path, {})
+            validate_offer(offered, args.token, source)
+            route = field.read_json(config_path, {"routes": {}})["routes"].get(args.route)
+            if not route or offered.get("routes", {}).get(args.route) != route:
+                raise ValueError("Choose an unchanged configured route from this offer")
+            return offered, route
+
+        offered, route = read_offer()
         context = args.context_file.read_bytes().decode("utf-8")
         if not context.strip() or len(context) > 48000:
             raise ValueError("Task context must contain 1-48000 characters")
+        cwd = source["cwd"]
+        if not source["agent_session"] and not (source["terminal_id"] and
+                (source["completion_seq"] is not None or source["state_change_seq"] is not None)):
+            raise ValueError("Cannot verify the source session on this Herdr version")
+        if not isinstance(cwd, str) or not cwd:
+            raise ValueError("Source workspace has no working directory")
+        if b'"agents"' in machine_limit.configured_limits():
+            lock.close()
+            machine_limit.run(["--herdr", binary, "--pane", ""], "start")
+            lock = runtime.FileLock(state / "switch.lock")
+            while not lock.acquire():
+                time.sleep(0.05)
+            offered, route = read_offer()
         resolved, availability = resolve(route)
         if not availability.get("available"):
             raise ValueError(availability.get("reason", "Selected route is unavailable"))
@@ -193,13 +219,7 @@ def main() -> int:
                          if item.get("route") == args.route), {})
         if selected.get("resolved") != resolved:
             raise ValueError("Resolved route changed; inspect a new offer before selecting a model")
-        cwd = source["cwd"]
-        if not source["agent_session"] and not (source["terminal_id"] and
-                (source["completion_seq"] is not None or source["state_change_seq"] is not None)):
-            raise ValueError("Cannot verify the source session on this Herdr version")
-        if not isinstance(cwd, str) or not cwd:
-            raise ValueError("Source workspace has no working directory")
-        # The source may have resumed while the route catalog was loading.
+        # The source may have resumed while waiting for a place or loading the catalog.
         if identity(*target(binary, args.pane)) != source:
             raise ValueError("Source session changed; inspect the source limit again")
         slug = "continue-" + uuid.uuid4().hex[:10]

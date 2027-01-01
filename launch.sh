@@ -712,6 +712,10 @@ $herd_workflows
 EOF
 )
 full_prompt=$prompt$appendix
+if helper_limits_agent_starts; then
+    full_prompt="$full_prompt
+- \`herdr agent start\` and \`agent-switch start\` may wait for the start limit, so run both with a long timeout."
+fi
 
 real_herdr=${HERDR_REAL:-}
 if [ -z "$real_herdr" ] || [ ! -x "$real_herdr" ]; then

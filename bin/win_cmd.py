@@ -7,6 +7,7 @@ batch shim runs.
 
 from __future__ import annotations
 
+import shutil
 import subprocess
 from pathlib import Path
 
@@ -32,6 +33,17 @@ def cmd_argv(argv: list[str], comspec: str) -> list[str]:
 
 def batch_file(path: str) -> bool:
     return Path(path).suffix.lower() in {".cmd", ".bat"}
+
+
+def windows_start_command(argv: list[str], comspec: str) -> list[str] | str:
+    # cmd.exe cuts a batch argument at the first line break. npm also installs a PowerShell shim.
+    if not batch_file(argv[0]) or not any("\n" in arg or "\r" in arg for arg in argv[1:]):
+        return windows_command(argv, comspec)
+    script = Path(argv[0]).with_suffix(".ps1")
+    if not script.is_file():
+        raise ValueError(f"{argv[0]} is a batch file and cannot take an argument with a line break")
+    shell = shutil.which("pwsh") or "powershell.exe"
+    return [shell, "-NoProfile", "-File", str(script), *argv[1:]]
 
 
 def windows_command(argv: list[str], comspec: str) -> list[str] | str:

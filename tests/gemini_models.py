@@ -56,6 +56,7 @@ class GeminiModels(unittest.TestCase):
         self.env = patch.dict(os.environ, {
             'PATH': str(self.root) + os.pathsep + os.environ['PATH'],
             'LANTERN_GEMINI_PACKAGE_ROOT': str(self.root),
+            'LANTERN_START_PLACE': '1',
             'LANTERN_GEMINI_ACK_NATIVE_ROUTING': '1',
             'LANTERN_GEMINI_EFFORT_BRIDGE': '',
         })

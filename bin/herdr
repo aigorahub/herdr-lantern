@@ -60,6 +60,10 @@ case ${HERDR_HELPER_OK:-} in
                 $python "$self_dir/gemini-start-check.py" "$@"
             ) || exit 2
         fi
+        if [ -z "${LANTERN_START_PLACE:-}" ] && helper_limits_agent_starts; then
+            pane=$(helper_argv_option_value --pane "$@") || pane=
+            sh "$self_dir/lantern-app" start --herdr "$real" --pane "$pane" || exit $?
+        fi
         helper_launch_guard "$self_dir"
         helper_relay_agent_start "$real" "$@"
         exit $?

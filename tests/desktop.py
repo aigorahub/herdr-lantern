@@ -1,7 +1,7 @@
 """Desktop protocol and configuration boundaries. No live user processes."""
 from __future__ import annotations
 
-from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from contextlib import closing, contextmanager, redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from itertools import count
 from pathlib import Path
@@ -162,6 +162,377 @@ class ReadoutHome:
     def mutations(self):
         return [(method, params) for method, params in self.actions
                 if method in {"terminal.kill", "pane.close", "pane.split"}]
+
+
+def setUpModule():
+    tmp = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(tmp.cleanup)
+    home = patch.object(desktop.machine_limit, "account_home", return_value=Path(tmp.name))
+    home.start()
+    unittest.addModuleCleanup(home.stop)
+
+
+class CommandLimitTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.settings = self.home / ".config/herdr/plugins/config/aigora.lantern/limits.json"
+        self.settings.parent.mkdir(parents=True)
+        self.queue = self.home / ".local/state/herdr/plugins/aigora.lantern/limit/queue.json"
+        self.env = {k: v for k, v in os.environ.items()
+                    if not k.startswith(("LANTERN_", "HERDR_", "HC_", "KATA_"))}
+        # The real launcher and nested commands must never see the account's limits.
+        (self.home / "sitecustomize.py").write_text("""
+import os, sys, types
+from pathlib import Path
+home = str(Path(__file__).parent)
+if Path(sys.argv[0]).name == "desktop.py":
+    Path(home, "launcher-isolated").touch()
+if os.name == "nt":
+    import usage_runtime
+    usage_runtime.windows_profile = lambda: home
+else:
+    import pwd
+    pwd.getpwuid = lambda uid: types.SimpleNamespace(pw_dir=home)
+""", encoding="utf-8")
+        self.env.update(HOME=tmp.name, USERPROFILE=tmp.name, LANTERN_HC_BIN=str(self.home / "hc"),
+                        LANTERN_APP_BIN=str(self.home / "app"),
+                        PYTHONPATH=os.pathsep.join((tmp.name, str(desktop.ROOT / "bin"))))
+        self.launch = [str(desktop.launcher("lantern-app")), "run", "--"]
+        driver = self.home / "driver.py"
+        driver.write_text(f"""
+import sys, time, types
+sys.path.insert(0, {str(desktop.ROOT / 'bin')!r})
+import desktop
+import machine_limit as limit
+# Older macOS Python gives each process its own monotonic clock origin.
+if sys.argv[1] == "run":
+    limit.time = types.SimpleNamespace(time=lambda: time.time() * 10, sleep=lambda n: time.sleep(n / 10))
+limit.counters = lambda: ((idle := int(time.time() * 100)), idle * 2)
+sys.exit(desktop.main())
+""", encoding="utf-8")
+        self.driver = [sys.executable, str(driver), "run", "--"]
+
+    def enable(self):
+        self.settings.write_text('{"slots": 1, "cpu_percent": 75}')
+
+    @unittest.skipIf(os.name == "nt", "POSIX exec and shell fixture")
+    def test_two_starts_share_the_last_place(self):
+        self.settings.write_text('{"agents":2,"cpu_percent":75}')
+        hc = self.home / "hc"
+        hc.write_text('#!/bin/sh\nread -r request\ncommand cat "$HOME/reply"\n')
+        hc.chmod(0o700)
+
+        def working(*addresses):
+            rows = [dict(address=a, state="live", status=dict(app="pi", state="working")) for a in addresses]
+            (self.home / "next").write_text(json.dumps(dict(id=1, result=dict(terminals=rows))))
+            (self.home / "next").replace(self.home / "reply")
+
+        working("busy")
+        task = "two words\nnext line"
+        redirected = self.home / "redirected"
+        redirected.mkdir()
+        script = ('import pathlib,sys,os; '
+                  'pathlib.Path(os.environ["HOME"], os.environ["HC_TERMINAL_ID"]).write_text(sys.argv[1])')
+        processes = []
+        for address in ("first", "second"):
+            proc = subprocess.Popen(self.driver[:2] + ["start", "--", sys.executable, "-c", script, task],
+                                    env=dict(self.env, HOME=str(redirected), HC_TERMINAL_ID=address))
+            processes.append(proc)
+            self.addCleanup(proc.wait, 3)
+            self.addCleanup(proc.kill)
+
+        deadline = time.monotonic() + 15
+        while time.monotonic() < deadline:
+            started = [a for a in ("first", "second") if (redirected / a).exists()]
+            waiting = desktop.field.read_json(self.queue, {}).get("starts", [])
+            if started and waiting and "2 of 2" in waiting[0]["reason"]:
+                break
+            time.sleep(.03)
+        else:
+            self.fail("expected one agent running and one waiting for capacity")
+
+        first, = started
+        working(first)
+        for proc in processes:
+            self.assertEqual(proc.wait(15), 0)
+        for name in ("first", "second"):
+            self.assertEqual((redirected / name).read_text(), task)
+
+    def test_windows_start_keeps_a_multiline_task(self):
+        shim = self.home / "agent shim.cmd"
+        script = shim.with_suffix(".ps1")
+        shim.write_bytes(b'@"%TEST_PYTHON%" "%~dp0agent.py" %*\r\n')
+        script.write_text('& $env:TEST_PYTHON "$PSScriptRoot/agent.py" @args\nexit $LASTEXITCODE\n', encoding="ascii")
+        task = "Fix the login bug.\nKeep %PATH% and  100% intact.\r\nReport back."
+        if os.name == "nt":
+            (self.home / "agent.py").write_text("import json, sys; print(json.dumps(sys.argv[1:]))", encoding="ascii")
+            result = subprocess.run(self.driver[:2] + ["start", "--", str(shim), task],
+                                    env=dict(self.env, TEST_PYTHON=sys.executable,
+                                             PSExecutionPolicyPreference="RemoteSigned"), capture_output=True,
+                                    check=True, text=True, timeout=15)
+            self.assertEqual(json.loads(result.stdout), [task])
+
+        limit = desktop.machine_limit
+        with patch.object(limit, "os", SimpleNamespace(name="nt", environ={})), \
+                patch.object(limit.shutil, "which", side_effect=lambda name: str(shim) if name == "agent" else None), \
+                patch.object(limit, "account_home", return_value=self.home), patch.object(limit.signal, "signal"), \
+                patch.object(limit.subprocess, "Popen") as popen:
+            limit.run(["--", "agent", task], "start")
+            self.assertEqual(popen.call_args.args[0], ["powershell.exe", "-NoProfile", "-File", str(script), task])
+            script.unlink()
+            self.settings.write_text('{"agents":1,"cpu_percent":50}')
+            with patch.object(limit, "counters", side_effect=AssertionError("unexpected wait")), \
+                    self.assertRaisesRegex(ValueError, "line break"):
+                limit.run(["--", "agent", task], "start")
+            popen.assert_called_once()
+
+    def start_inventory(self):
+        binary = self.home / "legacy" / "herdr"
+        binary.parent.mkdir()
+        shim = self.home / "shim"
+        shim.touch()
+        try:
+            binary.symlink_to(shim)
+        except OSError:
+            if os.name != "nt":
+                raise
+        bridge = {"argv": [str(self.home / "herdr"), "terminal", "attach", "pane"]}
+        helper = dict(address="helper", state="live", status=dict(app="pi", state="working"))
+        terminals = [helper, dict(helper, address="box/t7"), dict(helper, address="caller"),
+                     dict(helper, address="box/t8", foreground={"argv": [
+                         str(self.home / "remote" / "herdr"), "terminal", "attach", "pane"]}),
+                     dict(helper, address="bridge", foreground=bridge)]
+        state = self.home / ".local/state/herdr/plugins/aigora.lantern/desktop"
+        state.mkdir(parents=True)
+        (state / "home.json").touch()
+        return str(binary), terminals
+
+    def test_start_waits_for_inventory_cpu_and_expiry(self):
+        limit = desktop.machine_limit
+        self.settings.write_text('{"agents":6,"cpu_percent":50}')
+        subprocess.run(self.driver + [sys.executable, "-V"], env=self.env, check=True, timeout=15)
+        self.assertFalse(self.queue.exists())
+        binary, terminals = self.start_inventory()
+        now = [0]
+        reasons = []
+
+        def advance(seconds):
+            reasons.append(limit.start_status())
+            now[0] = next(ticks)
+
+        ticks = iter([2, 4, 6, 65, 67])
+        clock = SimpleNamespace(time=lambda: now[0], sleep=advance)
+
+        inventory = [dict(terminal_id="one", agent_status="working"),
+                     dict(terminal_id="two", agent_status="working"),
+                     dict(pane_id="p", terminal_id="three", agent_status="working")]
+
+        with patch.object(limit, "account_home", return_value=self.home), patch.object(limit, "time", clock), \
+                patch.dict(os.environ, HC_TERMINAL_ID="caller", HOME=str(self.home / "other")), \
+                patch.object(desktop, "HC", sys.executable), \
+                patch.object(desktop, "core_calls", side_effect=[[dict(terminals=terminals)], RuntimeError(),
+                                                                 *[[dict(terminals=terminals)]] * 3]), \
+                patch.object(limit, "herdr_list", return_value=inventory) as queries, \
+                patch.object(limit, "counters", side_effect=[(0, 0), (50, 100), (150, 200), (250, 300),
+                                                            (350, 400), (450, 500)]):
+            os.environ.pop("LANTERN_DESKTOP_STATE_DIR", None)
+            with self.subTest(source="desktop"):
+                self.assertEqual(limit.working_agents(""), {"caller", "helper", "one", "two", "p"})
+            for pane in ("a", "b"):
+                limit.run(["--herdr", binary, "--pane", pane], "start")
+            self.assertEqual({call.args[0] for call in queries.call_args_list}, {binary, str(self.home / "herdr")})
+        self.assertTrue(any("6 of 6" in reason for reason in reasons))
+        self.assertIn("can't count", reasons[2])
+        self.assertTrue(any("50%" in reason for reason in reasons))
+
+    def check_apple_launcher(self):
+        keys = ("CPATH", "LIBRARY_PATH", "SDKROOT", "MANPATH")
+        env = dict(self.env, PATH="/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin")
+        for key in keys:
+            env.pop(key, None)
+        result = subprocess.run(self.launch + ["/usr/bin/env"], capture_output=True,
+                                text=True, env=env, check=True, timeout=6)
+        self.assertTrue((self.home / "launcher-isolated").exists())
+        self.assertFalse(set(keys).intersection(line.partition("=")[0] for line in result.stdout.splitlines()))
+
+    def test_streams_path_and_exit(self):
+        if sys.platform == "darwin":
+            self.check_apple_launcher()
+        script = "import os,sys; print(os.environ['PATH'], sys.argv[1], input()); sys.exit(7)"
+        command = [sys.executable, "-c", script, "two words"]
+        if os.name != "nt":
+            (self.home / "bin").mkdir()
+            self.env["PATH"] = "/usr/bin:/bin"
+        for prefix in (self.launch, self.driver):
+            result = subprocess.run(prefix + command, input="hello", capture_output=True,
+                                    text=True, env=self.env, check=False, timeout=6)
+            self.assertEqual(result.returncode, 7, result.stderr)
+            self.assertEqual(result.stdout, self.env["PATH"] + " two words hello\n")
+            if prefix == self.launch:
+                self.assertFalse(self.queue.parent.exists())
+                self.enable()
+            else:
+                self.assertEqual(result.stderr.count("CPU"), 1)
+
+    def test_bad_settings_and_broken_queue(self):
+        for bad in ("{", '{"slots": true, "cpu_percent": 75}'):
+            self.settings.write_text(bad)
+            result = subprocess.run(self.driver + [sys.executable, "-V"], capture_output=True,
+                                    text=True, env=self.env, check=False, timeout=5)
+            self.assertIn("limits.json", result.stderr)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertFalse(result.stdout)
+        self.enable()
+        holder = self.slot_command()
+        self.assertIn("CPU", holder.stdout.readline())
+        self.assertTrue(holder.stdout.readline().strip())
+        waiter = self.slot_command()
+        self.assertIn("slots busy", waiter.stdout.readline())
+        # Finish any admission attempt that already read the valid settings.
+        with closing(desktop.runtime.FileLock(self.queue.with_suffix(".lock"))) as lock:
+            deadline = time.monotonic() + 5
+            while not lock.acquire():
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.02)
+            self.settings.write_text("{")
+        holder.communicate(timeout=5)
+        output, _ = waiter.communicate(timeout=5)
+        self.assertEqual(waiter.returncode, 0, output)
+        self.assertEqual(subprocess.run(self.driver + ["missing-lantern-test-command"],
+                                        env=self.env, check=False, timeout=5).returncode, 127)
+
+        self.enable()
+        self.queue.write_text("{")
+        result = subprocess.run(self.driver + [sys.executable, "-V"], capture_output=True,
+                                text=True, env=self.env, check=False, timeout=5)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(str(self.queue), result.stderr)
+        self.assertFalse(result.stdout)
+        self.assertEqual(self.queue.read_text(), "{")
+
+    def test_shared_readings_threshold_failure_and_wrap(self):
+        import machine_limit as limit
+        queue = {"waiting": [], "running": []}
+        entries = [{"id": str(i), "pid": os.getpid(), "start": ""} for i in range(2)]
+        settings = {"slots": 2, "cpu_percent": 50}
+        readings = [(0, 0), (50, 100), OSError(), (100, 200), (200, 300),
+                    (2**32 - 20, 2**32 - 10), (40, 90), (40, 170)]
+        with patch.object(limit, "counters", side_effect=readings) as read, patch.object(limit.time, "time") as clock:
+            for second in (0, 1, 2, 4, 5, 6, 17, 18):
+                clock.return_value = second
+                for entry in entries:
+                    self.assertTrue(limit.admit(queue, entry, settings))
+                self.assertFalse(queue["running"])
+            self.assertEqual(read.call_count, 5)
+            clock.return_value = 30
+            self.assertTrue(limit.admit(queue, entries[0], settings))
+            clock.return_value = 32
+            with patch.object(sys, "platform", "darwin"):
+                self.assertTrue(limit.admit(queue, entries[1], settings))
+                self.assertFalse(limit.admit(queue, entries[0], settings))
+            clock.return_value = 34
+            self.assertIn("CPU", limit.admit(queue, entries[1], settings))
+            self.assertEqual(queue["running"], entries[:1])
+
+    def test_system_cpu_counters(self):
+        import machine_limit
+        idle, total = machine_limit.counters()
+        self.assertGreater(total, 0)
+        self.assertLessEqual(0, idle)
+        self.assertLessEqual(idle, total)
+
+    def slot_command(self, **env):
+        script = "import os,sys; print(os.environ['LANTERN_LIMIT_SLOT'], flush=True); sys.stdin.read()"
+        proc = subprocess.Popen(self.driver + [sys.executable, "-c", script], env=dict(self.env, **env),
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.addCleanup(proc.__exit__, None, None, None)
+        self.addCleanup(proc.kill)
+        return proc
+
+    def test_parallel_nested_commands_keep_one_slot_after_parent_exits(self):
+        self.enable()
+        outer = self.slot_command()
+        self.assertIn("CPU", outer.stdout.readline())
+        slot = outer.stdout.readline().strip()
+        inner = [self.slot_command(LANTERN_LIMIT_SLOT=slot) for _ in range(2)]
+        for proc in inner:
+            self.assertEqual(proc.stdout.readline().strip(), slot)
+        outer.communicate(timeout=5)
+        self.settings.write_text('{"slots": 2, "cpu_percent": 75}')
+        other = self.slot_command()
+        output, _ = other.communicate(timeout=5)
+        self.assertEqual(other.returncode, 0, output)
+        self.assertNotIn("slots busy", output)
+        self.settings.write_text('{"slots": 1, "cpu_percent": 75}')
+        inner[0].communicate(timeout=5)
+        if os.name == "nt":
+            inner[1].kill()
+            inner[1].wait(timeout=5)
+        waiter = self.slot_command()
+        self.assertIn("1 of 1 slots busy", waiter.stdout.readline())
+        # Closing stdin lets the surviving command release its inherited pipes.
+        inner[1].communicate(timeout=5)
+        output, _ = waiter.communicate(timeout=5)
+        self.assertEqual(waiter.returncode, 0, output)
+
+    def test_one_slot_survives_dead_waiter_and_follows_command(self):
+        self.enable()
+        processes = {}
+        script = "import os,sys,pathlib; pathlib.Path(os.environ['HOME'], str(os.getpid())).touch(); sys.stdin.read()"
+
+        def start():
+            home = str(self.home / str(len(processes)))
+            env = dict(self.env, HOME=home, USERPROFILE=home, LANTERN_CONFIG_DIR=home, LANTERN_LIMIT_SLOT="expired")
+            proc = subprocess.Popen(self.driver + [sys.executable, "-c", script], stdin=subprocess.PIPE, env=env)
+            processes[proc.pid] = proc
+
+        def ready(waiters):
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                lock = desktop.runtime.FileLock(self.queue.with_suffix(".lock"))
+                try:
+                    data = desktop.field.read_json(self.queue, {}) if lock.acquire() else {}
+                finally:
+                    lock.close()
+                if data.get("running") and len(data["waiting"]) == waiters:
+                    pid = data["running"][0]["pid"]
+                    if list(self.home.glob(f"*/{pid}")):
+                        return pid, [item["pid"] for item in data["waiting"]]
+                time.sleep(0.02)
+            self.fail(str(data))
+
+        try:
+            for index in range(4):
+                (self.home / str(index)).mkdir()
+                start()
+                if index:
+                    holder, waiting = ready(index)
+            self.assertEqual(len(list(self.home.glob("*/*[0-9]"))), 1)
+            first, middle, last = waiting
+            processes[middle].kill()
+            processes[middle].wait(3)
+            proc, = (p for pid, p in processes.items() if pid not in waiting)
+            if os.name == "nt":
+                proc.kill()
+                proc.wait(3)
+                self.assertEqual(ready(2), (holder, [first, last]))
+                proc.stdin.close()
+            else:
+                proc.terminate()
+            with proc:
+                self.assertEqual(ready(1)[1], [last])
+            if os.name != "nt":
+                self.assertEqual(proc.returncode, -signal.SIGTERM)
+            processes[first].stdin.close()
+            self.assertEqual(processes[first].wait(3), 0)
+            ready(0)
+        finally:
+            for proc in processes.values():
+                proc.kill()
+                proc.stdin.close()
+                proc.wait(5)
 
 
 class DesktopTests(unittest.TestCase):
@@ -1010,17 +1381,24 @@ class DesktopTests(unittest.TestCase):
             config.mkdir(parents=True)
             with desktop_platform("posix"), patch.dict(os.environ, {"LANTERN_DESKTOP_STATE_DIR": str(state)}), \
                     patch.object(Path, "home", return_value=home), \
+                    patch.object(desktop.machine_limit, "account_home", return_value=home), \
+                    patch.object(desktop, "launcher", return_value=Path("test folder/lantern-app")), \
                     patch.object(desktop, "helper_argv", side_effect=lambda conf, prompt, *_: ["helper", prompt]), \
                     patch.object(desktop, "helper_command", return_value=("codex", "helper")), \
                     patch.object(desktop.os, "chdir"), patch.object(desktop.os, "execv") as execute:
                 tasks = (desktop.ROOT / "kata-tasks.md").read_text(encoding="utf-8")
                 os.environ.pop("KATA_CLOSE_TRANSCRIPT_ENABLED", None)
-                for project in ("", "example-project"):
+                for limits in ('', '{', '{"slots":1}', '{"agents":2}', '{"slots":1,"agents":2}'):
+                    project = "example-project" if limits else ""
                     os.environ.pop("LANTERN_CONFIG_DIR", None)
                     (config / "helper.conf").write_bytes(
                         f'HELPER_KATA_PROJECT="{project}"\n'.encode() if project else b"")
+                    if project:
+                        (config / "limits.json").write_text(limits)
                     desktop.chat()
                     prompt = execute.call_args.args[1][1]
+                    self.assertEqual(f"'{desktop.launcher('lantern-app')}' run --" in prompt, "slots" in limits)
+                    self.assertEqual(json.dumps(desktop.desktop_launch("start", "--")) in prompt, "agents" in limits)
                     self.assertNotIn(tasks, prompt)
                     for step in ("--if-unowned --ttl 2h", "--parent <parent>"):
                         self.assertNotIn(step, prompt)
@@ -1648,6 +2026,8 @@ class DesktopTests(unittest.TestCase):
                 result = desktop.native_process({"foreground": fg, "cwd": str(Path.cwd())})
                 self.assertEqual((result["pid"], result["argv"]), (child, command[4:]))
                 self.assertEqual(fg["argv"], command)
+                fg["argv"] = command[:4] + desktop.desktop_launch("start", "--") + command[4:]
+                self.assertEqual(desktop.native_process({"foreground": fg, "cwd": str(Path.cwd())})["pid"], child)
 
     def test_desktop_app_aliases_and_omp_reap_match_the_agent(self):
         cwd = str(Path.cwd())

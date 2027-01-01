@@ -599,7 +599,7 @@ def wrap_cells(text, width):
 
 
 def render(rows: list[dict], note_data: dict, now: datetime, colors: bool = True,
-           width: int = 88, home_pane_id: str = "", *, warning: Optional[str] = None,
+           width: int = 88, home_pane_id: str = "", *, warning: Optional[str] = None, start_wait: str = "",
            schedules: Optional[list[str]] = None, alerts=(), tasks: bool = False, project=None, inbox=None) -> str:
     columns = width
     schedule_width = max(2, width - 2)
@@ -615,6 +615,7 @@ def render(rows: list[dict], note_data: dict, now: datetime, colors: bool = True
     warning_text = clean(warning, 240)
     if warning_text:
         lines.append(color(fit(warning_text, width), "red", colors))
+    lines.extend(color(line, "yellow", colors) for line in wrap_cells(clean(start_wait, 240), columns))
     lines.append("")
     important = dict(note_data.get("important", {}))
     important.update(enumerate(alerts))
@@ -1132,13 +1133,14 @@ def live_field(state_dir: Path, binary: str, timeout: float, now: datetime) -> F
 
 def refresh_locked(state_dir: Path, binary: str, timeout: float, now: datetime, colors: bool,
                    schedules: list[str] | None = None, alerts=(), tasks: bool = False, project=None, inbox=None) -> str:
+    import machine_limit
     note_data = notes(state_dir)
     field = live_field(state_dir, binary, timeout, now)
     # The viewport clips at the measured width even below render's layout floor.
     columns = shutil.get_terminal_size((88, 24)).columns
     return render(field.rows, note_data, now, colors, columns, field.home_pane_id,
                   warning=machine_warning(field.rows, width=columns), schedules=schedules, alerts=alerts, tasks=tasks,
-                  project=project, inbox=inbox)
+                  project=project, inbox=inbox, start_wait=machine_limit.start_status())
 
 
 def running_children(terminals: dict[str, dict]) -> dict[str, str]:
