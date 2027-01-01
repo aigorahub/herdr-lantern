@@ -3496,8 +3496,6 @@ class MonitorTests(unittest.TestCase):
         bad.extend([None, dict(missed, job_uid=[]), dict(missed, occurrence_key=42),
                     dict(missed, summary="invalid"), dict(missed, ended_at="invalid")])
 
-        pages = iter(enumerate([*bad, missed], 1))
-
         def page(argv, **kwargs):
             if "--status=failed,succeeded" in argv:
                 cursor, row = next(pages)
@@ -3505,12 +3503,18 @@ class MonitorTests(unittest.TestCase):
                 return subprocess.CompletedProcess(argv, 0, json.dumps(data))
             return self.command(argv, **kwargs)
 
-        feed = status.ScheduleFeed(None)
-        with patch.object(subprocess, "run", page):
-            rows = self.read(feed)
-        self.assertTrue(rows[-1].endswith(" failed"), rows)
-        self.assertIn("got no report", "\n".join(feed.alerts))
-        self.assertIn("history is incomplete", "\n".join(feed.alerts))
+        for match, last in ((True, missed), (False, bad[0])):
+            with self.subTest(match=match), patch.object(subprocess, "run", page):
+                pages = iter(enumerate([*bad, last], 1))
+                feed = status.ScheduleFeed(None)
+                rows = self.read(feed)
+                self.assertTrue(rows[-1].endswith(" failed"), rows)
+                alerts = "\n".join(feed.alerts)
+                if match:
+                    self.assertIn("got no report", alerts)
+                else:
+                    self.assertNotIn("got no report", alerts)
+                self.assertIn("history is incomplete", alerts)
 
     def test_executor_scans_keep_the_filter_on_every_page_and_ignore_foreign_runs(self):
         self.read()

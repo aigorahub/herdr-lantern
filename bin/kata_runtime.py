@@ -1212,7 +1212,8 @@ def alerts(kata, target, *, diagnostic=False):
         job = run["job_uid"]
         if run["status"] == "succeeded":
             decided.add(job)
-        # Only one wake can be outstanding, so older wakes also ended by this point.
+        # Kata lists runs newest first by creation time. A chat can have only one
+        # outstanding wake, so every older wake ended earlier.
         try:
             if field.parse_schedule_time(run.get("ended_at")).timestamp() <= cutoff:
                 break
