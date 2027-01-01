@@ -8,6 +8,7 @@ import re
 import secrets
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from codecs import BOM_UTF8
@@ -451,6 +452,124 @@ def work_metadata(issue):
         return {}, None
     signal = meta.get("work.attention", "")
     return meta, signal if isinstance(signal, str) else None
+
+
+PR_WAIT = "PR open, awaiting merge"
+
+
+def pr_steps(issue, url, replace):
+    meta, signal = work_metadata(issue)
+    if issue.get("blocked") or signal not in ("", "ok"):
+        raise ValueError("Check the assignment blocker first")
+    old = meta.get("work.pr_url")
+    if old and old != url and not replace:
+        raise ValueError("Different PR link. Use --replace to change it.")
+    ref = issue["short_id"]
+    steps = []
+    if old != url:
+        if "work.pr_state" in meta:
+            steps.append(("clear old PR state", ["meta", "unset", ref, "work.pr_state"]))
+        steps.append(("set PR link", ["meta", "set", ref, "work.pr_url", url]))
+    attention = []
+    for key, value in (("work.attention_msg", PR_WAIT), ("work.attention", "ok")):
+        if meta.get(key) != value:
+            attention.extend(["--meta", f"{key}={value}"])
+    if attention:
+        steps.append(("set next step", ["meta", "set", ref, *attention]))
+    if "needs-review" not in issue["labels"]:
+        steps.append(("add needs-review", ["label", "add", ref, "needs-review"]))
+    return steps
+
+
+def pr_open(state, ref, url, *, replace=False):
+    if not re.fullmatch("[a-z0-9]{4,}", ref) or not re.fullmatch(
+            r"https://github[.]com/[A-Za-z0-9-]+/[A-Za-z0-9_.-]+/pull/[1-9][0-9]*", url):
+        raise ValueError("Expected a Kata ref and a GitHub PR URL")
+    binary = str(desktop.READER)
+
+    def registration():
+        start = desktop.read_state(state / "chat-start.json")
+        tasks = field.acceptance_state(state)["tasks"]
+        matches = [(pane, task) for pane, task in tasks.items() if task.get("id") == ref]
+        if len(matches) != 1 or not start.get("terminal") or start["terminal"] != os.environ.get("HC_TERMINAL_ID"):
+            raise ValueError("Expected one registration in this Lantern chat")
+        pane, task = matches[0]
+        if (not task.get("project") or task_project(state, binary, task) != task["project"]
+                or not task.get("project_uid") or not task.get("issue_uid")
+                or not isinstance(task.get("registered_at"), str) or type(start.get("created_ms")) is not int
+                or field.parse_schedule_time(task["registered_at"]).timestamp() * 1000 < start["created_ms"]):
+            raise ValueError("Check the assignment registration")
+        return pane, task
+
+    pane, task = registration()
+    kata = Kata.local(task["project"], 30)
+
+    def inspect():
+        issue = tracked_issue(kata, ref, task["project_uid"])["issue"]
+        labels = issue.get("labels")
+        if (issue["uid"] != task["issue_uid"] or not isinstance(labels, list)
+                or "lantern-task" not in labels or "lantern-parent" in labels or not holds_claim(kata, issue)):
+            raise ValueError("Check the assignment and live claim")
+        title = field.kata_text(issue.get("title"), None)
+        if not title:
+            raise ValueError("Missing assignment title")
+        return issue["revision"], title, pr_steps(issue, url, replace)
+
+    def review(token=None):
+        with field.state_lock(state):
+            if registration() != (pane, task):
+                raise ValueError("Assignment changed")
+            rows, data = field.current(state, binary, 5)
+            row = field.find_agent(rows, pane)
+            if row["raw_status"] not in field.STOPPED:
+                return None
+            if not row["outcome"]:
+                # Validate the stopped turn before any writes, then commit only against that token.
+                field.record_outcome(row, data, ref, token or row["outcome_token"], "incomplete", url, PR_WAIT)
+                if token:
+                    field.write_json(state / "field-status-outcomes.json", data)
+                    if field.acceptance_state(state)["outcomes"].get(pane) != data["outcomes"][pane]:
+                        raise ValueError("Review not saved")
+            return row["outcome_token"]
+
+    revision, _, steps = inspect()
+    token = review()
+    errors = (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError)
+    while True:
+        step = steps[0][0] if steps else "record review"
+        if registration() != (pane, task):
+            raise ValueError("Assignment changed")
+        try:
+            current, title, pending = inspect()
+        except errors as exc:
+            raise ValueError(f"Could not verify assignment. Pending: {step}.") from exc
+        if current != revision or pending != steps:
+            raise ValueError(f"Issue changed. Check before you {step}.")
+        if not steps:
+            break
+        _, args = steps[0]
+        # label add is additive and has no --if-match. Check its revision on both sides.
+        if args[0] == "meta":
+            args.extend(["--if-match", str(revision)])
+        try:
+            saved = kata.read(*args)["issue"]
+            if saved["uid"] != task["issue_uid"] or saved["revision"] != revision + 1:
+                raise ValueError("Issue changed")
+        except errors as exc:
+            # A lost reply can hide a committed write. Never retry it blindly.
+            try:
+                _, _, left = inspect()
+            except errors:
+                raise ValueError(f"Could not verify: {step}. Run pr-open again.") from exc
+            remaining = left[0][0] if left else "check review"
+            raise ValueError(f"Run pr-open again to {remaining}.") from exc
+        revision, steps = saved["revision"], steps[1:]
+    try:
+        if not token or not review(token):
+            print("Agent still working. Record the review after it stops.", file=sys.stderr)
+    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+        raise ValueError("PR saved. Check the turn and record the review.") from exc
+    return f"{title} {url}"
 
 
 def remaining_work(meta, limit=90, fallback=""):

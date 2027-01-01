@@ -1783,6 +1783,101 @@ class MonitorTests(unittest.TestCase):
                     owner="bot", revision=4, assignment_expires_on=issue["assignment_expires_on"])
         return subprocess.CompletedProcess(argv, 0, json.dumps(dict(data, **changes)))
 
+    def test_pr_open_resumes_after_link_and_reviews_only_once(self):
+        url = "https://github.com/acme/app/pull/7"
+        pane = "w3:p1"
+        path = self.state / "field-status-outcomes.json"
+        task = {"id": "ab12", "project": "sample", "project_uid": "p", "issue_uid": "issue",
+                "registered_at": "2026-01-01T00:00:00Z"}
+        issue = self.claimed("ab12", title="Fix parser", metadata={})
+        meta = issue["metadata"]
+        writes = []
+        interrupt = True
+
+        def command(argv, **kwargs):
+            if argv[0] == "sh" or argv[1] in ("health", "projects"):
+                return self.command(argv, **kwargs)
+            self.assertEqual(argv[:2], ["kata", "--project=sample"])
+            self.assertEqual(argv[-1], "--json")
+            args = argv[2:-1]
+            if args[0] == "status":
+                return self.claim_status(argv, revision=issue["revision"], assignment_expires_on=issue["assignment_expires_on"])
+            if args[0] == "meta":
+                self.assertEqual(args[-2:], ["--if-match", str(issue["revision"])])
+                writes.append(args[3:-2])
+                if args[1] == "unset":
+                    del meta[args[3]]
+                elif args[3] == "--meta":
+                    meta.update(item.split("=", 1) for item in args[4:-2:2])
+                else:
+                    meta[args[3]] = args[4]
+                issue["revision"] += 1
+                if interrupt:
+                    raise subprocess.TimeoutExpired(argv, 1)
+            elif args[0] == "label":
+                self.assertEqual(args, ["label", "add", "ab12", "needs-review"])
+                writes.append(args[3:])
+                issue["labels"].append(args[3])
+                issue["revision"] += 1
+            else:
+                self.assertEqual(args, ["show", "ab12"])
+            return subprocess.CompletedProcess(argv, 0, json.dumps({"kata_api_version": 1, "project_uid": "p", "issue": issue}))
+
+        def run(*options, agent="done", change_turn=False):
+            def world(seq):
+                tabs, agents, workspaces = field(agent)
+                agents[-1]["completion_seq"] = seq
+                return self.desktop.World({}, {"tabs": tabs, "agents": agents, "workspaces": workspaces}, {})
+
+            observations = [world(1), world(2 if change_turn else 1)]
+            with patch.object(self.desktop, "read_world", side_effect=observations), patch.object(subprocess, "run", command), \
+                    redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
+                self.desktop.kata_command(["pr-open", "ab12", url, *options])
+            self.assertEqual(out.getvalue().splitlines(), ["Fix parser " + url])
+            return err.getvalue()
+
+        with self.assertRaises(ValueError):
+            run()
+        status.write_json(path, {"tasks": {pane: task}, "outcomes": {}})
+        live = issue["assignment_expires_on"]
+        issue["assignment_expires_on"] = "2020-01-01T00:00:00Z"
+        with self.assertRaises(ValueError):
+            run()
+        issue["assignment_expires_on"] = live
+        meta.update({"work.attention": "stuck", "work.attention_msg": "Missing input"})
+        with self.assertRaises(ValueError):
+            run()
+        self.assertEqual(meta["work.attention_msg"], "Missing input")
+        self.assertEqual(writes, [])
+        meta.clear()
+        with self.assertRaisesRegex(ValueError, "next step"):
+            run()
+        self.assertEqual(meta, {"work.pr_url": url})
+        interrupt = False
+        self.assertIn("working", run(agent="working"))
+        self.assertFalse(status.acceptance_state(self.state)["outcomes"])
+        run()
+        self.assertEqual(status.acceptance_state(self.state)["outcomes"][pane]["status"], "incomplete")
+        saved = path.stat().st_ino
+        run()
+        self.assertEqual(path.stat().st_ino, saved)
+        self.assertEqual(writes, [["work.pr_url", url],
+                                  ["--meta", "work.attention_msg=PR open, awaiting merge", "--meta", "work.attention=ok"],
+                                  ["needs-review"]])
+
+        writes.clear()
+        meta.update({"work.pr_url": url + "1", "work.pr_state": "closed"})
+        with self.assertRaisesRegex(ValueError, "--replace"):
+            run()
+        self.assertFalse(writes)
+        run("--replace")
+        self.assertEqual(writes, [["work.pr_state"], ["work.pr_url", url]])
+        self.assertNotIn("work.pr_state", meta)
+
+        with self.assertRaisesRegex(ValueError, "review"):
+            run(change_turn=True)
+        self.assertEqual(path.stat().st_ino, saved)
+
     def test_registration_requires_an_open_issue_under_a_live_timed_claim(self):
         live = field("working")
         world = self.desktop.World({}, dict(zip(("tabs", "agents", "workspaces"), live)), {})
