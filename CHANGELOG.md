@@ -4,6 +4,13 @@ All notable changes to Lantern, by Elves are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- In Kata record mode, ask Lantern what the next agent can take on a roadmap.
+  It checks Kata, roadmap comments and pull requests upstream and on your
+  fork, then recommends one slice with a reason and an invocation. It claims
+  and posts nothing until you assign the work (#231).
+
 ## [0.24.0] - 2026-12-30
 
 ### Added

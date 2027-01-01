@@ -278,6 +278,12 @@ its agent and checking ownership. When in doubt, wait for expiry.
 Automatic pickup waits for
 [kenn-io/kata#2638](https://github.com/kenn-io/kata/issues/2638).
 
+To choose work for a free agent, ask “What can I give the next agent on this
+roadmap?” Name the roadmap, its slices in order, the upstream repo and your
+fork. Lantern asks for anything you leave out. It recommends one slice, says
+why it passed over earlier ones and gives you the invocation for the agent,
+or lists what you need to settle first. Asking changes nothing in Kata or GitHub.
+
 #### Wakes and recurring tasks in record mode
 
 Wakes require local execution in `all` mode on an unpaused project.

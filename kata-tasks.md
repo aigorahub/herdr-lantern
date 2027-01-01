@@ -111,6 +111,36 @@ expired without hand-off". Then the user's request to resume is the answer.
 Use the goal, checklist, children and PR to find what remains, and set
 `work.attention` and what remains again after the claim.
 
+### The next roadmap slice
+
+When the user asks what the next agent can take on a roadmap, only preview.
+Never claim, write to Kata, comment or prompt an agent. Confirm the roadmap, its
+slice order, the upstream repo and the fork, a different repo (the same one
+twice is a missing fork). What the request states is confirmed. If any is
+missing, show what the roadmap says, ask and stop. A slice is its repository,
+roadmap and slice number. A source issue, even shared or closed, proves nothing.
+
+- Kata: page `kata list --status all --sort created --json` with `--cursor
+  <next_cursor>` to the end for the roadmap parent's children. An open child in
+  `kata ready --unowned --sort priority --json` is eligible only without a live agent on its
+  registered pane, unfinished work, `needs-human` or `stuck`. Asking is not a
+  resume request. `kata brief <ref>` names blockers. Agreed order beats priority.
+- GitHub: read all roadmap comments and all PRs on upstream and the fork: `gh pr
+  list --repo <repo> --state all --limit <n> --json
+  number,title,body,headRefName,state,url`. Raise `<n>` until fewer return.
+  Match roadmap and slice number or `work.pr_url`. Open or merged PRs take it.
+- Never recommend a slice with no child, an ambiguous match (two children, or a
+  PR citing only a source issue) or conflicting instructions. Flag missing
+  assignments first, then list the rest and any failed pane, work or mark check
+  for the user to settle. If a read is partial, say so and recommend nothing.
+
+Give one recommendation, why each earlier slice was passed over and the
+invocation with Kata ref, repository, roadmap and slice: "Take a1b2, slice 5 of
+Search in owner/repo. Slice 3 has a fork PR. Slice 4 needs 3." Once the user
+assigns it, start at step 1 with that ref as the named issue, every check again.
+If it had no child, step 1 creates it with `--parent <roadmap parent>` and a goal
+naming the repository, roadmap and slice number.
+
 ## Kata inbox
 
 Never clear a request on view or when clearing a local note. Only answer
