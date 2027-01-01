@@ -81,6 +81,21 @@ def bind(state: Path, project: str, expected_uid=None) -> dict:
     return dict(project=project, project_uid=project_uid, target=target, created_ms=terminal["created_ms"])
 
 
+def agent(terminal):
+    from codex_resets import seat_identity
+
+    if not terminal or "/" in terminal or terminal.startswith("-"):
+        return None
+    try:
+        term = json.loads(desktop.run([executable("hc"), "get", "--json", terminal], timeout=2))
+        if (term["address"] == terminal and term["state"] == "live" and term["created_ms"]
+                and not desktop.bridge(term)):
+            return [terminal, *seat_identity(term)]
+    except (OSError, RuntimeError, subprocess.SubprocessError, ValueError, TypeError, KeyError, AttributeError):
+        return None
+    return None
+
+
 def configured(path, *, tracked=False):
     try:
         content = path.read_bytes()

@@ -1783,13 +1783,65 @@ class MonitorTests(unittest.TestCase):
                     owner="bot", revision=4, assignment_expires_on=issue["assignment_expires_on"])
         return subprocess.CompletedProcess(argv, 0, json.dumps(dict(data, **changes)))
 
+    def test_doctor_verifies_only_the_latest_registration_and_original_process(self):
+        import kata_doctor
+        import kata_runtime
+
+        live = field()
+        live[1][1]["terminal_id"] = "term2"
+        world = self.desktop.World({}, dict(zip(("tabs", "agents", "workspaces"), live)), {})
+
+        def run(argv, **kwargs):
+            if argv[:3] == ["hc", "get", "--json"]:
+                data = dict(self.home, address=argv[3])
+            elif argv[:3] == ["kata", "--project=sample", "show"]:
+                ref = argv[3]
+                data = dict(kata_api_version=1, issue=self.claimed(ref, uid=ref + "-uid"))
+            elif argv[2] == "status":
+                return self.claim_status(argv)
+            else:
+                return self.command(argv, **kwargs)
+            return subprocess.CompletedProcess(argv, 0, json.dumps(data))
+
+        def register(pane, ref):
+            argv = ["field", "--state-dir", str(self.state), "--herdr", str(self.desktop.READER), "task", pane, ref]
+            with patch.object(sys, "argv", argv):
+                self.assertEqual(status.main(), 0)
+
+        def check(expected):
+            with redirect_stdout(io.StringIO()) as out:
+                kata_doctor.issue_checks(kata_runtime.Kata.local("sample", 5, "p"), "k3x9", self.state)
+            self.assertEqual([line for line in out.getvalue().splitlines() if line.startswith("agent: ")],
+                             ["agent: " + expected])
+
+        with patch.object(subprocess, "run", run), patch.object(self.desktop, "read_world", return_value=world), \
+                patch.object(self.desktop.runtime, "process_start", return_value="first") as start:
+            register("w3:p1", "k3x9")
+            check("original, in term3.")
+            start.return_value = "second"
+            check("replaced or gone. Send nothing.")
+            start.return_value = "first"
+            with patch.dict(self.home, state="finished"):
+                check("cannot verify. Send nothing.")
+            saved = status.acceptance_state(self.state)
+            del saved["tasks"]["w3:p1"]["agent"]
+            status.write_json(self.state / "field-status-outcomes.json", saved)
+            check("cannot verify. Send nothing.")
+            register("w3:p1", "ab12")
+            check("replaced or gone. Send nothing.")
+            register("w3:p1", "k3x9")
+            register("w2:p1", "k3x9")
+            check("original, in term2.")
+            register("w2:p1", "ab12")
+            check("replaced or gone. Send nothing.")
+
     def test_registration_requires_an_open_issue_under_a_live_timed_claim(self):
         live = field("working")
         world = self.desktop.World({}, dict(zip(("tabs", "agents", "workspaces"), live)), {})
         names = {}
 
         def run(argv, **kwargs):
-            if argv[0] == "sh" or argv[1] in ("health", "projects"):
+            if argv[0] in ("sh", "hc") or argv[1] in ("health", "projects"):
                 return self.command(argv, **kwargs)
             if argv[2] == "status":
                 return self.claim_status(argv, **names)
@@ -1880,7 +1932,7 @@ class MonitorTests(unittest.TestCase):
         def show(argv, **kwargs):
             if reader and reader in argv and argv[-1] == "list":
                 return subprocess.CompletedProcess(argv, 0, json.dumps(dict(result=world.view)))
-            if argv[0] == "sh" or argv[1] in ("health", "projects"):
+            if argv[0] in ("sh", "hc") or argv[1] in ("health", "projects"):
                 return self.command(argv, **kwargs)
             if argv[2] == "status":
                 return self.claim_status(argv)
