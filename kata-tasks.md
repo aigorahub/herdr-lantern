@@ -136,36 +136,36 @@ new request from that actor. If `changed` is false, refresh and report it.
 
 Offer "Wait for merge until <day>" only when the agent's latest turn has
 stopped, step 6's link, label and incomplete outcome are saved, step 4's check
-passes and you have just read the PR as open, not a draft, with only the merge
-left. A link alone proves nothing. If a check fails or can't be read, make no
-offer. Agree an exact future time and zone. If another `scheduled_on` is set,
-even in the past, show it and stop unless the user then picks a new date.
-Also stop if attention is `needs-human`, or `stuck` for another reason.
+passes and you just read the PR as open, not a draft, with only the merge left.
+A link alone proves nothing. If a check fails or can't be read, don't offer.
+Agree an exact future time and zone. If another `scheduled_on` is set, even in
+the past, show it and stop unless the user picks a new date. Also stop if
+attention is `needs-human`, or `stuck` for another reason.
 
-Guard each write as in step 5. Before every write here, retries and the clear
-included, `scheduled_on` must be unchanged since the user agreed or hold the
-date this wait saved. Otherwise show it and ask. Set `work.attention` to
-`stuck`, run `kata schedule <ref> "2027-01-08T09:00[America/New_York]"
+Guard every write here, retries and the clear included, as in step 5. First
+`scheduled_on` must be unchanged since the user agreed or be what this chat's
+last write left, even cleared. Otherwise show it and ask. Set `work.attention`
+to `stuck`, run `kata schedule <ref> "2027-01-08T09:00[America/New_York]"
 --if-match <revision>` with the agreed time, in quotes, then set what remains
 to "PR open, awaiting merge. Check it <date>". Show the issue and require the
 same UID, open, with all three values. Whenever it shows them, don't renew or
 update it, despite step 4, until its reminder or news. Never unassign. Let the
-claim lapse. If no other work needs the monitor, delete it as in the monitor
-instructions. Tell the user the reminder appears in the Kata inbox of the
-issue's author, or its owner if still claimed. Lantern shows only the inbox
-set with `kata on --inbox`. If a write fails, show the issue again and report
-what was and wasn't saved. While the claim is live, renew it and write only
-what is missing. If it is lost, write nothing more.
+claim lapse: that is expected, not lost under step 4, so don't stop the agent
+over it. Expiry replaces only `ok` notes, so Kata keeps this `stuck` one. If no
+other work needs the monitor, delete it as in the monitor instructions. Tell
+the user the reminder goes to the Kata inbox of the issue's author, or owner if
+still claimed. Lantern shows only the inbox set with `kata on --inbox`. If a
+write fails, show the issue and report what was and wasn't saved. If the claim
+is live, renew it and write only what is missing. If lost, write nothing more.
 
 On the reminder or news, read the PR first. The date alone never justifies a
-claim or close. A lapsed claim is expected here, not lost under step 4. Before
-any write, show the issue and require the same UID, open. If this chat's claim
-is live, step 4 applies. If no claim is live, claim as in step 2. Leave any
-other live claim alone. Then take the first case that fits:
+claim or close. Before writing, show the issue and require the same UID, open.
+Step 4 covers this chat's live claim. Leave any other alone. With none live,
+claim as in step 2 only just before a case's first write. Take the first fit:
 - Merged: close with step 6 and `pr:<merged URL>`.
 - Closed unmerged or unclear: report it, ask and leave the issue open.
 - Changes requested: report it, offer no wait. If the user asks to resume, run
-  `kata schedule <ref> - --if-match <revision>`, set what remains, then set
-  attention to `ok` and renew again.
-- Still open: if the offer's checks pass again, ask for a new date and repeat
-  the writes. Otherwise report what prevents another wait.
+  `kata schedule <ref> - --if-match <revision>`, set what remains, then
+  attention to `ok`, and renew again.
+- Still open: if the offer's checks pass (step 4's only with a live claim), ask
+  for a new date, claim if needed and repeat the writes. If not, say why.
