@@ -7,8 +7,8 @@ All notable changes to Lantern, by Elves are documented here.
 ### Added
 
 - In Kata record mode, ask Lantern to block one assignment on another. The
-  waiting assignment gets no new agent and its PR stays in draft until the
-  prerequisite closes as done and the assignment's own check passes (#228).
+  waiting assignment gets no new claim or agent until the prerequisite
+  closes, and its PR stays in draft until its own check also passes (#228).
 
 ## [0.24.0] - 2026-12-30
 
