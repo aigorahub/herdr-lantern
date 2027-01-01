@@ -905,10 +905,12 @@ class DesktopTests(unittest.TestCase):
             issue.setdefault("metadata", {})["work.pr_url"] = url
         issues.append(dict(uid="9", short_id="free", title="Free"))
         page = dict(issues=issues, complete=True)
+        query = "--project=acme list --status open --label lantern-task --sort created"
         replies = {
             "health --json": dict(ok=True, selected=dict(kind="local", state="ready")),
             "projects show --json -- acme": dict(project=dict(name="acme", uid="p", active=True)),
-            "--project=acme list --status open --label lantern-task --limit 20 --include-total --json": page,
+            query + " --meta work.attention=needs-human --limit 19 --json": {"issues": []},
+            query + " --limit 20 --include-total --json": page,
         }
 
         def run(argv, **kwargs):
@@ -1002,6 +1004,81 @@ class DesktopTests(unittest.TestCase):
             self.assertNotIn("take it again", self.kata("recover"))
             parent.update(blocked=True, metadata={})
             self.assertIn("clear what blocks", self.kata("recover"))
+
+    def test_kata_recover_pages_survive_renewals(self):
+        real_run = subprocess.run
+        created = [{"uid": str(i), "short_id": f"T{i}", "title": "Task", "labels": ["lantern-task"],
+                    "metadata": {"work.attention": "needs-human"} if i == 0 else {}}
+                   for i in range(29)]
+        updated = created[:1] + created[24:] + created[1:24]
+        fail_list = False
+
+        def run(argv, **kwargs):
+            def option(flag, default=None):
+                return argv[argv.index(flag) + 1] if flag in argv else default
+
+            if argv[0] != "kata":
+                return real_run(argv, **kwargs)
+            if argv[1] == "health":
+                data = {"ok": True, "selected": {"kind": "local", "state": "ready"}}
+            else:
+                self.assertEqual(argv[1:3], ["--project=acme", "list"])
+                order = created if option("--sort") == "created" else updated
+                rows = [row for row in reversed(order) if option("--label") in row["labels"]]
+                if "--meta" in argv:
+                    key, value = option("--meta").split("=")
+                    rows = [row for row in rows if row["metadata"].get(key) == value]
+                elif fail_list or option("--cursor") == "invalid":
+                    error = "unavailable" if fail_list else "validation"
+                    return subprocess.CompletedProcess(argv, 1, "", json.dumps({"error": {"code": error}}))
+                start = int(option("--cursor", 0))
+                end = start + (int(option("--limit")) or len(rows))
+                data = {"issues": rows[start:end], "total": len(rows)}
+                if end < len(rows):
+                    data["next_cursor"] = str(end)
+            return subprocess.CompletedProcess(argv, 0, json.dumps({**data, "kata_api_version": 1}))
+
+        def page(*args):
+            output = self.kata("recover", *args)
+            ids = [int(line.split()[0][1:]) for line in output.splitlines() if line.startswith("T")]
+            return ids, output
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+                "LANTERN_CONFIG_DIR": tmp, "LANTERN_DESKTOP_STATE_DIR": tmp}), patch.object(subprocess, "run", run):
+            (Path(tmp) / "helper.conf").write_text('HELPER_KATA_PROJECT="acme"\nHELPER_KATA_RUNTIME="lantern"\n')
+            first, output = page()
+            self.assertEqual(first, [0, *range(28, 9, -1)])
+            self.assertIn("lantern-app kata recover --cursor 19", output)
+            updated.reverse()
+            last, output = page("--cursor", "19")
+            self.assertEqual(last, list(range(9, 0, -1)))
+            self.assertIn("first page", output)
+            self.assertNotIn("more in Kata", output)
+            self.assertNotIn("--cursor", output)
+
+            with patch.dict(created[26]["metadata"], {"work.attention": "needs-human"}):
+                first, output = page()
+                self.assertEqual(first, [26, 0, 28, 27, *range(25, 10, -1)])
+                self.assertIn("lantern-app kata recover --cursor 18", output)
+
+            for row in created[:21]:
+                row["metadata"]["work.attention"] = "needs-human"
+            first, output = page()
+            self.assertEqual(first, [*range(20, 1, -1), 28])
+            self.assertIn("lantern-app kata recover --cursor 1", output)
+            updated.reverse()
+            middle, output = page("--cursor", "1")
+            self.assertEqual(middle, list(range(27, 20, -1)))
+            self.assertIn("lantern-app kata recover --cursor 21", output)
+            last, output = page("--cursor", "21")
+            self.assertEqual(last, [1, 0])
+            self.assertNotIn("--cursor", output)
+            for args in (["--cursor"], ["--cursor", ""]):
+                self.assertIn("Usage:", self.kata("recover", *args, code=1))
+            self.assertIn("lantern-app kata recover again without a cursor",
+                          self.kata("recover", "--cursor", "invalid", code=1))
+            fail_list = True
+            self.assertIn("Kata request failed", self.kata("recover", code=1))
 
     def test_desktop_prompt_includes_manager_rules_with_or_without_kata(self):
         with tempfile.TemporaryDirectory() as tmp:

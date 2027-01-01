@@ -4,6 +4,11 @@ All notable changes to Lantern, by Elves are documented here.
 
 ## [Unreleased]
 
+### Fixed
+
+- `lantern-app kata recover` shows requests for help first and prints a command
+  for the next page. Renewing older claims no longer hides new assignments (#221).
+
 ## [0.24.0] - 2026-12-30
 
 ### Added

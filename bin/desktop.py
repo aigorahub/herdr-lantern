@@ -567,9 +567,9 @@ def kata_command(args):
         from kata_doctor import diagnose
         diagnose(conf, state_path(), args[1] if len(args) == 2 else None)
         return
-    if args == ["recover"]:
+    if args == ["recover"] or (args[:2] == ["recover", "--cursor"] and len(args) == 3 and args[2].strip()):
         from kata_runtime import recover
-        kata_print("\n".join(recover(conf, state_path())))
+        kata_print("\n".join(recover(conf, state_path(), args[2] if len(args) == 3 else None)))
         return
     if args == ["status"]:
         config = read_settings(conf, inherit_project=True)
@@ -606,7 +606,7 @@ def kata_command(args):
         options.remove("--replace-monitor")
     if (args[:2] != ["on", "--project"] or len(args) < 3 or not args[2].strip()
             or (options and (len(options) != 2 or options[0] != "--inbox" or options[1].startswith("--")))):
-        raise RuntimeError("Usage: lantern-app kata on --project P [--inbox ADDRESS] [--replace-monitor] | off | status | recover | doctor [REF]")
+        raise RuntimeError("Usage: lantern-app kata on --project P [--inbox ADDRESS] [--replace-monitor] | off | status | recover [--cursor CURSOR] | doctor [REF]")
     address = options[1] if options else ""
     if options and not valid_inbox(address):
         raise RuntimeError("Use a printable inbox address safe for helper.conf (1 to 128 UTF-8 bytes)")
