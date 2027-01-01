@@ -1771,7 +1771,6 @@ unset LANTERN_START_PLACE LANTERN_DESKTOP_STATE_DIR HC_TERMINAL_ID HERDR_PANE_ID
 cat >"$fake_start/herdr" <<'EOF'
 #!/bin/sh
 case "$1 $2" in
-"tab list") printf '%s\n' '{"result":{"tabs":[{"tab_id":"t"}]}}'; exit 0 ;;
 "agent list")
     if [ -f "$HOME/polled" ]; then
         printf '%s\n' '{"result":{"agents":[{"tab_id":"t","pane_id":"caller","agent_status":"idle"}]}}'

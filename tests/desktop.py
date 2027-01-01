@@ -264,7 +264,7 @@ sys.exit(desktop.main())
 
     def test_start_waits_for_inventory_cpu_and_expiry(self):
         limit = desktop.machine_limit
-        self.settings.write_text('{"agents":4,"cpu_percent":50}')
+        self.settings.write_text('{"agents":6,"cpu_percent":50}')
         subprocess.run(self.driver + [sys.executable, "-V"], env=self.env, check=True, timeout=3)
         self.assertFalse(self.queue.exists())
         binary = str(self.home / "legacy" / "herdr")
@@ -286,9 +286,11 @@ sys.exit(desktop.main())
         clock = SimpleNamespace(time=lambda: now[0], sleep=advance)
 
         def inventory(server, item, timeout):
-            if server == os.path.realpath(binary):
-                return []
-            return [{"tab_id": "t", "agent_status": "working"}] if item == "tab" else [{"tab_id": "t"}]
+            if item == "tab":
+                return [{"tab_id": "t"}]
+            return [dict(tab_id="t", terminal_id="one", agent_status="working"),
+                    dict(tab_id="t", terminal_id="two", agent_status="working"),
+                    dict(tab_id="missing", pane_id="p", terminal_id="three", agent_status="working")]
 
         with patch.object(limit, "account_home", return_value=self.home), patch.object(limit, "time", clock), \
                 patch.dict(os.environ, HC_TERMINAL_ID="caller", HOME=str(self.home / "other")), \
@@ -300,7 +302,7 @@ sys.exit(desktop.main())
             os.environ.pop("LANTERN_DESKTOP_STATE_DIR", None)
             for pane in ("a", "b"):
                 limit.run(["--herdr", binary, "--pane", pane], "start")
-        self.assertIn("4 of 4", reasons[-2])
+        self.assertIn("6 of 6", reasons[-2])
         self.assertEqual(now[0], 67)
         self.assertIn("can't count", reasons[2])
         self.assertTrue(any("50%" in reason for reason in reasons))

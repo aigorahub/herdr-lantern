@@ -11,6 +11,7 @@ from pathlib import Path
 import re
 import subprocess
 import sys
+import time
 import uuid
 
 import field_status as field
@@ -178,11 +179,16 @@ def main() -> int:
             field.write_json(offer_path, value)
             print(json.dumps(value))
             return 0
-        offered = field.read_json(offer_path, {})
-        if offered.get("token") != args.token or offered.get("source") != source:
-            raise ValueError("Offer is stale; inspect the source limit again")
-        if offered.get("started"):
-            raise ValueError("This offer already started a replacement agent")
+
+        def read_offer():
+            offered = field.read_json(offer_path, {})
+            if offered.get("token") != args.token or offered.get("source") != source:
+                raise ValueError("Offer is stale; inspect the source limit again")
+            if offered.get("started"):
+                raise ValueError("This offer already started a replacement agent")
+            return offered
+
+        offered = read_offer()
         route = routes.get(args.route)
         if not route or offered.get("routes", {}).get(args.route) != route:
             raise ValueError("Choose an unchanged configured route from this offer")
@@ -203,7 +209,12 @@ def main() -> int:
         if not isinstance(cwd, str) or not cwd:
             raise ValueError("Source workspace has no working directory")
         if b'"agents"' in machine_limit.configured_limits():
+            lock.close()
             machine_limit.run(["--herdr", binary, "--pane", ""], "start")
+            lock = runtime.FileLock(state / "switch.lock")
+            while not lock.acquire():
+                time.sleep(0.05)
+            offered = read_offer()
         # The source may have resumed while waiting for a place or loading the catalog.
         if identity(*target(binary, args.pane)) != source:
             raise ValueError("Source session changed; inspect the source limit again")

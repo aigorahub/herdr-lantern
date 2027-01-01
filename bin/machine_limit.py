@@ -14,7 +14,7 @@ from contextlib import closing, suppress
 from pathlib import Path
 
 import usage_runtime as runtime
-from field_status import herdr_list, read_json, rows_for, write_json
+from field_status import herdr_list, read_json, write_json
 from lantern_session import process_state
 from win_cmd import windows_command
 
@@ -142,10 +142,15 @@ def working_agents(binary: str) -> set[str]:
     if not binary:
         working.discard(os.getenv("HC_TERMINAL_ID"))
     for server in binaries:
-        tabs, agents = (herdr_list(server, item, 5) for item in ("tab", "agent"))
-        for row in rows_for(tabs, agents, []):
-            if row["raw_status"] == "working":
-                working.add(server + ":" + (row["pane_id"] or row["tab_id"]))
+        for row in herdr_list(server, "agent", 5):
+            status = row["agent_status"]
+            if not isinstance(status, str) or not status:
+                raise ValueError("Invalid agent status")
+            if status == "working":
+                key = row.get("pane_id") or row["terminal_id"]
+                if not isinstance(key, str) or not key:
+                    raise ValueError("Invalid agent identity")
+                working.add(key)
     return working
 
 
@@ -216,7 +221,7 @@ def wait_for_slot(argv: list[str] | str, limits: dict, limit="slots", binary="",
     line = "starts" if starting else "waiting"
     entry = {"id": uuid.uuid4().hex, "pid": os.getpid(), "start": runtime.process_start(os.getpid())}
     if starting:
-        destination = binary + ":" + (pane or entry["id"]) if binary else os.getenv("HC_TERMINAL_ID")
+        destination = pane if binary else os.getenv("HC_TERMINAL_ID")
         entry.update(key=destination or entry["id"], reason="checking working agents")
     inherited = None if starting else os.getenv("LANTERN_LIMIT_SLOT")
     held = None

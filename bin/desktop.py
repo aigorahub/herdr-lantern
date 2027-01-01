@@ -897,7 +897,8 @@ def chat() -> int | None:
     if b'"agents"' in limits:
         prompt += (f"Put {json.dumps(desktop_launch('start', '--'))} before the argv of every local agent "
                    "you start or resume with tab.new, space.new or hc run. Tell leads the same. "
-                   "Leave a terminal showing `lantern: agent start waiting` alone. It starts by itself.\n")
+                   "Leave a terminal showing `lantern: agent start waiting` alone. It starts by itself. "
+                   "If a start's result is unclear, check `hc ls --all` before trying again.\n")
     if b'"slots"' in limits:
         path = str(launcher("lantern-app"))
         command = cmd_command_line([path]) if os.name == "nt" else shlex.quote(path)

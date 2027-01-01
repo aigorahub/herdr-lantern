@@ -135,11 +135,17 @@ sys.exit(0 if fixture['available'] else 3)
 
     def test_selected_route_gets_task_in_same_workspace_and_source_is_untouched(self):
         offer = self.configure_offer()
+
+        def interrupt(seconds):
+            code, result = self.run_cli("configure", "other", "--kind", "codex", "--model", "test-model")
+            self.assertEqual(code, 0, result)
+            raise KeyboardInterrupt
+
         switch.field.write_json(machine_limit.settings_path(), dict(agents=1, cpu_percent=50))
         with patch.object(machine_limit, 'counters', return_value=(0, 0)), \
                 patch.object(machine_limit, 'time') as clock, self.assertRaises(KeyboardInterrupt):
             clock.time.return_value = 0
-            clock.sleep.side_effect = KeyboardInterrupt
+            clock.sleep.side_effect = interrupt
             self.start(offer)
         self.assertFalse(any(row[:2] == ['tab', 'create'] for row in self.commands()))
         switch.field.write_json(machine_limit.settings_path(), dict(slots=0, cpu_percent=50))
