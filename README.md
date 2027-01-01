@@ -238,9 +238,11 @@ To stop inbox checks, set `HELPER_KATA_INBOX=""` in `helper.conf`.
 
 If a wake is missing, run `lantern-app kata doctor`. It checks project
 reads, schedule permissions, the Field Status watcher, chat readiness and
-runs waiting for a report. Use `lantern-app kata doctor ab12` to check
-ownership, expiry, open children and whether the issue has proof Lantern
-can use. Both commands only read. They never claim work or send a wake.
+runs waiting for a report. It also shows when the last wake that got a
+report was created, and whether that report was a success or failure. Use
+`lantern-app kata doctor ab12` to check ownership, expiry, open children and
+whether the issue has proof Lantern can use. Both commands only read. They
+never claim work or send a wake.
 
 Field Status shows PROJECT even with no agents seated. Every minute it
 counts open, ready and blocked issues and those that need you. A `+` means
@@ -288,7 +290,8 @@ between turns. Lantern installs a
 Stop hook for Claude Code on macOS and Linux in Kata record mode.
 Native Windows Claude and other helpers need their own integration to
 report `idle`. Wakes stay blocked without that report.
-A `done` status cannot trigger a wake.
+On macOS and Linux, a `done` status from Claude Code also counts as ready.
+A `done` status from any other helper cannot trigger a wake.
 
 For unfinished recurring work the chat creates one every-minute job. Field Status
 records the run in Kata before typing a fixed wake into its own idle,

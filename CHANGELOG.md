@@ -4,6 +4,17 @@ All notable changes to Lantern, by Elves are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- `lantern-app kata doctor` shows when the last wake that got a report was
+  created, and whether the chat reported success or failure (#216).
+
+### Fixed
+
+- On macOS and Linux, a Claude Code chat that reports `done` after a turn now
+  gets its monitor and scheduled wakes, and `lantern-app kata doctor` no longer
+  calls it not ready (#216).
+
 ## [0.24.0] - 2026-12-30
 
 ### Added

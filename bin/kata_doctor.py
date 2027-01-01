@@ -197,6 +197,7 @@ def run_checks(kata, target):
         print("runs: none awaiting a report")
     elif waiting is None:
         print("runs: indeterminate. Check the running observations.")
+    probe("last reported wake", lambda: last_report(kata, target))
 
 
 def pending_reports(kata, target):
@@ -211,6 +212,18 @@ def pending_reports(kata, target):
     if waiting:
         print("runs: waiting for a report")
     return waiting
+
+
+def last_report(kata, target):
+    for run in runtime.runs(kata, "failed,succeeded", target, diagnostic=True):
+        if not runtime.ours(run, target, kata.project_uid, ("failed", "succeeded")):
+            continue
+        if not runtime.valid_last_run(run, run["job_uid"]):
+            continue
+        if run["status"] == "succeeded" or run.get("summary", {}).get("message") in runtime.NOTES["failed"]:
+            print(f"last reported wake: {field.schedule_time(run['created_at'])} ET ({run['status']})")
+            return
+    print("last reported wake: none found in recent history")
 
 
 def issue_checks(kata, ref, state):

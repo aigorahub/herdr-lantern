@@ -3844,6 +3844,87 @@ class MonitorTests(unittest.TestCase):
             self.now += 5
         self.assertEqual(len(self.sent), 1)
 
+    @unittest.skipIf(os.name == "nt", "POSIX terminal protocol")
+    def test_claude_done_wakes_once_unless_a_new_turn_started(self):
+        import pty
+        import select
+
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        code = ("import fcntl, signal, termios; fcntl.ioctl(0, termios.TIOCSCTTY, 0); "
+                "print('ready', flush=True); signal.pause()")
+        child = subprocess.Popen([sys.executable, "-c", code], start_new_session=True,
+                                 stdin=slave, stdout=subprocess.PIPE)
+        self.addCleanup(child.stdout.close)
+        self.addCleanup(child.wait)
+        self.addCleanup(child.kill)
+        self.assertEqual(child.stdout.readline(), b"ready\n")
+        self.start.update(pid=child.pid, start=self.desktop.runtime.process_start(child.pid))
+        status.write_json(self.state / "chat-start.json", self.start)
+        self.home["foreground"]["pid"] = child.pid
+        self.home["status"] = {"state": "done"}
+        self.home["turn"] = 1
+
+        def report(state):
+            if self.home["status"]["state"] == "working" and state != "working":
+                self.home["turn"] += 1
+            self.home["status"]["state"] = state
+
+        def command(argv, **kwargs):
+            nonlocal busy_after
+            if argv[0] == "ps":
+                self.assertEqual(argv[-1], str(child.pid))
+                return self.real_run(argv, **kwargs)
+            if argv[0] == "hc":
+                if select.select([master], [], [], 0)[0]:
+                    self.assertIn(b"state=idle", os.read(master, 1024))
+                    report("idle")
+                if argv[1] == "send" and self.home["status"]["state"] != "idle":
+                    return subprocess.CompletedProcess(argv, 1, stderr=b'{"error":{"kind":"status_mismatch"}}')
+            result = self.command(argv, **kwargs)
+            if late_done and self.runs and argv[3:5] == ["run", "show"]:
+                report("done")
+            if busy_after and argv[:2] == ["hc", "get"]:
+                busy_after -= 1
+                if not busy_after:
+                    report("working")
+            return result
+
+        with patch.object(subprocess, "run", command):
+            late_done = False
+            busy_after = 0
+            self.assertIn("reports done", self.read()[0])
+            self.assertFalse(select.select([master], [], [], 0)[0])
+            self.assertFalse(self.runs)
+            self.assertFalse(self.sent)
+
+            home = self.state / "home.json"
+            status.write_json(home, dict(status.read_json(home, {}), helper_binary="/opt/bin/claude"))
+            self.home["foreground"]["name"] = "claude"
+            self.read()
+            self.assertEqual(len(self.sent), 1)
+            self.runs.clear()
+            self.sent.clear()
+            late_done = True
+            self.read()
+            self.assertEqual(len(self.sent), 1)
+            late_done = False
+            self.runs.clear()
+            self.sent.clear()
+            report("done")
+            busy_after = 1
+            self.assertIn("home not idle", self.read()[0])
+            self.assertFalse(select.select([master], [], [], 0)[0])
+            self.assertFalse(self.runs)
+            self.assertFalse(self.sent)
+
+            report("done")
+            busy_after = 2
+            self.read()
+            self.assertEqual(len(self.sent), 0)
+            self.assertEqual(next(iter(self.runs.values()))["summary"]["message"], "reason: not_delivered")
+
     def test_missing_binding_busy_chat_and_unsupported_authorities_do_not_insert(self):
         status.write_json(self.state / "chat-start.json", {"terminal": "t1"})
         self.read()

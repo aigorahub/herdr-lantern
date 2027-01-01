@@ -16,6 +16,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import NamedTuple
 
+import agent_status
 import desktop
 import field_status as field
 
@@ -306,6 +307,9 @@ def native_job(job):
 
 
 class Kata:
+    # The turn of a `done` that Lantern replaced. Each poll makes a new Kata.
+    replaced_turn = None
+
     def __init__(self, project, timeout):
         self.project = project
         self.project_uid = None
@@ -1319,14 +1323,15 @@ def bound_helper(terminal, binary, start):
     return desktop.active_helper({"foreground": dict(fg, argv=[*argv[:1], script])}, {}, binary)
 
 
-def idle(state, start, kata):
+def idle(state, start, kata, settle=False):
     home = field.read_json(state / "home.json", {})
     address = start.get("terminal")
     if (not address or home.get("terminal") != address or "/" in address or address.startswith("-")
             or not home.get("instance")
             or field.read_json(state / "chat-start.json", {}) != start):
         return "restart the Lantern chat"
-    terminal = json.loads(desktop.run([executable("hc"), "get", "--json", address], timeout=kata.remaining()))
+    get = [executable("hc"), "get", "--json", address]
+    terminal = json.loads(desktop.run(get, timeout=kata.remaining()))
     labels = terminal["labels"]
     if "herdr-kata.agent" in labels:
         return "herdr-kata is delivering"
@@ -1340,9 +1345,19 @@ def idle(state, start, kata):
     if terminal.get("reported") is not True:
         return "helper must report idle (no status)"
     reported = terminal["status"]["state"]
+    if reported == "done" and os.name != "nt" and Path(binary).name == "claude":
+        if not settle:
+            return ""
+        # Claude's done can replace the Stop hook's idle, and hc can only send conditionally on idle.
+        path = agent_status.terminal_path(start["pid"])
+        terminal = json.loads(desktop.run(get, timeout=kata.remaining()))
+        if (reported := terminal["status"]["state"]) == "done" and path:
+            kata.replaced_turn = terminal["turn"]
+            agent_status.report(path, "idle")
+            return ""
     if reported == "done":
         return "helper must report idle (reports done)"
-    return "" if reported == "idle" else "home not idle"
+    return "" if reported == "idle" and kata.replaced_turn in (None, terminal.get("turn")) else "home not idle"
 
 
 def admit(kata, project_uid, job, target, key):
@@ -1409,7 +1424,7 @@ def deliver(kata, state, data, target, feed):
     if (start.get("target") != target or start.get("project") != kata.project
             or start.get("project_uid") != project_uid):
         return "restart the Lantern chat"
-    block = idle(state, start, kata)
+    block = idle(state, start, kata, settle=True)
     if int(time.time() // 60) != due:
         feed.pending = False
         return block
@@ -1474,7 +1489,7 @@ def deliver(kata, state, data, target, feed):
                         or type(observed.get("revision")) is not int or observed["revision"] != 1
                         or any(observed.get(k) != run.get(k) for k in IDENTITY)):
                     return "run changed"
-                block = idle(state, start, kata)
+                block = idle(state, start, kata, settle=True) or idle(state, start, kata)
                 if not block and int(time.time() // 60) == due:
                     timeout = kata.remaining()
                     sending = True

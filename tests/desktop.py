@@ -765,7 +765,8 @@ class DesktopTests(unittest.TestCase):
                 foreground=dict(name="codex", pid=os.getpid()), labels={"lantern.desktop": "home", "lantern.instance": instance}, status=dict(state="idle"))
             with self.subTest("healthy"):
                 check("daemon: ready", "open issues: empty", "ready issues: empty", "priority", "authority: local",
-                      "define: allowed", "observe: allowed", "Field Status: running", "chat: idle", "runs: none")
+                      "define: allowed", "observe: allowed", "Field Status: running", "chat: idle", "runs: none",
+                      "last reported wake: none found in recent history")
             with patch.dict(replies, {"--project=acme ready --sort priority --limit 16 --json": "daemon_api_too_old",
                                       "--project=acme ready --json": dict(issues=[])}):
                 check("ready issues: empty", "unlimited")
@@ -834,6 +835,25 @@ class DesktopTests(unittest.TestCase):
             settled.clear()
             with self.subTest("invalid history with no running wakes"), patch.dict(replies, {history: dict(runs=None)}):
                 self.assertNotIn("none awaiting", check("run history: invalid data"))
+            with self.subTest("missed and undelivered wakes do not hide the last report"):
+                for minute, status, message in (
+                    (4, "failed", "reason: no_result"),
+                    (3, "failed", "reason: not_delivered"),
+                    (2, "failed", "Pass could not finish"),
+                    (1, "succeeded", "Checked outstanding work"),
+                ):
+                    due = datetime(2026, 12, 14, 14, minute, tzinfo=timezone.utc)
+                    key = f"minute:{int(due.timestamp()) // 60}"
+                    created = due.strftime("%Y-%m-%dT%H:%M:%SZ")
+                    settled.append({
+                        "uid": kata_runtime.run_uid("p", target, key, monitor_uid), "job_uid": monitor_uid,
+                        "actor": "lantern", "executor_label": target, "occurrence_key": key, "status": status,
+                        "created_at": created, "ended_at": created, "summary": {"version": 1, "message": message},
+                    })
+                check("last reported wake: Dec 14 09:02 ET (failed)")
+                settled.pop(2)
+                check("last reported wake: Dec 14 09:01 ET (succeeded)")
+            settled.clear()
             definition = dict(version=1, kind="job", enabled=True, catchup="skip", overlap="forbid",
                               issue=dict(kind="per-run", title="Lantern monitor"),
                               options=dict(adapter="lantern", executor=target),
