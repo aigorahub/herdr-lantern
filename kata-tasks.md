@@ -49,32 +49,33 @@ fails, report it and start nothing. A local work key never starts work.
    With under an hour left, renew with `kata claim <ref> --ttl 2h`. Renew only
    claims this chat took. Nothing renews them for you.
 5. Record progress only on this assignment's open issue. Add `--if-match
-   <revision>` with the revision from the latest show or reply to every
-   `kata meta` and `kata checklist` write. On a conflict, repeat step 4 before
-   retrying. At each review run `kata meta set <ref> work.attention_msg
-   "<what remains>"` and set `work.attention` to `ok` while work can continue,
-   `stuck` when something other than the user blocks it, or `needs-human`
-   when the user must act.
-   For small steps in one issue use `kata checklist add <ref> "<step>"` and
-   `kata checklist done <ref> <item-id>` if `kata checklist --help` works.
-   Otherwise name the next steps in what remains. A step that needs its own
-   agent, claim or evidence is a child issue.
-6. When a PR opens, first keep a stopped agent's turn token from `pending`,
-   which drops it once reviewed. Then run `"$LANTERN_DESKTOP_COMMAND" kata
-   pr-open <ref> <url>`. Add `--replace` only if the user asks. Repeat both
-   once a working agent stops. Review a blocked or errored one
-   yourself. Only Complete closes an assignment issue. After verification run
-   `kata close <ref> --done -m "<change and verification, 40+ characters>"
+   <revision>` from the latest show or reply to every `kata meta` and
+   `kata checklist` write. On conflict redo step 4 first.
+   At each review not recorded by `pr-open` (step 6), run `kata meta set
+   <ref> work.attention_msg "<what remains>"` and set `work.attention` to
+   `ok` while work can continue, `needs-human` when the user must act or
+   `stuck` when anything else blocks it.
+   For small steps use `kata checklist add <ref> "<step>"` and `kata
+   checklist done <ref> <item-id>` if `kata checklist --help` works, else
+   name them in what remains. A step needing its own agent, claim or
+   evidence is a child issue.
+6. When a PR opens, first keep a stopped agent's turn token from `pending`
+   for the final outcome. Then run `"$LANTERN_DESKTOP_COMMAND" kata pr-open
+   <ref> <url>`. It saves the link, what remains, `work.attention=ok`,
+   `needs-review` and, once the agent stops, the incomplete review. Never
+   redo these by hand. Awaiting merge is `ok`, not `stuck`. If interrupted,
+   run it again right away, even while the agent works. Once a working agent
+   stops, repeat both. Add `--replace` only if the user asks. Review a
+   blocked or errored agent yourself. Only Complete closes an assignment
+   issue. Once verified run
+   `kata close <ref> --done -m "<change and verification, 40+ chars>"
    --if-match <revision> --idempotency-key <ref>-done --evidence "<proof>"`.
-   Choose one safe string from `commit:<sha>`, `pr:<merged URL>` or
-   `test:<command only>`.
+   The proof is `commit:<sha>`, `pr:<merged URL>` or `test:<command only>`.
    After an uncertain close retry only the identical keyed request or defer.
-   Only after Kata accepts, use that exact proof for local `outcome --evidence`.
-   Lantern checks for a done close newer than registration and any previously
-   accepted close for this issue on any pane. The issue must still carry
-   the lantern-task label. The proof you give Lantern must exactly match one of
-   the evidence items used in `kata close`. For follow-up work after
-   closure, find or create a new open issue, claim it and register its ref.
+   Once Kata accepts, use that exact proof for local `outcome --evidence`.
+   Lantern requires the lantern-task label and a done close newer than
+   registration and any accepted before on any pane. For later work, find
+   or create another open issue, claim and register it.
 7. If close or the local Kata check fails, leave the outcome unchanged,
    report the block and use only this fixed note, never command output.
    `note important set kata-<ref> "Kata close unconfirmed for <ref>. Complete not recorded."`
