@@ -166,6 +166,6 @@ claim as in step 2 only just before a case's first write. Take the first fit:
 - Closed unmerged or unclear: report it, ask and leave the issue open.
 - Changes requested: report it, offer no wait. If the user asks to resume, run
   `kata schedule <ref> - --if-match <revision>`, set what remains, then
-  attention to `ok`, and renew again.
+  attention to `ok`.
 - Still open: if the offer's checks pass (step 4's only with a live claim), ask
   for a new date, claim if needed and repeat the writes. If not, say why.
