@@ -260,6 +260,34 @@ sys.exit(desktop.main())
         for name in ("first", "second"):
             self.assertEqual((redirected / name).read_text(), task)
 
+    def test_windows_start_keeps_a_multiline_task(self):
+        shim = self.home / "agent shim.cmd"
+        script = shim.with_suffix(".ps1")
+        shim.write_bytes(b'@"%TEST_PYTHON%" "%~dp0agent.py" %*\r\n')
+        script.write_text('& $env:TEST_PYTHON "$PSScriptRoot/agent.py" @args\nexit $LASTEXITCODE\n', encoding="ascii")
+        task = "Fix the login bug.\nKeep %PATH% and  100% intact.\r\nReport back."
+        if os.name == "nt":
+            (self.home / "agent.py").write_text("import json, sys; print(json.dumps(sys.argv[1:]))", encoding="ascii")
+            result = subprocess.run(self.driver[:2] + ["start", "--", str(shim), task],
+                                    env=dict(self.env, TEST_PYTHON=sys.executable), capture_output=True,
+                                    check=True, text=True, timeout=15)
+            self.assertEqual(json.loads(result.stdout), [task])
+
+        limit = desktop.machine_limit
+        with patch.object(limit, "os", SimpleNamespace(name="nt", environ={})), \
+                patch.object(limit.shutil, "which", side_effect=lambda name: str(shim) if name == "agent" else None), \
+                patch.object(limit, "account_home", return_value=self.home), patch.object(limit.signal, "signal"), \
+                patch.object(limit.subprocess, "Popen") as popen:
+            limit.run(["--", "agent", task], "start")
+            self.assertEqual(popen.call_args.args[0], ["powershell.exe", "-NoProfile", "-ExecutionPolicy",
+                                                       "RemoteSigned", "-File", str(script), task])
+            script.unlink()
+            self.settings.write_text('{"agents":1,"cpu_percent":50}')
+            with patch.object(limit, "counters", side_effect=AssertionError("unexpected wait")), \
+                    self.assertRaisesRegex(ValueError, "line break"):
+                limit.run(["--", "agent", task], "start")
+            popen.assert_called_once()
+
     def start_inventory(self):
         binary = self.home / "legacy" / "herdr"
         binary.parent.mkdir()

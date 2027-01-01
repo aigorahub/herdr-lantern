@@ -16,7 +16,7 @@ from pathlib import Path
 import usage_runtime as runtime
 from field_status import herdr_list, read_json, write_json
 from lantern_session import process_state
-from win_cmd import windows_command
+from win_cmd import windows_command, windows_start_command
 
 
 def account_home() -> Path:
@@ -289,8 +289,8 @@ def run(args: list[str], command="run") -> int:
         print(f"lantern-app: command not found: {argv[0]}", file=sys.stderr)
         return 127
     if os.name == "nt":
-        argv[0] = program
-        argv = windows_command(argv, os.environ.get("COMSPEC", "cmd.exe"))
+        prepare = windows_start_command if command == "start" else windows_command
+        argv = prepare([program, *argv[1:]], os.environ.get("COMSPEC", "cmd.exe"))
     child = wait_for_slot(argv, limits, limit) if limit in (limits := settings()) else None
     if os.name == "nt":
         child = child or subprocess.Popen(argv)
