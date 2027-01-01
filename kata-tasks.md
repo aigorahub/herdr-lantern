@@ -36,7 +36,10 @@ fails, report it and start nothing. A local work key never starts work.
    lost claim, failure or doubt, report and stop. Kata ties a claim to your
    actor name, not to this chat. If your name already holds an issue this
    chat did not claim, treat it as someone else's.
-3. Seat the agent, then register `task <pane> <ref>` once with
+3. Before the brief, run `"$LANTERN_DESKTOP_COMMAND" kata-correction <ref>`,
+   include Not sent corrections for that ref and, when replacing an unverified
+   agent, its printed corrections. Record `awaiting` after registration.
+   Seat the agent, then register `task <pane> <ref>` once with
    issue.short_id before closing the issue. Use the desktop reader for all
    Field Status reviews. Registration binds the project and issue UIDs and
    refuses an issue without your live timed claim. If it fails, stop that
@@ -110,6 +113,21 @@ can itself mark the issue `needs-human` and replace what remains with "claim
 expired without hand-off". Then the user's request to resume is the answer.
 Use the goal, checklist, children and PR to find what remains, and set
 `work.attention` and what remains again after the claim.
+
+### When the plan changes
+
+Run `"$LANTERN_DESKTOP_COMMAND" kata-correction <parent>`. Let the user
+choose affected refs. A shared repo alone never qualifies. Preview with
+`--revision R --file F --to REF ...`, or `--all` instead for a shared rule.
+Pick a short label R for this change and reuse it with the same text. Show
+text and recipients. With approval, run `--revision R --send --to REF ...`
+for approved refs even after `--all` or while agents work. It compares each
+agent with the registered one, sends nothing to a replacement and lists it
+as Not sent. Ask before an uncertain retry. Only its preview takes `--again`.
+
+At normal reviews record only explicit answers with
+`--revision R --to REF --reply covered|changing|review`. Use `awaiting`
+for a correction delivered in a new brief.
 
 ## Kata inbox
 

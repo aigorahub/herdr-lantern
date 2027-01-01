@@ -278,6 +278,19 @@ its agent and checking ownership. When in doubt, wait for expiry.
 Automatic pickup waits for
 [kenn-io/kata#2638](https://github.com/kenn-io/kata/issues/2638).
 
+When the plan changes, ask Lantern who needs the correction.
+`lantern-app kata-correction <parent>` lists open assignments and their agents.
+Add `--revision R --file F --to REF ...` to preview the changed section for
+selected assignments, or use `--all` for a shared rule. R is a short label you
+pick for this change and reuse with the same text. Check the preview,
+then use `--revision R --send --to REF ...` with the approved refs even after
+`--all`. Lantern compares each agent with the registered one before sending.
+It sends nothing to a replacement and lists that correction as Not sent.
+It keeps missed corrections for the next brief and tracks explicit replies.
+Assignments registered before this upgrade need a new registration to receive
+corrections. Ask before retrying an uncertain send. Add `--again` to the
+preview, not the send.
+
 #### Wakes and recurring tasks in record mode
 
 Wakes require local execution in `all` mode on an unpaused project.

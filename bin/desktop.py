@@ -1488,6 +1488,9 @@ def main() -> int:
         elif command == "kata-schedule":
             import kata_runtime
             kata_runtime.trust(state_dir(), args)
+        elif command == "kata-correction":
+            import kata_corrections
+            kata_corrections.command(state_dir(), args)
         elif command == "kata-report":
             import kata_runtime
             kata_runtime.report(state_dir(), args)
@@ -1507,7 +1510,7 @@ def main() -> int:
                 os.environ["HERDR_PANE_ID"] = record["pane"]
             watch_readout(watcher_args(command, state, sys.executable))
         else:
-            raise RuntimeError("Usage: lantern-app [open|install|tab-copy|snapshot|chat|kata|kata-schedule|kata-report|field|system|usage|read-model]")
+            raise RuntimeError("Usage: lantern-app [open|install|tab-copy|snapshot|chat|kata|kata-schedule|kata-report|kata-correction|field|system|usage|read-model]")
         return 0
     except (RuntimeError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         print("lantern-app: " + field.clean(exc, 400), file=sys.stderr)

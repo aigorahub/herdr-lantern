@@ -1514,13 +1514,17 @@ def main() -> int:
                     print(json.dumps(pending, sort_keys=True))
                     return 3 if pending else 0
                 if args.command == "task":
-                    find_agent(rows, args.pane)
+                    row = find_agent(rows, args.pane)
                     if bound != kata_runtime.task_project(state_dir, binary, task):
                         raise ValueError("Project changed. Register the task again.")
                     if bound:
                         # A handoff can leave the original expiry in the future.
                         kata_runtime.register(state_dir, task, expected=claim)
+                        import kata_corrections
                         task["registered_at"] = kata_runtime.stamp()
+                        task["agent"] = kata_corrections.agent(row["terminal_id"])
+                        latest = data.setdefault("kata_latest", {}).setdefault(task["project_uid"], {})
+                        latest[task["issue_uid"]] = task["generation"]
                     data["tasks"][args.pane] = task
                     data["outcomes"].pop(args.pane, None)
                 else:
