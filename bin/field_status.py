@@ -1547,7 +1547,7 @@ def main() -> int:
                 closes = data.setdefault("kata_closes", {}).setdefault(task["project_uid"], {})
                 last = closes.get(task["issue_uid"])
                 if args.status == "complete" and last and closed <= parse_schedule_time(last):
-                    raise ValueError(f"Kata has no new close. {args.status.capitalize()} not recorded")
+                    raise ValueError("Kata has no new done close. Complete not recorded")
                 closes[task["issue_uid"]] = closed.isoformat()
                 data["outcomes"][args.pane]["closed_at"] = closed.isoformat()
                 write_json(path, data)
