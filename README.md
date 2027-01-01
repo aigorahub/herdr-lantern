@@ -435,6 +435,7 @@ does not scan parent files. This value overrides any limit set in your Codex
 configuration. If the inherited instructions are larger than 1 MiB, Codex can
 truncate Lantern's instructions. To allow more, set a larger total in bytes,
 for example `HELPER_EXTRA_ARGS="--config project_doc_max_bytes=2097152"`.
+The desktop chat sets its own limit to the exact size of its `AGENTS.md`.
 
 Each person on the team sets their own file. Nobody shares one model string.
 

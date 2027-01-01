@@ -743,7 +743,7 @@ def validate_helper_config(config: dict[str, str]) -> None:
         raise RuntimeError("Invalid HELPER_EXTRA_ARGS") from error
 
 
-def helper_argv(config: dict[str, str], prompt: str, instructions: Path | None = None) -> list[str]:
+def helper_argv(config: dict[str, str], prompt: str, instructions: Path) -> list[str]:
     validate_helper_config(config)
     kind, binary = helper_command(config)
     args = [binary]
@@ -788,9 +788,8 @@ def helper_argv(config: dict[str, str], prompt: str, instructions: Path | None =
     # settings; Codex retains the established orchestration launch flags.
     if kind == "codex":
         args += ["--no-daemon", "--dangerously-bypass-approvals-and-sandbox"]
-        if instructions:
-            # Codex counts inherited instructions against the same byte limit.
-            args += ["--config", f"project_doc_max_bytes={instructions.stat().st_size + 1048576}"]
+        args += ["--config", "project_root_markers=[]",
+                 "--config", f"project_doc_max_bytes={instructions.stat().st_size}"]
     elif kind == "agent":
         args += ["--trust", "--sandbox", "disabled"]
         if permission in {"smart", "accept-edits"}:
@@ -803,18 +802,16 @@ def helper_argv(config: dict[str, str], prompt: str, instructions: Path | None =
         args += ["--no-subagents"]
     args += shlex.split(config.get("HELPER_EXTRA_ARGS", ""))
     if kind == "claude":
-        args += ["--append-system-prompt-file", str(instructions)] if instructions else ["--append-system-prompt", prompt]
+        args += ["--append-system-prompt-file", str(instructions)]
         return args + ["Follow your Lantern instructions and report which work needs attention. Do not change any project."]
     report = "Report the field. Do not change any project."
-    if not instructions:
-        return args + [prompt + " " + report]
-    opening = (f"Your Lantern instructions are in {instructions.name} in this folder. "
-               f"Read that file only if they are not already in your context. {report}")
+    opening = (f"Your Lantern instructions are in {instructions}. "
+               f"Read that file whenever they are not in your context, including after compaction. {report}")
     # cmd.exe cannot carry multiline prompts. For native Windows helpers,
     # reserve headroom below CreateProcess's 32,767 UTF-16 unit limit.
     if kind in PROJECT_FILES or batch_command(binary):
         return args + [opening]
-    args += [f"{prompt}\n{report}\nAfter compaction, read {instructions.name} in this folder again."]
+    args += [f"{prompt}\n{report}\nAfter compaction, read {instructions} again."]
     if os.name == "nt" and len(subprocess.list2cmdline(args).encode("utf-16-le")) > 32_000 * 2:
         args[-1] = opening
     return args
