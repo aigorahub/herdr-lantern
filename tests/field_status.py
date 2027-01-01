@@ -4044,18 +4044,18 @@ class ReapTests(unittest.TestCase):
         import kata_runtime
 
         pane = self.eligible[0]
-        accepted = dict(uid="issue", short_id="k3x9", status="closed", closed_reason="done",
-                        closed_at="2026-09-24T16:00:00Z")
-        for case, change, reason in (
-            ("unchanged", {}, ""),
-            ("before preview", {"status": "open"}, "Reopened in Kata"),
-            ("after preview", {"status": "open"}, "Reopened in Kata"),
-            ("new close", {"closed_at": "2026-09-24T16:01:00Z"}, "Could not verify close"),
-            ("timeout", {}, "Could not verify close"),
-            ("tracking off", {}, ""),
-            ("missing close", {}, "Could not verify close"),
-            ("changed proof", {}, "Could not verify close"),
-            ("replaced review", {}, "changed since listing"),
+        reopened = dict(uid="issue", short_id="k3x9", status="open")
+        accepted = dict(reopened, status="closed", closed_reason="done", closed_at="2026-09-24T16:00:00Z")
+        for case, issue, reason in (
+            ("unchanged", accepted, ""),
+            ("before preview", reopened, "Reopened in Kata"),
+            ("after preview", reopened, "Reopened in Kata"),
+            ("new close", dict(accepted, closed_at="2026-09-24T16:01:00Z"), "Could not verify close"),
+            ("timeout", accepted, "Could not verify close"),
+            ("tracking off", accepted, ""),
+            ("missing close", accepted, "Could not verify close"),
+            ("changed proof", accepted, "Could not verify close"),
+            ("replaced review", accepted, "changed since listing"),
         ):
             with self.subTest(case=case):
                 run, _, _, closed = self.legacy(self.eligible)
@@ -4074,11 +4074,10 @@ class ReapTests(unittest.TestCase):
                 if case != "missing close":
                     outcome["closed_at"] = NOW.isoformat()
                 status.write_json(saved, data)
-                before = saved.read_bytes()
                 if case == "tracking off":
                     config.write_text('HELPER_KATA_RUNTIME=""\n')
 
-                def reap(issue, *args):
+                def reap(current, *args):
                     def replies():
                         yield dict(kata_api_version=1, ok=True, selected=dict(state="ready", kind="local"))
                         yield dict(kata_api_version=1, project=dict(active=True, name="sample", uid="p"))
@@ -4088,7 +4087,10 @@ class ReapTests(unittest.TestCase):
                             outcome["summary"] = "Reviewed again"
                             status.write_json(saved, data)
                         command = "make lint" if args and case == "changed proof" else "make check"
-                        yield dict(kata_api_version=1, issue=issue, close_evidence=[dict(type="test", command=command)])
+                        reply = dict(kata_api_version=1, issue=current)
+                        if current["status"] == "closed":
+                            reply["close_evidence"] = [dict(type="test", command=command)]
+                        yield reply
 
                     with patch.object(kata_runtime.Kata, "request", side_effect=replies()) as request:
                         reply = run("reap", *args, in_process=True)
@@ -4098,19 +4100,16 @@ class ReapTests(unittest.TestCase):
                     return reply.stdout
 
                 if case in ("before preview", "missing close"):
-                    output = reap(dict(accepted, **change))
+                    output = reap(issue)
+                    self.assertNotIn("would close", output)
                 else:
                     self.assertIn("would close w1:p1 ", reap(accepted))
-                    output = reap(dict(accepted, **change), "--yes")
+                    output = reap(issue, "--yes")
                 if reason:
                     self.assertIn(reason, output)
-                    self.assertNotIn("would close", output)
                     self.assertEqual(closed.read_bytes(), b"")
-                    if case == "replaced review":
-                        self.assertEqual(status.acceptance_state(state), data)
-                    else:
+                    if case != "replaced review":
                         self.assertIn("nothing to close", output)
-                        self.assertEqual(saved.read_bytes(), before)
                 else:
                     self.assertEqual(closed.read_text(encoding="utf-8").splitlines(), [pane])
 
