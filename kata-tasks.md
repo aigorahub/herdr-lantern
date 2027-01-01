@@ -104,23 +104,29 @@ Close only issues you created or registered.
 Record an order only when the user states it, never from siblings, a parent, a PR
 mention or a note. Use `--related` for unordered context. First resolve the
 prerequisite to exactly one open issue in this project, and the dependent too if
-it exists. Stop and report an ambiguous ref, a closed issue or someone else's
-live claim on the dependent. Show titles, refs and what clears the block. In
-`kata show <ref> --json`, a prerequisite is the `from` of a `links` entry of type
-`blocks` whose `to` is this issue. Kata 0.28 accepts cycles silently, so follow
-open prerequisites up from the new one. Refuse if they reach the dependent, both
-are one issue or either has children or the `lantern-parent` label. For a parent,
-ask which child is meant. On refusal write nothing and say why. Add `--blocked-by
-<prerequisite>` to the create or `kata edit <ref>`. Show it and require the open
-link and an unchanged parent. By step 5, set what remains to its own check, such
-as "confirm the app builds with the released version", and keep it there until
-verified. Separate pickup work gets its own issue, blocked by the release and
-blocking the final check. While blocked, take no new claim to start work, seat no
-agent and keep `work.attention` `ok`. If an agent already has it, say at its next
-idle turn that it waits and its PR stays in draft. Any close clears a block, even
-wontfix. Before claiming it or advancing its PR, show each closed prerequisite.
-Unless `closed_reason` is `done`, ask the user. Its own check must pass too.
-Clearing a block never starts an agent, marks a PR ready or merges.
+it exists. Stop and report an ambiguous ref, a closed issue or someone else's live
+claim on the dependent. Show titles, refs and what clears the block. In `kata show
+<ref> --json`, a prerequisite is the `from` of a `links` entry of type `blocks`
+whose `to` is this issue. Kata 0.28 accepts cycles silently, so follow every
+prerequisite up from the new one, even closed ones, as they may reopen. Refuse if
+they reach the dependent, both are one issue or either has children or the
+`lantern-parent` label. For a parent, ask which child is meant. On refusal write
+nothing and say why. Add `--blocked-by <prerequisite>` to the create or `kata edit
+<ref>`. Show it, require the open link and an unchanged parent, and repeat the
+cycle check, as another chat may add the opposite link. On a cycle, run `kata edit
+<ref> --remove-blocked-by <prerequisite>` to undo the new link and report it.
+
+By step 5, set what remains to its own check, such as "confirm the app builds with
+the released version", and keep it there until verified. Separate pickup work gets
+its own issue, blocked by the release and blocking the final check. While blocked,
+take no new claim to start work, seat no agent and keep `work.attention` `ok`. If
+an agent already has it, say at its next idle turn that it waits and its PR stays
+in draft.
+
+Any close clears a block, even wontfix. Before claiming it or advancing its PR,
+show each closed prerequisite. Unless `closed_reason` is `done`, ask the user. Its
+own check must pass too. Clearing a block never starts an agent, marks a PR ready
+or merges.
 
 ### After a restart
 
