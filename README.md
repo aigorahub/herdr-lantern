@@ -288,14 +288,18 @@ same launch when it retries or resumes the work.
 
 Run `lantern-app kata worker` in the worker’s folder to see which providers
 are supported there. Other providers, Linux and Windows are unavailable, and
-so is a Kata local profile. Lantern tells you why and leaves the work
-unstarted. Codex must already be allowed to run with its own sandbox off.
+so is a Kata local profile. So are setups where a version manager’s shared
+launcher runs `kata`, `hc`, `herdr-app` or `herdr`. Lantern tells you why and
+leaves the work unstarted. Codex must already be allowed to run with its own
+sandbox off. Nothing the worker runs can start its own macOS sandbox, so for
+example a nested Codex needs its sandbox off.
 
 The worker cannot run `kata`, open Kata’s data folder or connect to its
 daemon. It also cannot run `hc`, `herdr-app` or `herdr`, so it cannot message
 other agents. The chat carries messages instead. Your global hooks stay as
 they are. A Kata hook may still run and print its instructions. Ordinary
-sessions are unaffected.
+sessions are unaffected. A worker you resume yourself is not restricted, so
+ask the chat to resume it.
 
 This stops agents following their usual tracking habits, not a hostile
 program. It does not cover work handed to something already running outside
