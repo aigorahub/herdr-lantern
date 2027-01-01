@@ -1505,8 +1505,10 @@ class DesktopTests(unittest.TestCase):
             self.assertLess(len(subprocess.list2cmdline(argv).encode("utf-16-le")), 32767 * 2)
             work = Path(tmp) / "workdir"
             path = work / "lantern-instructions.md"
-            self.assertEqual(argv[-3], "--append-system-prompt")
-            self.assertIn(f"Your Lantern instructions are in {path}", argv[-2])
+            self.assertEqual(argv[-3:-1], ["--append-system-prompt-file", str(path)])
+            self.assertNotIn("Report the field", " ".join(argv))
+            helper.return_value = ("claude", "claude.cmd")
+            self.assertEqual(desktop.helper_argv({}, "short", path)[-3:], argv[-3:])
             instructions = path.read_text(encoding="utf-8")
             for source in ("desktop-prompt.md", "manager-duty.md", "guidance.md", "kata-runtime.md", "kata-tasks.md"):
                 self.assertIn((desktop.ROOT / source).read_text(encoding="utf-8"), instructions)

@@ -816,7 +816,10 @@ def helper_argv(config: dict[str, str], prompt: str, instructions: Path) -> list
     # reserve headroom below CreateProcess's 32,767 UTF-16 unit limit.
     if os.name == "nt" and (batch_command(binary) or
                             len(subprocess.list2cmdline(args).encode("utf-16-le")) > 32_000 * 2):
-        args[-2 if kind == "claude" else -1] = opening
+        if kind == "claude":
+            args[-3:-1] = ["--append-system-prompt-file", str(instructions)]
+        else:
+            args[-1] = opening
     return args
 
 
