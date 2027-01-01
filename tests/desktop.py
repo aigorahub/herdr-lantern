@@ -1451,9 +1451,12 @@ class DesktopTests(unittest.TestCase):
 
     def test_chat_delivers_one_copy_after_switching_helpers(self):
         marker = (desktop.ROOT / "manager-duty.md").read_text(encoding="utf-8").strip().splitlines()[-1]
+        extra = {"claude": "--append-system-prompt-file rules.md",
+                 "codex": "--config project_doc_max_bytes=4096"}
         for kind in ("claude", "codex", "pi", "grok"):
             with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp, desktop_platform("posix"), \
                     patch.dict(os.environ, LANTERN_DESKTOP_STATE_DIR=tmp, LANTERN_CONFIG_DIR=tmp), \
+                    patch.object(desktop, "read_config", return_value={"HELPER_EXTRA_ARGS": extra.get(kind, "")}), \
                     patch.object(desktop, "helper_command", return_value=(kind, kind)), \
                     patch.object(desktop.os, "chdir"), patch.object(desktop.os, "execv") as execute:
                 work = Path(tmp) / "workdir"
@@ -1469,20 +1472,23 @@ class DesktopTests(unittest.TestCase):
                         copies += (work / name).read_text(encoding="utf-8").count(marker)
                         if kind != "grok":
                             break
-                if kind == "claude" and "--append-system-prompt-file" in argv:
-                    path = Path(argv[argv.index("--append-system-prompt-file") + 1])
-                    self.assertEqual(path, work / "lantern-instructions.md")
-                    copies += path.read_text(encoding="utf-8").count(marker)
-                self.assertEqual(copies, 1)
                 if kind == "claude":
-                    self.assertIn("--append-system-prompt-file", argv)
+                    self.assertEqual(argv.count("--append-system-prompt-file"), 1)
+                    self.assertEqual(argv[argv.index("--append-system-prompt-file") + 1], "rules.md")
+                self.assertEqual(copies, 1)
                 chosen = "AGENTS.md" if kind in ("codex", "pi") else "lantern-instructions.md"
                 self.assertEqual(list(work.glob("*.md")), [work / chosen])
-                self.assertIn(marker, (work / chosen).read_text(encoding="utf-8"))
+                instructions = (work / chosen).read_text(encoding="utf-8")
+                for source in ("desktop-prompt.md", "guidance.md", "manager-duty.md"):
+                    self.assertIn((desktop.ROOT / source).read_text(encoding="utf-8"), instructions)
+                if kind == "claude":
+                    self.assertEqual(argv[-3:-1], ["--append-system-prompt", instructions])
                 if kind == "codex":
-                    self.assertIn("project_root_markers=[]", argv)
-                    self.assertIn(f"project_doc_max_bytes={(work / chosen).stat().st_size}", argv)
+                    saved = argv.index("project_doc_max_bytes=4096")
+                    self.assertGreater(argv.index("project_root_markers=[]"), saved)
+                    self.assertGreater(argv.index(f"project_doc_max_bytes={(work / chosen).stat().st_size}"), saved)
                 if kind == "grok":
+                    self.assertIn(instructions, argv[-1])
                     self.assertIn(f"After compaction, read {work / chosen}", argv[-1])
 
     def test_windows_native_chat_moves_oversized_kata_instructions_to_files(self):
@@ -1506,7 +1512,8 @@ class DesktopTests(unittest.TestCase):
             self.assertLess(len(subprocess.list2cmdline(argv).encode("utf-16-le")), 32767 * 2)
             work = Path(tmp) / "workdir"
             path = work / "lantern-instructions.md"
-            self.assertEqual(argv[argv.index("--append-system-prompt-file") + 1], str(path))
+            self.assertEqual(argv[-3], "--append-system-prompt")
+            self.assertIn(f"Your Lantern instructions are in {path}", argv[-2])
             instructions = path.read_text(encoding="utf-8")
             for source in ("desktop-prompt.md", "manager-duty.md", "guidance.md", "kata-runtime.md", "kata-tasks.md"):
                 self.assertIn((desktop.ROOT / source).read_text(encoding="utf-8"), instructions)

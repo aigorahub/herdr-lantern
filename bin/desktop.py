@@ -788,8 +788,6 @@ def helper_argv(config: dict[str, str], prompt: str, instructions: Path) -> list
     # settings; Codex retains the established orchestration launch flags.
     if kind == "codex":
         args += ["--no-daemon", "--dangerously-bypass-approvals-and-sandbox"]
-        args += ["--config", "project_root_markers=[]",
-                 "--config", f"project_doc_max_bytes={instructions.stat().st_size}"]
     elif kind == "agent":
         args += ["--trust", "--sandbox", "disabled"]
         if permission in {"smart", "accept-edits"}:
@@ -801,19 +799,24 @@ def helper_argv(config: dict[str, str], prompt: str, instructions: Path) -> list
     if kind == "grok":
         args += ["--no-subagents"]
     args += shlex.split(config.get("HELPER_EXTRA_ARGS", ""))
-    if kind == "claude":
-        args += ["--append-system-prompt-file", str(instructions)]
-        return args + ["Follow your Lantern instructions and report which work needs attention. Do not change any project."]
+    if kind == "codex":
+        args += ["--config", "project_root_markers=[]",
+                 "--config", f"project_doc_max_bytes={instructions.stat().st_size}"]
     report = "Report the field. Do not change any project."
     opening = (f"Your Lantern instructions are in {instructions}. "
                f"Read that file whenever they are not in your context, including after compaction. {report}")
+    if kind in PROJECT_FILES:
+        return args + [opening]
+    if kind == "claude":
+        args += ["--append-system-prompt", prompt,
+                 "Follow your Lantern instructions and report which work needs attention. Do not change any project."]
+    else:
+        args += [f"{prompt}\n{report}\nAfter compaction, read {instructions} again."]
     # cmd.exe cannot carry multiline prompts. For native Windows helpers,
     # reserve headroom below CreateProcess's 32,767 UTF-16 unit limit.
-    if kind in PROJECT_FILES or batch_command(binary):
-        return args + [opening]
-    args += [f"{prompt}\n{report}\nAfter compaction, read {instructions} again."]
-    if os.name == "nt" and len(subprocess.list2cmdline(args).encode("utf-16-le")) > 32_000 * 2:
-        args[-1] = opening
+    if os.name == "nt" and (batch_command(binary) or
+                            len(subprocess.list2cmdline(args).encode("utf-16-le")) > 32_000 * 2):
+        args[-2 if kind == "claude" else -1] = opening
     return args
 
 
