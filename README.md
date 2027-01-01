@@ -262,9 +262,9 @@ merge until Friday”. After checking the PR, it saves the note and check date
 in Kata, stops renewing its claim and lets it lapse. The note stays,
 `lantern-app kata recover` shows the next check and Kata puts a reminder in
 the inbox of the issue’s author, or its owner if still claimed, once any other
-request to that person on the issue is cleared. Lantern shows only the inbox
-set with `kata on --inbox`. It then checks the PR when you ask and never
-closes an issue because the date passed.
+request to that person on the issue is cleared. Lantern shows only its
+configured inbox. It then checks the PR when you ask and never closes an issue
+because the date passed.
 
 Lantern claims each issue for two hours before it seats an agent. The chat
 renews its claims during monitor passes and reviews. No background process
