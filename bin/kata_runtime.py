@@ -492,7 +492,8 @@ def pr_review_agent(rows, pane):
 
 def pr_open(state, ref, url, *, replace=False):
     if not re.fullmatch("[a-z0-9]{4,}", ref) or not re.fullmatch(
-            r"https://github[.]com/[A-Za-z0-9-]+/(?![.]{1,2}/)[A-Za-z0-9_.-]+/pull/[1-9][0-9]*", url):
+            r"https://[A-Za-z0-9.-]+(?::[0-9]+)?(?:/(?![.]{1,2}/)[A-Za-z0-9_.-]+){2,}"
+            r"/(?:pull|pulls|pull-requests|pullrequest|merge_requests)/[1-9][0-9]*", url):
         raise ValueError("Expected a Kata ref like ab12 and a link like https://github.com/acme/app/pull/7")
     binary = str(desktop.READER)
 
@@ -507,7 +508,7 @@ def pr_open(state, ref, url, *, replace=False):
                 or not task.get("project_uid") or not task.get("issue_uid")
                 or not isinstance(task.get("registered_at"), str) or type(start.get("created_ms")) is not int
                 or field.parse_schedule_time(task["registered_at"]).timestamp() * 1000 < start["created_ms"]):
-            raise ValueError(f"The registration is incomplete, older than this chat or for another project. Register the agent again from this chat with field-status task {pane} {ref}, then run pr-open again.")
+            raise ValueError(f"The registration for {ref} is incomplete, older than this chat or for another project. Leave a live claim from an earlier chat alone. Run lantern-app kata recover.")
         return pane, task
 
     pane, task = registration()
@@ -524,21 +525,27 @@ def pr_open(state, ref, url, *, replace=False):
             raise ValueError("The issue has no readable title. Fix it in Kata, then run pr-open again.")
         return issue["revision"], title, pr_steps(issue, url, replace)
 
+    review_errors = (OSError, RuntimeError, ValueError, subprocess.SubprocessError)
+
     def review(token=None):
         with field.state_lock(state):
             if registration() != (pane, task):
                 raise ValueError(f"The registration changed during this run. Run lantern-app kata doctor {ref}.")
-            rows, data = field.current(state, binary, 5)
-            row = pr_review_agent(rows, pane)
-            if row is None:
+            try:
+                rows, data = field.current(state, binary, 5)
+                row = pr_review_agent(rows, pane)
+                if row is None:
+                    return None
+                if not row["outcome"]:
+                    # Validate the stopped turn before any writes, then commit only against that token.
+                    field.record_outcome(row, data, ref, token or row["outcome_token"], "incomplete", url, PR_WAIT)
+                    if token:
+                        field.write_json(state / "field-status-outcomes.json", data)
+                return row["outcome_token"]
+            except review_errors:
+                if token is not None:
+                    raise
                 return None
-            outcome = row["outcome"]
-            if not outcome:
-                # Validate the stopped turn before any writes, then commit only against that token.
-                field.record_outcome(row, data, ref, token or row["outcome_token"], "incomplete", url, PR_WAIT)
-                if token:
-                    field.write_json(state / "field-status-outcomes.json", data)
-            return row["outcome_token"]
 
     revision, _, steps = inspect()
     token = review()
@@ -572,8 +579,8 @@ def pr_open(state, ref, url, *, replace=False):
         revision, steps = saved["revision"], steps[1:]
     try:
         if not token or not review(token):
-            print("PR saved in Kata, but no review recorded: the agent was working, blocked, in error or gone. If working, run pr-open again once it stops. Otherwise review it yourself.", file=sys.stderr)
-    except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
+            print("PR saved in Kata, but no review recorded: the agent was working, blocked, in error or gone, or its status could not be read. If working, run pr-open again once it stops. Otherwise review it yourself.", file=sys.stderr)
+    except review_errors as exc:
         raise ValueError("PR saved in Kata, but the agent's review could not be confirmed. Check its latest turn, then run pr-open again.") from exc
     return f"{title} {url}"
 

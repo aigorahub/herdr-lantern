@@ -1787,15 +1787,19 @@ class MonitorTests(unittest.TestCase):
         tabs, agents, workspaces = field(agent)
         if agent == "exited":
             agents.pop()
+        elif agent == "unidentified":
+            agents[-1].update(agent_status="done", completion_seq=None, state_change_seq=None)
         else:
             agents[-1]["completion_seq"] = seq
         return self.desktop.World({}, {"tabs": tabs, "agents": agents, "workspaces": workspaces}, {})
 
     def check_pr_open_refusals(self, run, path, pane, task, issue, writes):
         meta = issue["metadata"]
-        for repo in (".", ".."):
-            with self.subTest(repo=repo), self.assertRaisesRegex(ValueError, "https://github"):
-                run(link=f"https://github.com/acme/{repo}/pull/7")
+        for link in ("github.com/acme/./pull/7", "github.com/acme/../pull/7",
+                     "user@github.com/acme/app/pull/7", "github.com/acme/app/pull/7?q",
+                     "github.com/acme/app/pull/7#note", "example.org/" + "pull/" * 10000 + "7x"):
+            with self.subTest(link=link[:50]), self.assertRaisesRegex(ValueError, "https://github"):
+                run(link="https://" + link)
         self.assertFalse(writes)
         with self.assertRaisesRegex(ValueError, "registered"):
             run()
@@ -1868,9 +1872,10 @@ class MonitorTests(unittest.TestCase):
             run()
         self.assertEqual(meta, {"work.pr_url": url})
         interrupt = False
-        for agent in ("exited", "working", "blocked", "error"):
+        for agent in ("unknown", "unidentified", "exited", "working", "blocked", "error"):
             with self.subTest(agent=agent):
                 self.assertIn("no review recorded", run(agent=agent))
+                self.assertIn("needs-review", issue["labels"])
                 self.assertFalse(status.acceptance_state(self.state)["outcomes"])
         run()
         self.assertEqual(status.acceptance_state(self.state)["outcomes"][pane]["status"], "incomplete")
@@ -1907,6 +1912,12 @@ class MonitorTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "review"):
             run(change_turn=True)
         self.assertEqual(path.stat().st_ino, saved)
+
+        for url in ("https://git.example.org:8443/acme/app/pull/7",
+                    "https://gitlab.com/acme/team/app/-/merge_requests/8"):
+            with self.subTest(url=url):
+                run("--replace")
+                self.assertEqual(meta["work.pr_url"], url)
 
     def test_registration_requires_an_open_issue_under_a_live_timed_claim(self):
         live = field("working")
