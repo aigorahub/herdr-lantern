@@ -208,18 +208,20 @@ class VibePulse:
         self.pending = {}
         self.next_at = {}
         self.results = {}
-        self.failed = set()
+        self.failed = {}
         if self.source and cached and cached.get("vibepulse_source") == self.source:
-            for kinds, note in self.errors.items():
-                if cached.get("vibepulse_error") == note:
-                    self.failed.update(kinds)
+            error = cached.get("vibepulse_error")
+            if cached.get("vibepulse_no_spend") is True:
+                self.results["spend"] = None
             for kind in ("spend", "limits"):
+                if error in (sources.VIBEPULSE_INVALID_HELPER, self.errors[("limits", "spend")], self.errors[(kind,)]):
+                    self.failed[kind] = error
                 key = "vibepulse_" + kind
                 if key in cached:
                     try:
                         self.results[kind] = sources.vibepulse_document(kind, cached[key])
                     except (ValueError, KeyError, TypeError, OverflowError):
-                        self.failed.add(kind)
+                        self.failed.setdefault(kind, self.errors[(kind,)])
 
     def schedule(self, pool, cancel, owner_fd):
         if self.path is None:
@@ -235,23 +237,27 @@ class VibePulse:
                 self.next_at[kind] = time.time() + 60
                 try:
                     self.results[kind] = future.result()
-                    self.failed.discard(kind)
-                except sources.SourceError:
-                    self.failed.add(kind)
+                    self.failed.pop(kind, None)
+                except sources.SourceError as exc:
+                    self.failed[kind] = exc.state
 
     def snapshot(self, excluded):
         if not self.source:
             return {}
         result = {"vibepulse_source": self.source}
+        helper_missing = sources.VIBEPULSE_INVALID_HELPER in self.failed.values()
         spend = self.results.get("spend")
         if spend and current_spend_zone(spend):
             result["vibepulse_spend"] = spend
-        limits = self.results.get("limits")
-        if limits:
+        elif "spend" in self.results and "spend" not in self.failed and not helper_missing:
+            result["vibepulse_no_spend"] = True
+        if limits := self.results.get("limits"):
             skip = sources.SUPPORTED | set(TEAMCLAUDE) | {"antigravity"} | excluded
             readings = [r for r in limits["readings"] if r["provider"].lower() not in skip]
             result["vibepulse_limits"] = dict(limits, readings=readings)
-        if self.failed:
+        if helper_missing:
+            result["vibepulse_error"] = sources.VIBEPULSE_INVALID_HELPER
+        elif self.failed:
             result["vibepulse_error"] = self.errors[tuple(sorted(self.failed))]
         return result
 
@@ -809,6 +815,10 @@ def vibepulse_view(snapshot: dict, now: float, width: int, zone: tzinfo | None,
             lines.extend([first + " " * (end - len(value) - cells(first)) + (style(value, code) if code else value), *rest])
         for text, code in notes:
             wrapped(text, code)
+    if snapshot.get("vibepulse_no_spend"):
+        if lines:
+            lines.append("")
+        wrapped("VibePulse: No current spend saved. Refresh VibePulse.", "33")
     if snapshot.get("vibepulse_error"):
         if lines:
             lines.append("")

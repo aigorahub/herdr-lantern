@@ -4,6 +4,11 @@ All notable changes to Lantern, by Elves are documented here.
 
 ## [Unreleased]
 
+### Fixed
+
+- Plan Usage tells you when the VibePulse helper is missing or invalid and
+  when to refresh VibePulse for current spend.
+
 ## [0.24.0] - 2026-12-30
 
 ### Added

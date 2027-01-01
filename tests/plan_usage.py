@@ -1514,13 +1514,37 @@ print(data)
         self.prefs.unlink()
         self.assertEqual(usage.render(self.collect()), "No open service plans.\n")
         field.write_json(self.prefs, {"vibepulse_export": os.path.relpath(self.helper)})
-        self.assertIn("VibePulse:", usage.render(self.collect()))
+        self.assertIn("Helper missing or invalid", usage.render(self.collect()))
         gui = self.helper.rename(self.root / "VibePulse")
         self.helper.symlink_to(gui)
         for path in (gui, self.helper, self.root / "missing"):
             field.write_json(self.prefs, {"vibepulse_export": str(path)})
-            self.assertIn("VibePulse:", usage.render(self.collect()))
+            self.assertIn("Helper missing or invalid", usage.render(self.collect()))
         self.assertFalse((self.root / "called").exists())
+
+        gui.replace(self.helper)
+        field.write_json(self.prefs, {"vibepulse_export": str(self.helper)})
+        field.write_json(self.root / "limits", self.limits)
+        removed, checked = threading.Event(), threading.Event()
+        read = sources.vibepulse_read
+
+        def remove_during_limits(path, kind, cancel, owner_fd):
+            if kind == "limits":
+                limits = read(path, kind, cancel, owner_fd)
+                self.helper.unlink()
+                removed.set()
+                self.assertTrue(checked.wait(5))
+                return limits
+            self.assertTrue(removed.wait(5))
+            try:
+                return read(path, kind, cancel, owner_fd)
+            finally:
+                checked.set()
+
+        with patch.object(sources, "vibepulse_read", remove_during_limits):
+            snapshot = self.collect()
+        self.assertEqual(snapshot["vibepulse_limits"], self.limits)
+        self.assertEqual(snapshot["vibepulse_error"], "Helper missing or invalid.")
 
     def test_failed_herdr_scan_still_collects_exports(self):
         self.tabs.side_effect = RuntimeError("scan timed out")
@@ -1602,12 +1626,26 @@ print(data)
         self.localtime.return_value = Path("/var/db/timezone/zoneinfo/America/Lima")
         for snapshot in (usage.cached_snapshot(self.shared, self.server), self.collect()):
             self.assertNotIn("vibepulse_spend", snapshot)
-            self.assertNotIn("Estimated spend", usage.render(snapshot, now=self.now))
+            output = usage.render(snapshot, now=self.now)
+            self.assertNotIn("Estimated spend", output)
+            self.assertIn("No current spend saved. Refresh VibePulse.", output)
 
         self.localtime.return_value = Path("/var/db/timezone/zoneinfo/UTC")
         field.write_json(self.root / "spend", dict(self.spend, timeZone="GMT", dayEnd=1798329600))
         with patch.object(usage.time, "time", return_value=time.time() + 61):
             self.assertIn("vibepulse_spend", self.collect())
+
+        moved = self.helper.rename(self.root / "moved")
+        with patch.object(usage.time, "time", return_value=time.time() + 122):
+            self.collect()
+        self.localtime.return_value = Path("/var/db/timezone/zoneinfo/America/Lima")
+        output = usage.render(usage.cached_snapshot(self.shared, self.server), now=self.now)
+        self.assertIn("Helper missing or invalid.", output)
+        self.assertNotIn("No current spend saved.", output)
+
+        moved.rename(self.helper)
+        with patch.object(usage.time, "time", return_value=time.time() + 183):
+            self.assertNotIn("Helper missing or invalid.", usage.render(self.collect(), now=self.now))
 
     def test_spend_without_tabs_distinguishes_zero_unknown_and_midnight(self):
         self.spend["agents"].append(dict(id="tiny", label="Small amount", cost=.004, observedAt=self.now))
@@ -1712,15 +1750,26 @@ print(data)
             with self.subTest(observed=observed), self.assertRaises(ValueError):
                 sources.vibepulse_document("spend", dict(self.spend, agents=[], observedAt=observed))
 
-    def test_no_published_result_clears_previous_spend_without_error(self):
+    def test_unpublished_spend_replaces_prices_with_refresh_note_and_keeps_limits(self):
         field.write_json(self.root / "spend", self.spend)
         self.assertIn("vibepulse_spend", self.collect())
         (self.root / "spend").unlink()
+        field.write_json(self.root / "limits", self.limits)
         with patch.object(usage.time, "time", return_value=time.time() + 61):
             snapshot = self.collect()
         for result in (snapshot, usage.cached_snapshot(self.shared, self.server)):
             self.assertNotIn("vibepulse_spend", result)
             self.assertNotIn("vibepulse_error", result)
+            output = usage.render(result, now=self.now, zone=self.zone)
+            self.assertIn("No current spend saved. Refresh VibePulse.", output)
+            self.assertIn("72% left", output)
+            self.assertNotIn("USD", output)
+
+        field.write_json(self.root / "spend", dict(self.spend, agents=[dict(self.spend["agents"][0], cost=0)]))
+        with patch.object(usage.time, "time", return_value=time.time() + 122):
+            output = usage.render(self.collect(), now=self.now, zone=self.zone)
+        self.assertIn("USD 0.00", output)
+        self.assertNotIn("Refresh VibePulse", output)
 
     def test_zone_change_hides_last_good_spend_but_keeps_cached_error(self):
         field.write_json(self.root / "spend", self.spend)
