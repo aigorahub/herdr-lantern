@@ -71,9 +71,9 @@ def show(registrations, project, children, records):
 
 
 def send(path, project, uid, ref, rev, preview):
-    _, kata, current = runtime.chat(path.parent)
+    _, kata, _ = runtime.chat(path.parent)
     issue = runtime.tracked_issue(kata, ref, project)["issue"]
-    claimed = preview["agent"] and current == project and issue["uid"] == uid and runtime.holds_claim(kata, issue)
+    claimed = preview["agent"] and issue["uid"] == uid and runtime.holds_claim(kata, issue)
     with field.state_lock(path.parent):
         data = field.read_json(path, {})
         pending = data["pending"].get(uid, {})
