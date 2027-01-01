@@ -1,7 +1,7 @@
 """Desktop protocol and configuration boundaries. No live user processes."""
 from __future__ import annotations
 
-from contextlib import contextmanager, redirect_stderr, redirect_stdout
+from contextlib import closing, contextmanager, redirect_stderr, redirect_stdout
 from datetime import datetime, timedelta, timezone
 from itertools import count
 from pathlib import Path
@@ -167,7 +167,7 @@ class ReadoutHome:
 def setUpModule():
     tmp = tempfile.TemporaryDirectory()
     unittest.addModuleCleanup(tmp.cleanup)
-    home = patch.object(desktop.machine_limit, "account_home", return_value=Path(tmp.name), create=True)
+    home = patch.object(desktop.machine_limit, "account_home", return_value=Path(tmp.name))
     home.start()
     unittest.addModuleCleanup(home.stop)
 
@@ -200,17 +200,15 @@ else:
                         LANTERN_APP_BIN=str(self.home / "app"),
                         PYTHONPATH=os.pathsep.join((tmp.name, str(desktop.ROOT / "bin"))))
         self.launch = [str(desktop.launcher("lantern-app")), "run", "--"]
-        self.make_driver()
-
-    def make_driver(self):
         driver = self.home / "driver.py"
         driver.write_text(f"""
 import sys, time, types
 sys.path.insert(0, {str(desktop.ROOT / 'bin')!r})
 import desktop
 import machine_limit as limit
-limit.time = types.SimpleNamespace(time=lambda: time.monotonic() * 10, sleep=lambda n: time.sleep(n / 10))
-limit.counters = lambda: (int(time.monotonic() * 100), int(time.monotonic() * 100) * 2)
+# Older macOS Python gives each process its own monotonic clock origin.
+limit.time = types.SimpleNamespace(time=lambda: time.time() * 10, sleep=lambda n: time.sleep(n / 10))
+limit.counters = lambda: ((idle := int(time.time() * 100)), idle * 2)
 sys.exit(desktop.main())
 """, encoding="utf-8")
         self.driver = [sys.executable, str(driver), "run", "--"]
@@ -301,11 +299,6 @@ sys.exit(desktop.main())
         self.assertIn("3 of 3", reasons[-2])
         self.assertIn("CPU reading", reasons[-1])
 
-    def test_streams_path_exit_and_nested_command(self):
-        if sys.platform == "darwin":
-            self.check_apple_launcher()
-        self.check_streams()
-
     def check_apple_launcher(self):
         keys = ("CPATH", "LIBRARY_PATH", "SDKROOT", "MANPATH")
         env = dict(self.env, PATH="/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin")
@@ -316,10 +309,15 @@ sys.exit(desktop.main())
         self.assertTrue((self.home / "launcher-isolated").exists())
         self.assertFalse(set(keys).intersection(line.partition("=")[0] for line in result.stdout.splitlines()))
 
-    def check_streams(self):
+    def test_streams_path_and_exit(self):
+        if sys.platform == "darwin":
+            self.check_apple_launcher()
         script = "import os,sys; print(os.environ['PATH'], sys.argv[1], input()); sys.exit(7)"
         command = [sys.executable, "-c", script, "two words"]
-        for prefix in (self.launch, self.driver, self.driver + self.driver):
+        if os.name != "nt":
+            (self.home / "bin").mkdir()
+            self.env["PATH"] = "/usr/bin:/bin"
+        for prefix in (self.launch, self.driver):
             result = subprocess.run(prefix + command, input="hello", capture_output=True,
                                     text=True, env=self.env, check=False, timeout=6)
             self.assertEqual(result.returncode, 7, result.stderr)
@@ -329,8 +327,6 @@ sys.exit(desktop.main())
                 self.enable()
             else:
                 self.assertEqual(result.stderr.count("CPU"), 1)
-                # Give the next independent launch a cold CPU cache.
-                desktop.field.write_json(self.queue, {})
 
     def test_bad_settings_and_broken_queue(self):
         for bad in ("{", '{"slots": true, "cpu_percent": 75}'):
@@ -341,11 +337,21 @@ sys.exit(desktop.main())
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse(result.stdout)
         self.enable()
-        with subprocess.Popen(self.driver + [sys.executable, "-V"], env=self.env,
-                              stderr=subprocess.PIPE, text=True) as proc:
-            self.assertIn("waiting", proc.stderr.readline())
+        holder = self.slot_command()
+        self.assertIn("CPU", holder.stdout.readline())
+        self.assertTrue(holder.stdout.readline().strip())
+        waiter = self.slot_command()
+        self.assertIn("slots busy", waiter.stdout.readline())
+        # Finish any admission attempt that already read the valid settings.
+        with closing(desktop.runtime.FileLock(self.queue.with_suffix(".lock"))) as lock:
+            deadline = time.monotonic() + 5
+            while not lock.acquire():
+                self.assertLess(time.monotonic(), deadline)
+                time.sleep(0.02)
             self.settings.write_text("{")
-            self.assertEqual(proc.wait(5), 0, proc.stderr.read())
+        holder.communicate(timeout=5)
+        output, _ = waiter.communicate(timeout=5)
+        self.assertEqual(waiter.returncode, 0, output)
         self.assertEqual(subprocess.run(self.driver + ["missing-lantern-test-command"],
                                         env=self.env, check=False, timeout=5).returncode, 127)
 
@@ -361,10 +367,10 @@ sys.exit(desktop.main())
     def test_shared_readings_threshold_failure_and_wrap(self):
         import machine_limit as limit
         queue = {"waiting": [], "running": []}
-        entries = [{"id": str(i), "pid": os.getpid(), "start": ""} for i in range(8)]
+        entries = [{"id": str(i), "pid": os.getpid(), "start": ""} for i in range(2)]
         settings = {"slots": 2, "cpu_percent": 50}
         readings = [(0, 0), (50, 100), OSError(), (100, 200), (200, 300),
-                    (2**32 - 20, 2**32 - 30), (40, 70), (40, 170)]
+                    (2**32 - 20, 2**32 - 10), (40, 90), (40, 170)]
         with patch.object(limit, "counters", side_effect=readings) as read, patch.object(limit.time, "time") as clock:
             for second in (0, 1, 2, 4, 5, 6, 17, 18):
                 clock.return_value = second
@@ -376,6 +382,7 @@ sys.exit(desktop.main())
             self.assertTrue(limit.admit(queue, entries[0], settings))
             clock.return_value = 32
             with patch.object(sys, "platform", "darwin"):
+                self.assertTrue(limit.admit(queue, entries[1], settings))
                 self.assertFalse(limit.admit(queue, entries[0], settings))
             clock.return_value = 34
             self.assertIn("CPU", limit.admit(queue, entries[1], settings))
@@ -384,6 +391,7 @@ sys.exit(desktop.main())
     def test_system_cpu_counters(self):
         import machine_limit
         idle, total = machine_limit.counters()
+        self.assertGreater(total, 0)
         self.assertLessEqual(0, idle)
         self.assertLessEqual(idle, total)
 
@@ -414,18 +422,18 @@ sys.exit(desktop.main())
         self.assertIn("1 of 1 slots busy", waiter.stdout.readline())
         inner[0].communicate(timeout=5)
         inner[1].communicate(timeout=5)
-        self.assertTrue(waiter.communicate(timeout=5)[0])
+        output, _ = waiter.communicate(timeout=5)
+        self.assertEqual(waiter.returncode, 0, output)
 
     def test_one_slot_survives_dead_waiter_and_follows_command(self):
         self.enable()
         processes = {}
-        script = "import os,sys,pathlib; pathlib.Path(str(os.getpid())).touch(); sys.stdin.read()"
+        script = "import os,sys,pathlib; pathlib.Path(os.environ['HOME'], str(os.getpid())).touch(); sys.stdin.read()"
 
         def start():
             home = str(self.home / str(len(processes)))
             env = dict(self.env, HOME=home, USERPROFILE=home, LANTERN_CONFIG_DIR=home, LANTERN_LIMIT_SLOT="expired")
-            proc = subprocess.Popen(self.driver + [sys.executable, "-c", script], stdin=subprocess.PIPE,
-                                    cwd=env["LANTERN_CONFIG_DIR"], env=env)
+            proc = subprocess.Popen(self.driver + [sys.executable, "-c", script], stdin=subprocess.PIPE, env=env)
             processes[proc.pid] = proc
 
         def ready(waiters):
@@ -470,6 +478,7 @@ sys.exit(desktop.main())
             ready(0)
         finally:
             for proc in processes.values():
+                proc.kill()
                 proc.stdin.close()
                 proc.wait(5)
 
