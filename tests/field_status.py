@@ -2011,12 +2011,19 @@ class MonitorTests(unittest.TestCase):
                     redirect_stderr(io.StringIO()) as err:
                 self.assertEqual(status.main(), code, err.getvalue())
                 self.assertNotIn("SECRET", err.getvalue())
+            return err.getvalue()
 
-        def outcome(ref, result="complete", code=1, evidence="test:make check"):
-            row = status.find_agent(status.read_json(self.state / "field-status-rows.json", {})["rows"], pane)
-            token = status.outcome_token(row, status.acceptance_state(self.state)["tasks"][pane])
-            run("outcome", pane, "--task", ref, "--token", token, "--status", result,
-                "--summary", "Reviewed", "--evidence", evidence, code=code)
+        def pending(*args, code=3):
+            with redirect_stdout(io.StringIO()) as out:
+                run("pending", *args, code=code)
+            return json.loads(out.getvalue())
+
+        def outcome(ref, result="complete", code=1, evidence="test:make check", token=None):
+            if token is None:
+                row = status.find_agent(status.read_json(self.state / "field-status-rows.json", {})["rows"], pane)
+                token = status.outcome_token(row, status.acceptance_state(self.state)["tasks"][pane])
+            return run("outcome", pane, "--task", ref, "--token", token, "--status", result,
+                       "--summary", "Reviewed", "--evidence", evidence, code=code)
 
         def show(argv, **kwargs):
             if argv[0] == "sh" or argv[1] in ("health", "projects"):
@@ -2079,19 +2086,34 @@ class MonitorTests(unittest.TestCase):
             reply = "replace"
             outcome("k3x9")
             self.assertFalse(status.acceptance_state(self.state)["outcomes"])
+            live[1][1]["agent_status"] = "working"
+            original, = pending()
+            outcome("k3x9", "incomplete", code=0, token=original["token"])
+            self.assertEqual(pending(code=0), [])
+            status.write_json(self.state / "chat-start.json", dict(self.start, created_ms=2))
             reply = issue
-            outcome("k3x9", code=0)
+            recovered, = pending("--include-incomplete")
+            review = dict(status="incomplete", summary="Reviewed", evidence="test:make check")
+            self.assertEqual(recovered, dict(original, outcome=review))
+            outcome("k3x9", code=0, token=recovered["token"])
+            self.assertEqual(pending("--include-incomplete", code=0), [])
+            outcome("k3x9", token=recovered["token"])
+            live[1][1]["agent_status"] = "idle"
             self.assertEqual(status.acceptance_state(self.state)["outcomes"][pane]["status"], "complete")
             pane = "w2:p1"
             outcome("k3x9")
             self.assertNotIn(pane, status.acceptance_state(self.state)["outcomes"])
             pane = "w3:p1"
             live[1][-1]["completion_seq"] += 1
-            with redirect_stdout(io.StringIO()):
-                run("pending", code=3)
-            outcome("k3x9", "incomplete", code=0)
+            token = next(r["token"] for r in pending() if r["pane_id"] == pane)
+            outcome("k3x9", "incomplete", code=0, token=token)
             outcome("k3x9", evidence="commit:0123456789abcdef")
             self.assertEqual(status.acceptance_state(self.state)["outcomes"][pane]["status"], "incomplete")
+            live[1][-1]["completion_seq"] += 1
+            fresh = pending("--include-incomplete")
+            self.assertEqual(fresh, pending())
+            self.assertNotEqual(next(r["token"] for r in fresh if r["pane_id"] == pane), token)
+            self.assertIn("stale outcome token", outcome("k3x9", token=token))
             self.now += 2
             register(pane, "k3x9")
             outcome("k3x9")

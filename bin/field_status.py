@@ -363,10 +363,20 @@ def apply_outcomes(rows: list[dict], data: dict) -> None:
             row["outcome"] = outcome
 
 
-def pending_rows(rows: list[dict], home_pane_id: str = "") -> list[dict]:
-    return [{"pane_id": row["pane_id"], "tab_id": row["tab_id"], "task": row.get("task"),
-             "token": row["outcome_token"], "state": row["raw_status"]} for row in rows
-            if section_for(row, {}, home_pane_id) == "VERIFICATION PENDING"]
+def pending_rows(rows: list[dict], home_pane_id: str = "", *, include_incomplete: bool = False) -> list[dict]:
+    pending = []
+    for row in rows:
+        section = section_for(row, {}, home_pane_id)
+        outcome = row.get("outcome") or {}
+        incomplete = include_incomplete and section == "NOT COMPLETE" and outcome.get("status") == "incomplete"
+        if section != "VERIFICATION PENDING" and not incomplete:
+            continue
+        entry = {"pane_id": row["pane_id"], "tab_id": row["tab_id"], "task": row.get("task"),
+                 "token": row["outcome_token"], "state": row["raw_status"]}
+        if incomplete:
+            entry["outcome"] = {key: outcome.get(key) for key in ("status", "summary", "evidence")}
+        pending.append(entry)
+    return pending
 
 
 def find_agent(rows: list[dict], pane: str) -> dict:
@@ -1408,7 +1418,9 @@ def main() -> int:
     reap_cmd.add_argument("--pane", action="append", default=[], metavar="PANE_ID",
                           help="limit closing to this pane, repeatable")
     reap_cmd.add_argument("--yes", action="store_true", help="close eligible agents after rechecking")
-    sub.add_parser("pending", help="list stopped agents without a current outcome; exit 3 when any")
+    pending_cmd = sub.add_parser("pending", help="list stopped agents without a current outcome; exit 3 when any")
+    pending_cmd.add_argument("--include-incomplete", action="store_true",
+                             help="also list stopped agents with their current incomplete review")
     task = sub.add_parser("task", help="register new work and invalidate the previous outcome")
     task.add_argument("pane")
     task.add_argument("task_id")
@@ -1510,7 +1522,7 @@ def main() -> int:
                 rows, data = current()
                 if args.command == "pending":
                     home = clean(read_json(state_dir / "views.json", {}).get("home_pane_id"))
-                    pending = pending_rows(rows, home)
+                    pending = pending_rows(rows, home, include_incomplete=args.include_incomplete)
                     print(json.dumps(pending, sort_keys=True))
                     return 3 if pending else 0
                 if args.command == "task":
