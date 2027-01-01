@@ -4,6 +4,12 @@ All notable changes to Lantern, by Elves are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- When a pull request only needs a merge, the chat can wait until an agreed
+  check date without renewing its claim. Kata keeps the note and sends a
+  reminder, and `lantern-app kata recover` shows the next check (#227).
+
 ## [0.24.0] - 2026-12-30
 
 ### Added

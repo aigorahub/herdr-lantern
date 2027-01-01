@@ -131,3 +131,33 @@ in `re`, inspect `kata show REF --thread C`. To reply, run
 To clear without replying, use `kata notify REF --to A --clear --if-from
 SENDER --json` with the exact `from` actor. The guard can still match a
 new request from that actor. If `changed` is false, refresh and report it.
+
+## Wait for a merge
+
+Offer "Wait for merge until <day>" only when the agent's latest turn has
+stopped, step 6's link, label and incomplete outcome are saved, step 4's check
+passes and you have just read the PR as open, not a draft, with only the merge
+left. A link alone proves nothing. If a check fails or can't be read, make no
+offer. Agree an exact future time and zone. If `scheduled_on` is already set,
+even in the past, show it and stop unless the user then picks a new date.
+Also stop if attention is `needs-human`, or `stuck` for another reason.
+
+Guard each write as in step 5. Set `work.attention` to `stuck`, then run
+`kata schedule <ref> "2027-01-08T09:00[America/New_York]" --if-match <revision>`
+with the agreed time, in quotes, then set what remains to "PR open, awaiting
+merge. Check it <date>". Show the issue and require the same UID, open, with
+all three values. Only then stop renewing and updating it, despite step 4.
+Never unassign. Let the claim lapse. This wait alone needs no monitor. Tell the
+user Kata reminds the issue's author, or its owner if still claimed.
+If a write fails, show the issue again and report what was and wasn't saved.
+While the claim is live, keep renewing and write only what is missing. If it
+is lost, write nothing more.
+
+On the reminder or earlier news, read the PR first. The date alone never
+justifies a claim or close. Before any write, repeat step 4's check. If this
+chat's claim lapsed, claim as in step 2. Leave any other live claim alone.
+If merged, close with step 6 and `pr:<merged URL>`. If still open, ask for a
+new date and repeat the writes. If changes are requested and the user asks to
+resume, run `kata schedule <ref> - --if-match <revision>`, set what remains,
+then set attention to `ok` and renew again. If closed unmerged or unclear,
+report it, ask and leave the issue open.
