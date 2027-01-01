@@ -22,8 +22,10 @@ Never retry a wake yourself. Field Status marks an unanswered run failed
 after 15 minutes on its next check.
 When all work is verified done or cancelled, everything left needs the user,
 the project is paused, the user asks to stop or shut down for the evening,
-or another chat will take over, delete only the monitor job with its current definition
-event UID and verify deletion with kata cron job show.
+or another chat will take over, delete only the monitor job with its current
+definition event UID and verify deletion with kata cron job show. That is the
+every-minute job named Lantern monitor with adapter "lantern" and executor
+equal to this chat's target. User schedules share that adapter and executor.
 
 Report once using the wake’s run ULID, then end the turn. Run
 `"$LANTERN_DESKTOP_COMMAND" kata-report RUN succeeded "Checked outstanding work"`
@@ -43,5 +45,6 @@ or `failed "Schedule failed"` if missing, blocked or unsuccessful.
 ### Setup and schedules
 
 These files are in the folder of `$LANTERN_MONITOR_PROMPT`. To create the
-monitor, follow `kata-setup.md`. When the user asks for a schedule or to
-change one, read all of `kata-schedules.md` first.
+monitor, follow `kata-setup.md`. When the user asks to create, change, pause
+or delete a schedule, recurring task, one-time check or reminder, read all of
+`kata-schedules.md` first.
