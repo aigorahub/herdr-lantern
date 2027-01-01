@@ -344,13 +344,12 @@ sys.exit(desktop.main())
     def test_one_slot_survives_dead_waiter_and_follows_command(self):
         self.enable()
         processes = {}
-        script = "import os,sys,pathlib; pathlib.Path(str(os.getpid())).touch(); sys.stdin.read()"
+        script = "import os,sys,pathlib; pathlib.Path(os.environ['HOME'], str(os.getpid())).touch(); sys.stdin.read()"
 
         def start():
             home = str(self.home / str(len(processes)))
             env = dict(self.env, HOME=home, USERPROFILE=home, LANTERN_CONFIG_DIR=home, LANTERN_LIMIT_SLOT="expired")
-            proc = subprocess.Popen(self.driver + [sys.executable, "-c", script], stdin=subprocess.PIPE,
-                                    cwd=env["LANTERN_CONFIG_DIR"], env=env)
+            proc = subprocess.Popen(self.driver + [sys.executable, "-c", script], stdin=subprocess.PIPE, env=env)
             processes[proc.pid] = proc
 
         def ready(waiters):
