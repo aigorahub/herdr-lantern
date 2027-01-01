@@ -1873,7 +1873,7 @@ class MonitorTests(unittest.TestCase):
         self.now += 2
         pane = "w3:p1"
         live = field("done")
-        world = self.desktop.World({}, dict(zip(("tabs", "agents", "workspaces"), live)), {})
+        world = self.proof_world = self.desktop.World({}, dict(zip(("tabs", "agents", "workspaces"), live)), {})
         issue = self.claimed("k3x9")
         reply = dict(kata_api_version=1, project_uid="p", issue=issue)
 
@@ -1913,7 +1913,7 @@ class MonitorTests(unittest.TestCase):
                 self.assertEqual(code, 0, message)
                 self.assertEqual(after["outcomes"][pane]["status"], result)
                 self.assertEqual(after["outcomes"][pane]["evidence"], proof.strip())
-
+        self.run_review = run
         self.assertEqual(run("task", pane, "k3x9"), (0, ""))
         issue.update(status="closed", closed_reason="done",
                      closed_at=datetime.fromtimestamp(self.now + 1, timezone.utc).isoformat())
@@ -1984,6 +1984,41 @@ class MonitorTests(unittest.TestCase):
                 reply["close_evidence"] = [dict(type="commit", sha="abcdef123456"),
                                            dict(type="external", account="SECRET")]
                 outcome(proof, error="Kata proof differs")
+
+    def test_complete_waits_for_missing_settings_and_a_done_close(self):
+        reply, outcome = self.proof_review()
+        outcome("Waiting on checks", result="incomplete")
+        settings = self.config.read_bytes()
+        self.config.unlink()
+        missing = "Kata settings missing. Restore them and retry."
+        outcome("verified locally", error=missing)
+        with patch.object(self.desktop, "read_world", return_value=self.proof_world):
+            current = status.live_field(self.state, str(self.desktop.READER), 5, NOW)
+        plan = {row["pane_id"]: (action, reason) for row, action, reason in status.reap_plan(current, {})}
+        self.assertEqual(plan["w3:p1"], ("skip", "outcome incomplete"))
+
+        before = status.acceptance_state(self.state)
+        start = self.state / "chat-start.json"
+        status.write_json(start, dict(terminal="t1", kata=dict(project="", runtime="")))
+        for pane in ("w3:p1", "w2:p1"):
+            with self.subTest(pane=pane):
+                code, message = self.run_review("task", pane, "k3x9")
+                self.assertEqual(code, 1, message)
+                self.assertIn(missing, message)
+                self.assertEqual(status.acceptance_state(self.state), before)
+        status.write_json(start, self.start)
+
+        project = b'HELPER_KATA_PROJECT="sample"\nHELPER_KATA_PROJECT_UID="p"\n'
+        for content in (b"", (BIN.parent / "helper.conf.example").read_bytes(),
+                        project, project + b"HELPER_KATA_RUNTIME="):
+            with self.subTest(content=content):
+                self.config.write_bytes(content)
+                outcome("verified locally", error=missing)
+        self.config.write_bytes(settings)
+        with patch.dict(reply, issue=self.claimed("k3x9")):
+            outcome("test:make", error="issue is still open")
+        reply["close_evidence"] = [dict(type="test", command="make")]
+        outcome("test:make")
 
     def test_complete_uses_only_the_effective_close_after_reopen(self):
         reply, outcome = self.proof_review()

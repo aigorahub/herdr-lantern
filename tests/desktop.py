@@ -503,7 +503,7 @@ class DesktopTests(unittest.TestCase):
                 patch.object(subprocess, "run", side_effect=run), patch.object(shutil, "which") as which:
             conf = Path(tmp) / "helper.conf"
             self.kata("off")
-            self.assertFalse(conf.exists())
+            self.assertIn('HELPER_KATA_PROJECT=""', conf.read_text().splitlines())
             apply(conf, "", "", "")
             for key in ("HELPER_KATA_RUNTIME", "HELPER_KATA_INBOX", "HELPER_KATA_PROJECT_UID"):
                 self.assertNotIn(key.encode(), [line.partition(b"=")[0] for line in conf.read_bytes().splitlines()])

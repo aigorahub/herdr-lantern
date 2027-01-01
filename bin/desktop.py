@@ -463,7 +463,7 @@ def read_config(path: Path, *, inherit_project=True, shell="sh") -> dict[str, st
     keys = ["HELPER_AGENT", "HELPER_MODEL", "HELPER_PROVIDER", "HELPER_EFFORT", "HELPER_CWD",
             "HELPER_SPAWN_KIND", "HELPER_SPAWN_MODEL", "HELPER_SPAWN_EFFORT", "HELPER_PERMISSION", "HELPER_EXTRA_ARGS",
             "HELPER_KATA_PROJECT", "HELPER_KATA_PROJECT_UID", "HELPER_KATA_RUNTIME", "HELPER_KATA_INBOX",
-            "HELPER_DECISIONS_FOR"]
+            "HELPER_DECISIONS_FOR", "HELPER_KATA_CHOICE"]
     # The legacy parser is the configuration contract for both backends.
     # The legacy chat may inherit a project from its launching shell.
     fallback = "$HELPER_KATA_PROJECT" if inherit_project else ""
@@ -471,6 +471,10 @@ def read_config(path: Path, *, inherit_project=True, shell="sh") -> dict[str, st
     script = (f'project={fallback}; unset HELPER_KATA_RUNTIME HELPER_KATA_PROJECT HELPER_KATA_PROJECT_UID HELPER_KATA_INBOX '
               'HELPER_DECISIONS_FOR; '
               '. "$1"; helper_parse_conf "$2" || exit 1; '
+              # With a saved UID, an empty runtime can mean a truncated kata on config.
+              'HELPER_KATA_CHOICE=$HELPER_KATA_RUNTIME; '
+              '[ -n "$HELPER_KATA_PROJECT_UID" ] || '
+              'HELPER_KATA_CHOICE=$HELPER_KATA_CHOICE${HELPER_KATA_PROJECT+x}${HELPER_KATA_RUNTIME+x}; '
               '[ -n "$HELPER_KATA_RUNTIME" ] || HELPER_KATA_PROJECT=${HELPER_KATA_PROJECT-$project}; '
               'printf "%s\\0" ' + " ".join('"$' + key + '"' for key in keys))
     if sys.platform != "win32":
@@ -594,10 +598,9 @@ def kata_command(args):
         print("chat:", kata_chat_status(config))
         return
     if args == ["off"]:
-        if conf.exists():
-            # The v0.21.0 plugin rejects unknown keys even when their values are empty.
-            edit_config(conf, {"HELPER_KATA_PROJECT": ""}, shell=executable("sh"),
-                        remove=("HELPER_KATA_RUNTIME", "HELPER_KATA_INBOX", "HELPER_KATA_PROJECT_UID"))
+        # The v0.21.0 plugin rejects unknown keys even when their values are empty.
+        edit_config(conf, {"HELPER_KATA_PROJECT": ""}, shell=executable("sh"),
+                    remove=("HELPER_KATA_RUNTIME", "HELPER_KATA_INBOX", "HELPER_KATA_PROJECT_UID"))
         kata_print("mode: off · project: - · start a new Lantern chat")
         return
     options = args[3:]

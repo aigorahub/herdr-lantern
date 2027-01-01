@@ -132,11 +132,14 @@ def task_project(state: Path, binary: str, task: dict) -> str:
         # but record mode still requires a saved home binding.
         directory = home_config_dir(desktop.read_state(state / "home.json"))
         path = (directory or desktop.config_dir()) / "helper.conf"
-        if not configured(path, tracked=bool(bound or task.get("project"))):
+        tracked = bool(bound or task.get("project"))
+        if not tracked and not configured(path):
             return ""
         settings = read_settings(path)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
         raise ValueError("Cannot read Kata settings for this task") from None
+    if tracked and not settings.get("HELPER_KATA_CHOICE"):
+        raise ValueError("Kata settings missing. Restore them and retry.")
     mode = settings.get("HELPER_KATA_RUNTIME")
     if not mode:
         return ""
@@ -244,11 +247,16 @@ def closed_done(project: str, task: dict, proof: str, last_close: str | None = N
         issue = reply["issue"]
         if issue["uid"] != task["issue_uid"]:
             raise ValueError()
+    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+        raise ValueError("Kata did not answer; Complete not recorded") from None
+    if issue.get("status") == "open":
+        raise ValueError(f"Kata has no new done close for {ref}; issue is still open; Complete not recorded")
+    try:
         closed = field.parse_schedule_time(issue["closed_at"])
         fresh = closed > field.parse_schedule_time(task["registered_at"])
         if last_close is not None:
             fresh = fresh and closed > field.parse_schedule_time(last_close)
-    except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
+    except (ValueError, KeyError, TypeError):
         raise ValueError("Kata did not answer; Complete not recorded") from None
     if (not fresh or issue.get("short_id") != ref or issue.get("status") != "closed"
             or issue.get("closed_reason") != "done" or not isinstance(issue.get("labels"), list)

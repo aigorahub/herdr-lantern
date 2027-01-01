@@ -94,7 +94,7 @@ helper_parse_conf() {
         HELPER_KATA_INBOX) HELPER_KATA_INBOX=$_helper_unquoted ;;
         HELPER_DECISIONS_FOR) HELPER_DECISIONS_FOR=$_helper_unquoted ;;
         esac
-    done <"$_helper_conf"
+    done <"$_helper_conf" || return 1
     return 0
 }
 

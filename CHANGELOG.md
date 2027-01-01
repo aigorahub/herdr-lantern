@@ -4,6 +4,11 @@ All notable changes to Lantern, by Elves are documented here.
 
 ## [Unreleased]
 
+### Fixed
+
+- If Kata settings go missing, Lantern keeps the previous review. Restore the
+  settings and retry Complete. Lantern now tells you if the issue is still open.
+
 ## [0.24.0] - 2026-12-30
 
 ### Added
