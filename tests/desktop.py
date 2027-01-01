@@ -448,7 +448,8 @@ class DesktopTests(unittest.TestCase):
             home = root / "tracker"
             home.mkdir()
             (home / "kata.db").write_text("private")
-            (root / "helper.conf").write_text('HELPER_KATA_PROJECT="acme"\nHELPER_KATA_PROJECT_UID="one"\n')
+            (root / "helper.conf").write_text('HELPER_KATA_RUNTIME="lantern"\nHELPER_KATA_PROJECT="acme"\n'
+                                              'HELPER_KATA_PROJECT_UID="one"\n')
             daemon.bind(str(root / "daemon"))
             web.bind(("127.0.0.1", 0))
             unrelated.bind(str(root / "other"))
@@ -469,7 +470,7 @@ class DesktopTests(unittest.TestCase):
                 "health": dict(ok=True, selected=selected),
                 "projects": dict(project=dict(name="acme", active=True, uid="one")),
                 "daemon": dict(selected=selected, daemons=[
-                    dict(pid=123, version="v0.28.0", address=address, web_url=f"http://127.0.0.1:{port}",
+                    dict(pid=os.getpid(), version="v0.28.0", address=address, web_url="https://tracker.example",
                          db_path=str(home / "kata.db"), started_at="2026-12-20T12:00:00Z"),
                 ]),
             }
@@ -529,17 +530,34 @@ else:
             with patch.object(sys, "platform", "linux"):
                 self.assertIn("Linux", self.kata("worker", "--", "claude", code=1))
             with patch.object(sys, "platform", "darwin"), patch("kata_worker.SANDBOX", sys.executable):
+                (Path(tmp) / "helper.conf").write_text('HELPER_KATA_RUNTIME="lantern"\n')
                 self.assertIn("UID", self.kata("worker", "--", "claude", code=1))
                 for args, reason in [(["grok"], "verified"), (["claude", "--bg"], "--bg"),
                                      (["codex", "--no-daemon"], "--dangerously-bypass-approvals-and-sandbox"),
                                      (["codex", "--dangerously-bypass-approvals-and-sandbox"], "--no-daemon")]:
                     self.assertIn(reason, self.kata("worker", "--", *args, code=1))
                 health = dict(kata_api_version=1, ok=True, selected=dict(kind="remote", state="ready"))
-                config = dict(HELPER_KATA_PROJECT="acme", HELPER_KATA_PROJECT_UID="one")
+                config = dict(HELPER_KATA_PROJECT="acme", HELPER_KATA_PROJECT_UID="one", HELPER_KATA_RUNTIME="lantern")
                 reply = subprocess.CompletedProcess([], 0, json.dumps(health))
                 with patch.object(subprocess, "run", return_value=reply), patch.object(desktop, "read_config", return_value=config):
                     self.assertIn("local", self.kata("worker", "--", "claude", code=1))
                     self.assertIn("claude: unavailable", self.kata("worker"))
+                    with self.subTest("missing provider"), patch.dict(os.environ, PATH=tmp):
+                        self.assertIn("claude: unavailable, not installed", self.kata("worker"))
+                    with self.subTest("inactive runtime"), patch.dict(config, HELPER_KATA_RUNTIME="off"):
+                        self.assertIn("HELPER_KATA_RUNTIME", self.kata("worker", "--", "claude", code=1))
+                    address = "unix://" + tmp + "/daemon"
+                    health.update(selected=dict(kind="local", state="ready", home=tmp, endpoint=address),
+                                  project=dict(name="acme", active=True, uid="one"),
+                                  daemons=[dict(address=address, pid=os.getpid(), db_path=tmp + "/kata.db")])
+                    reply.stdout = json.dumps(health)
+                    with self.subTest("lsof error"), patch.object(subprocess, "run", side_effect=[
+                            reply, reply, reply, subprocess.CompletedProcess([], 1, "", "failed")]):
+                        self.assertIn("lsof", self.kata("worker", "--", "claude", code=1))
+                    if os.name != "nt":
+                        with self.subTest("shared launcher"), patch.dict(os.environ, PATH=tmp):
+                            (Path(tmp) / "hc").symlink_to(sys.executable)
+                            self.assertIn("hc", self.kata("worker", "--", "claude", code=1))
             execute.assert_not_called()
 
     def kata(self, *args, code=0):
