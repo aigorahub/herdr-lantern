@@ -670,8 +670,9 @@ class FieldStatusTests(unittest.TestCase):
             if argv == ["fake-claude", "agents", "--json"]:
                 sessions = json.dumps([dict(pid=42, sessionId="parent")])
                 if profile:
-                    return [sys.executable, "-c", "import os; "
-                            f"print({sessions!r} if os.getenv('CLAUDE_CONFIG_DIR') == {profile!r} else '[]')"]
+                    return [sys.executable, "-c", "import os, sys\n"
+                            f"if os.getenv('CLAUDE_CONFIG_DIR') == {profile!r}: print({sessions!r})\n"
+                            "else: sys.exit(1) if os.getenv('FAKE_LISTING_FAILS') else print('[]')"]
                 return [sys.executable, "-c", f"print({sessions!r})"]
             self.assertEqual(argv, ["fake-agentsview", "session", "get", "parent", "--local", "--json"])
             return [sys.executable, "-c", "import os; assert os.environ['AGENTSVIEW_NO_DAEMON']=='1'; "
@@ -719,12 +720,20 @@ class FieldStatusTests(unittest.TestCase):
                 self.assertIn(expected, " ".join(refreshed.partition("DONE")[2].split()))
 
     def test_claude_lead_with_own_config_dir_lists_helper(self):
+        import tool_helpers
         profile = str(Path.home() / "other-profile")
         run = self.inside_review([dict(relationship_type="subagent")], profile=profile)
         with patch("usage_runtime.process_environment", side_effect=lambda pid: {
                 42: {"CLAUDE_CONFIG_DIR": profile}}[pid]):
-            item, = json.loads(run("pending", code=3)[0])
-        self.assertIn("Check 1 helper inside Claude", item.get("helpers", ""))
+            for fails in ("", "1"):
+                with self.subTest(own_listing_fails=fails), patch.dict(os.environ, {"FAKE_LISTING_FAILS": fails}):
+                    item, = json.loads(run("pending", code=3)[0])
+                    self.assertIn("Check 1 helper inside Claude", item.get("helpers", ""))
+        terminal = dict(cwd=str(Path.cwd()), foreground=dict(pid=42))
+        with patch("desktop.run") as program:
+            results = tool_helpers.read({"late": (dict(agent="claude"), terminal)}, 0)
+        program.assert_not_called()
+        self.assertIn("Couldn't check", results["late"])
 
     def test_lead_children_requests_overlap(self):
         import tool_helpers
@@ -765,7 +774,7 @@ class FieldStatusTests(unittest.TestCase):
                 if expected is KeyError:
                     stack.enter_context(self.assertRaises(KeyError))
                 actual = tool_helpers.parent_session(agent, terminal,
-                         lambda: [dict(sessionId="offline"), dict(pid=42, sessionId=ident)])
+                         lambda pid: [dict(sessionId="offline"), dict(pid=42, sessionId=ident)])
                 self.assertEqual(actual, expected)
 
     def test_stalled_children_time_out_without_holding_watch(self):
