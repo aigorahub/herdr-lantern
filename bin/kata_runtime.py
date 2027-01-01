@@ -459,9 +459,11 @@ PR_WAIT = "PR open, awaiting merge"
 
 def pr_steps(issue, url, replace):
     meta, signal = work_metadata(issue)
-    if issue.get("blocked") or signal not in ("", "ok"):
-        raise ValueError("The issue is blocked or needs attention. Settle that, then run pr-open again.")
+    if signal not in ("", "ok"):
+        raise ValueError("The issue needs attention. Settle that, then run pr-open again.")
     old = meta.get("work.pr_url")
+    if old == url and meta.get("work.pr_state", "open") != "open":
+        raise ValueError("Kata does not mark this PR as open. Check its state before running pr-open again.")
     if old and old != url and not replace:
         raise ValueError("The issue already links a different PR. Use --replace to change it.")
     ref = issue["short_id"]
@@ -470,12 +472,9 @@ def pr_steps(issue, url, replace):
         if "work.pr_state" in meta:
             steps.append(("clear old PR state", ["meta", "unset", ref, "work.pr_state"]))
         steps.append(("set PR link", ["meta", "set", ref, "work.pr_url", url]))
-    attention = []
     for key, value in (("work.attention_msg", PR_WAIT), ("work.attention", "ok")):
         if meta.get(key) != value:
-            attention.extend(["--meta", f"{key}={value}"])
-    if attention:
-        steps.append(("set next step", ["meta", "set", ref, *attention]))
+            steps.append(("set next step", ["meta", "set", ref, key, value]))
     if "needs-review" not in issue["labels"]:
         steps.append(("add needs-review", ["label", "add", ref, "needs-review"]))
     return steps
@@ -491,9 +490,9 @@ def pr_open(state, ref, url, *, replace=False):
         start = desktop.read_state(state / "chat-start.json")
         tasks = field.acceptance_state(state)["tasks"]
         matches = [(pane, task) for pane, task in tasks.items() if task.get("id") == ref]
-        if len(matches) != 1 or not start.get("terminal") or start["terminal"] != os.environ.get("HC_TERMINAL_ID"):
-            raise ValueError(f"Expected one agent registered for {ref}. Run pr-open from the Lantern chat that registered it.")
-        pane, task = matches[0]
+        if not matches or not start.get("terminal") or start["terminal"] != os.environ.get("HC_TERMINAL_ID"):
+            raise ValueError(f"Expected an agent registered for {ref}. Run pr-open from the Lantern chat that registered it.")
+        pane, task = max(matches, key=lambda pair: pair[1].get("registered_at", ""))
         if (not task.get("project") or task_project(state, binary, task) != task["project"]
                 or not task.get("project_uid") or not task.get("issue_uid")
                 or not isinstance(task.get("registered_at"), str) or type(start.get("created_ms")) is not int
@@ -521,15 +520,14 @@ def pr_open(state, ref, url, *, replace=False):
                 raise ValueError(f"The registration changed during this run. Run lantern-app kata doctor {ref}.")
             rows, data = field.current(state, binary, 5)
             row = field.find_agent(rows, pane)
-            if row["raw_status"] not in field.STOPPED:
+            outcome = row["outcome"]
+            if row["raw_status"] not in field.STOPPED or (not outcome and row["raw_status"] in ("blocked", "error")):
                 return None
-            if not row["outcome"]:
+            if not outcome or (outcome.get("summary") == PR_WAIT and outcome.get("evidence") != url):
                 # Validate the stopped turn before any writes, then commit only against that token.
                 field.record_outcome(row, data, ref, token or row["outcome_token"], "incomplete", url, PR_WAIT)
                 if token:
                     field.write_json(state / "field-status-outcomes.json", data)
-                    if field.acceptance_state(state)["outcomes"].get(pane) != data["outcomes"][pane]:
-                        raise ValueError("Review not saved")
             return row["outcome_token"]
 
     revision, _, steps = inspect()
@@ -540,10 +538,10 @@ def pr_open(state, ref, url, *, replace=False):
         if registration() != (pane, task):
             raise ValueError(f"The registration changed during this run. Run lantern-app kata doctor {ref}.")
         try:
-            current, title, pending = inspect()
+            current, title, _ = inspect()
         except errors as exc:
             raise ValueError(f"Could not check the issue and claim. Step left: {step}. Check both, then run pr-open again.") from exc
-        if current != revision or pending != steps:
+        if current != revision:
             raise ValueError(f"The issue changed during this run. Step left: {step}. Check it, then run pr-open again.")
         if not steps:
             break
@@ -566,7 +564,7 @@ def pr_open(state, ref, url, *, replace=False):
         revision, steps = saved["revision"], steps[1:]
     try:
         if not token or not review(token):
-            print("Agent still working. Step left: record review. Run pr-open again after it stops.", file=sys.stderr)
+            print("Agent was working, blocked or in error when checked. Step left: record review.", file=sys.stderr)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
         raise ValueError("PR saved. Step left: record review. Check the agent's latest turn, then run pr-open again.") from exc
     return f"{title} {url}"

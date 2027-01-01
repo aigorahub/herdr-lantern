@@ -1807,10 +1807,11 @@ class MonitorTests(unittest.TestCase):
                 writes.append(args[3:-2])
                 if args[1] == "unset":
                     del meta[args[3]]
-                elif args[3] == "--meta":
-                    meta.update(item.split("=", 1) for item in args[4:-2:2])
                 else:
-                    meta[args[3]] = args[4]
+                    self.assertEqual(args[:3], ["meta", "set", "ab12"])
+                    key, value = args[3:-2]
+                    self.assertNotEqual(key, "--meta")
+                    meta[key] = value
                 issue["revision"] += 1
                 if interrupt:
                     raise subprocess.TimeoutExpired(argv, 1)
@@ -1850,33 +1851,48 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(meta["work.attention_msg"], "Missing input")
         self.assertEqual(writes, [])
         meta.clear()
+        older = dict(task, registered_at="2025-12-31T00:00:00Z")
+        status.write_json(path, {"tasks": {pane: task, "w2:p1": older}, "outcomes": {}})
         with self.assertRaisesRegex(ValueError, "next step"):
             run()
         self.assertEqual(meta, {"work.pr_url": url})
         interrupt = False
-        self.assertIn("working", run(agent="working"))
-        self.assertFalse(status.acceptance_state(self.state)["outcomes"])
+        for agent in ("working", "blocked", "error"):
+            self.assertIn(agent, run(agent=agent))
+            self.assertFalse(status.acceptance_state(self.state)["outcomes"])
         run()
         self.assertEqual(status.acceptance_state(self.state)["outcomes"][pane]["status"], "incomplete")
         saved = path.stat().st_ino
         run()
         self.assertEqual(path.stat().st_ino, saved)
         self.assertEqual(writes, [["work.pr_url", url],
-                                  ["--meta", "work.attention_msg=PR open, awaiting merge", "--meta", "work.attention=ok"],
+                                  ["work.attention_msg", "PR open, awaiting merge"], ["work.attention", "ok"],
                                   ["needs-review"]])
-
-        writes.clear()
-        meta.update({"work.pr_url": url + "1", "work.pr_state": "closed"})
-        with self.assertRaisesRegex(ValueError, "--replace"):
-            run()
-        self.assertFalse(writes)
-        run("--replace")
-        self.assertEqual(writes, [["work.pr_state"], ["work.pr_url", url]])
-        self.assertNotIn("work.pr_state", meta)
 
         with self.assertRaisesRegex(ValueError, "review"):
             run(change_turn=True)
         self.assertEqual(path.stat().st_ino, saved)
+
+        writes.clear()
+        meta["work.pr_state"] = "closed"
+        del meta["work.attention"]
+        with self.assertRaises(ValueError):
+            run("--replace")
+        url = "https://github.com/acme/app/pull/8"
+        with self.assertRaisesRegex(ValueError, "--replace"):
+            run()
+        self.assertFalse(writes)
+        run("--replace")
+        self.assertEqual(writes, [["work.pr_state"], ["work.pr_url", url], ["work.attention", "ok"]])
+        self.assertNotIn("work.pr_state", meta)
+        data = status.acceptance_state(self.state)
+        self.assertEqual(data["outcomes"][pane]["evidence"], url)
+
+        data["outcomes"][pane].update(summary="Checked manually", evidence="Test report")
+        status.write_json(path, data)
+        url = "https://github.com/acme/app/pull/9"
+        run("--replace")
+        self.assertEqual(status.acceptance_state(self.state)["outcomes"], data["outcomes"])
 
     def test_registration_requires_an_open_issue_under_a_live_timed_claim(self):
         live = field("working")
