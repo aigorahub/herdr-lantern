@@ -30,6 +30,7 @@ def launcher(name: str) -> Path:
 
 READER = launcher("lantern-app-read")
 READ_SECONDS = 5
+HELPERS = ("agent", "devin", "claude", "codex", "grok", "pi")
 APP_AGENT_NAMES = {
     "claude-code": "claude",
     "grok-build": "grok",
@@ -563,6 +564,9 @@ def kata_command(args):
     from onboard_apply import edit_config
 
     conf = config_dir() / "helper.conf"
+    if args == ["worker"] or (args[:2] == ["worker", "--"] and len(args) > 2):
+        from kata_worker import launch
+        return launch(args[2:])
     if args[:1] == ["doctor"] and len(args) <= 2:
         from kata_doctor import diagnose
         diagnose(conf, state_path(), args[1] if len(args) == 2 else None)
@@ -606,7 +610,7 @@ def kata_command(args):
         options.remove("--replace-monitor")
     if (args[:2] != ["on", "--project"] or len(args) < 3 or not args[2].strip()
             or (options and (len(options) != 2 or options[0] != "--inbox" or options[1].startswith("--")))):
-        raise RuntimeError("Usage: lantern-app kata on --project P [--inbox ADDRESS] [--replace-monitor] | off | status | recover | doctor [REF]")
+        raise RuntimeError("Usage: lantern-app kata on --project P [--inbox ADDRESS] [--replace-monitor] | off | status | recover | doctor [REF] | worker [-- ARGV...]")
     address = options[1] if options else ""
     if options and not valid_inbox(address):
         raise RuntimeError("Use a printable inbox address safe for helper.conf (1 to 128 UTF-8 bytes)")
@@ -627,13 +631,12 @@ def kata_command(args):
 
 
 def helper_command(config: dict[str, str]) -> tuple[str, str]:
-    candidates = ("agent", "devin", "claude", "codex", "grok", "pi")
     kind = config.get("HELPER_AGENT") or ""
     if kind in {"cursor", "cursor-agent"}:
         kind = "agent"
-    if kind and kind not in candidates:
+    if kind and kind not in HELPERS:
         raise RuntimeError(f"Unsupported helper: {kind}")
-    for name in (kind,) if kind else candidates:
+    for name in (kind,) if kind else HELPERS:
         if binary := shutil.which(name):
             return name, binary
     if kind in {"", "agent"} and (binary := shutil.which("cursor-agent")):

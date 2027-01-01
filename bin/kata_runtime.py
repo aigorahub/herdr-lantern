@@ -322,6 +322,7 @@ class Kata:
         if (health.get("ok") is not True or not isinstance(selected, dict)
                 or selected.get("state") != "ready" or selected.get("kind") not in ("local", "local_profile")):
             raise ValueError("Select a ready local Kata daemon before using Kata record mode")
+        kata.selected = selected
         kata.project = project
         if expected_uid:
             kata.project_uid = kata.resolve_project()

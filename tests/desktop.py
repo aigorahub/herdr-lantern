@@ -13,6 +13,7 @@ import os
 import runpy
 import shutil
 import signal
+import socket
 import subprocess
 import sys
 import tempfile
@@ -437,6 +438,99 @@ class DesktopTests(unittest.TestCase):
                     self.assertEqual(kata_runtime.windows_tool("hc"), str(root / "custom.exe"))
             finally:
                 os.chdir(old)
+
+    @unittest.skipUnless(sys.platform == "darwin", "requires macOS sandbox-exec")
+    def test_kata_worker_isolates_descendants(self):
+        with tempfile.TemporaryDirectory() as tmp, socket.socket(socket.AF_UNIX) as daemon, \
+                socket.socket() as web, socket.socket(socket.AF_UNIX) as unrelated:
+            root = Path(tmp).resolve()
+            home = root / "tracker"
+            home.mkdir()
+            (home / "db").write_text("private")
+            (root / "helper.conf").write_text('HELPER_KATA_PROJECT="acme"\nHELPER_KATA_PROJECT_UID="one"\n')
+            daemon.bind(str(root / "daemon"))
+            web.bind(("127.0.0.1", 0))
+            unrelated.bind(str(root / "other"))
+            for listener in (daemon, web, unrelated):
+                listener.listen()
+                listener.setblocking(False)
+            port = web.getsockname()[1]
+            address = "unix://" + daemon.getsockname()
+            replies = {
+                "health": dict(ok=True, selected=dict(kind="local", state="ready", home=str(home),
+                                                      endpoint=address, pid=123)),
+                "projects": dict(project=dict(name="acme", active=True, uid="one")),
+                "daemon": dict(daemons=[dict(pid=123, address=address, db_path=str(home / "db"),
+                                             web_url=f"http://127.0.0.1:{port}")]),
+            }
+            tracker = root / "kata"
+            tracker.write_text(f"""#!{sys.executable}
+import json, sys
+command = next(arg for arg in sys.argv[1:] if not arg.startswith('-'))
+with open('calls', 'a') as log:
+    print(command, file=log)
+print(json.dumps(dict(kata_api_version=1, **{replies!r}.get(command, {{}}))))
+""")
+            tracker.chmod(0o755)
+            worker = root / "claude"
+            worker.write_text(f"""#!{sys.executable}
+import os, socket, subprocess, sys
+if sys.argv[1:] != ['review']:
+    subprocess.run(['sh', '-c', 'kata create'])
+    subprocess.run([sys.executable, __file__, 'review'], check=True)
+else:
+    subprocess.run(['sh', '-c', 'kata search'])
+    try:
+        with open('tracker/db') as db:
+            print(db.read())
+    except PermissionError:
+        pass
+    for addr in ('daemon', ('127.0.0.1', {port}), 'other'):
+        with socket.socket(socket.AF_UNIX if isinstance(addr, str) else socket.AF_INET) as s:
+            if s.connect_ex(addr) == 0:
+                print(addr)
+    subprocess.run(['/bin/ps', '-p', str(os.getpid())], stdout=subprocess.DEVNULL, check=True)
+    print(os.getenv('OSC7577_TOKEN', 'finished'))
+""")
+            worker.chmod(0o755)
+            (root / "codex").symlink_to(worker)
+            env = dict(HOME=str(root), KATA_HOME=str(home), PATH=f"{root}:/usr/bin:/bin", OSC7577_TOKEN="inherited",
+                       LANTERN_CONFIG_DIR=str(root), LANTERN_DESKTOP_STATE_DIR=str(root))
+            prefix = [sys.executable, desktop.__file__, "kata", "worker", "--"]
+            support = subprocess.check_output(prefix[:-1], cwd=root, env=env, text=True, timeout=15)
+            self.assertIn("claude: supported", support)
+            self.assertIn("codex: supported", support)
+            self.assertIn("grok: unavailable", support)
+            for args in (["claude"], ["claude", "--resume"],
+                         ["codex", "--no-daemon", "--dangerously-bypass-approvals-and-sandbox"]):
+                (root / "calls").write_text("")
+                result = subprocess.run(prefix + args, cwd=root, env=env, capture_output=True, text=True, timeout=15)
+                self.assertEqual(result.returncode, 0, result.stderr)
+                self.assertEqual((root / "calls").read_text().splitlines(), ["health", "projects", "daemon"], result.stdout)
+                self.assertEqual(result.stdout.splitlines(), ["other", "finished"])
+                unrelated.accept()[0].close()
+                for listener in (daemon, web):
+                    with self.assertRaises(BlockingIOError):
+                        listener.accept()[0].close()
+
+    def test_kata_worker_refuses_unsupported_launches(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, dict(
+                LANTERN_CONFIG_DIR=tmp, LANTERN_DESKTOP_STATE_DIR=tmp)), patch.object(os, "execv") as execute:
+            with patch.object(sys, "platform", "linux"):
+                self.assertIn("Linux", self.kata("worker", "--", "claude", code=1))
+            with patch.object(sys, "platform", "darwin"), patch("kata_worker.SANDBOX", sys.executable):
+                self.assertIn("UID", self.kata("worker", "--", "claude", code=1))
+                for args, reason in [(["grok"], "verified"), (["claude", "--bg"], "--bg"),
+                                     (["codex", "--no-daemon"], "--dangerously-bypass-approvals-and-sandbox"),
+                                     (["codex", "--dangerously-bypass-approvals-and-sandbox"], "--no-daemon")]:
+                    self.assertIn(reason, self.kata("worker", "--", *args, code=1))
+                health = dict(kata_api_version=1, ok=True, selected=dict(kind="remote", state="ready"))
+                config = dict(HELPER_KATA_PROJECT="acme", HELPER_KATA_PROJECT_UID="one")
+                reply = subprocess.CompletedProcess([], 0, json.dumps(health))
+                with patch.object(subprocess, "run", return_value=reply), patch.object(desktop, "read_config", return_value=config):
+                    self.assertIn("local", self.kata("worker", "--", "claude", code=1))
+                    self.assertIn("claude: unavailable", self.kata("worker"))
+            execute.assert_not_called()
 
     def kata(self, *args, code=0):
         output = io.StringIO()
