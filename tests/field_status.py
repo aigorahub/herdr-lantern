@@ -2027,7 +2027,9 @@ class MonitorTests(unittest.TestCase):
             if state == "finished":
                 terminal["state"] = "finished"
                 return
-            terminal["foreground"]["pid"] = pid
+            terminal["foreground"] = dict(pid=pid) if pid is not None else None
+            if (state, turn) == (terminal["status"]["state"], terminal["turn"]):
+                return
             terminal["status"]["state"] = state
             terminal.update(turn=turn, status_ms=terminal["status_ms"] + 1)
 
@@ -2055,6 +2057,8 @@ class MonitorTests(unittest.TestCase):
         plugin[1][-1] = dict(tab_id="review", pane_id="w3:p1", terminal_id="term", agent="codex", agent_status="done")
         with patch.object(self.desktop, "reads", return_value=False), patch.object(status, "snapshot", return_value=plugin):
             run("pending", code=3)
+        change("done", 1, pid=None)
+        run("refresh", code=3)
         change("done", 1)
         self.assertIn("  Review saved, ready to check", run("refresh", code=3))
         item, = json.loads(run("pending", code=3))
@@ -2110,6 +2114,26 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(fresh["review"], {"recheck": True})
         run(*proposal, "--token", fresh["token"], "--commit", "b" * 40)
         self.assertEqual(status.acceptance_state(self.state)["outcomes"]["w3:p1"]["status"], "incomplete")
+
+        for pid in (None, 456):
+            with self.subTest(pid=pid):
+                run, change, proposal = self.waiting_review()
+                change("idle", 1)
+                item, = json.loads(run("pending", code=3))
+                change("idle", 1, pid)
+                fresh, = json.loads(run("pending", code=3))
+                self.assertEqual(fresh["review"], {"recheck": True})
+                cache = self.state / "field-status-rows.json"
+                stamp = cache.stat().st_mtime_ns
+                before = status.acceptance_state(self.state)
+                error = run(*proposal, "--token", item["token"], code=1)
+                self.assertEqual(status.acceptance_state(self.state), before)
+                if pid is None:
+                    self.assertIn("agent identity unavailable; read pending again", error)
+                else:
+                    self.assertIn("stale outcome token", error)
+                    run(*proposal, "--token", fresh["token"])
+                self.assertEqual(cache.stat().st_mtime_ns, stamp)
 
         for state, turn, pid in (("working", 1, 123), ("done", 2, 123), ("idle", 1, 456), ("blocked", 1, 123)):
             with self.subTest(state=state, turn=turn, pid=pid):

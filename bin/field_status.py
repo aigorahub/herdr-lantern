@@ -1151,10 +1151,7 @@ def live_field(state_dir: Path, binary: str, timeout: float, now: datetime) -> F
         raise RuntimeError("Missing agent status. Refresh again.")
     rows = reconcile(live, previous, now)
     data = acceptance_state(state_dir)
-    apply_outcomes(rows, data)
     home_pane_id = clean(read_json(state_dir / "views.json", {}).get("home_pane_id"))
-    if previous.get("rows") != rows:
-        write_json(path, {"schema": 1, "rows": rows})
     reviews = data.get("reviews", {})
     changed = False
     if world is not None:
@@ -1167,16 +1164,23 @@ def live_field(state_dir: Path, binary: str, timeout: float, now: datetime) -> F
             write_json(state_dir / "field-status-notes.json", notice)
             del reviews[pane]
             changed = True
+    row_reviews = []
     for row in rows:
         if review := saved_review(row, data):
-            row["review"] = review
+            row_reviews.append((row, review))
             pane = row["pane_id"]
-            # The plugin reader has no turn count, so it cannot judge a desktop review.
-            if world is not None and review.get("recheck") and reviews[pane] != review:
+            # Plugin reads and transient foreground misses cannot establish a change of agent.
+            if row["agent_pid"] is not None and review.get("recheck") and reviews[pane] != review:
                 reviews[pane] = review
+                data["tasks"][pane]["generation"] = uuid.uuid4().hex
                 changed = True
     if changed:
         write_json(state_dir / "field-status-outcomes.json", data)
+    apply_outcomes(rows, data)
+    if previous.get("rows") != rows:
+        write_json(path, {"schema": 1, "rows": rows})
+    for row, review in row_reviews:
+        row["review"] = review
     return Field(rows, agents, home_pane_id, home_terminal, world)
 
 
@@ -1548,6 +1552,8 @@ def main() -> int:
             def review(rows, data):
                 row = find_agent(rows, args.pane)
                 saved = row.get("review")
+                if saved and row["agent_pid"] is None:
+                    raise ValueError("agent identity unavailable; read pending again")
                 if saved and not saved.get("recheck"):
                     if not FULL_SHA.fullmatch(args.commit or ""):
                         raise ValueError("saved review requires --commit with the full SHA")
