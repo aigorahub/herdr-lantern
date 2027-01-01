@@ -111,11 +111,12 @@ expired without hand-off". Then the user's request to resume is the answer.
 Use the goal, checklist, children and PR to find what remains, and set
 `work.attention` and what remains again after the claim.
 
-After a reviewed PR merges, seat no agent and don't register again, which cancels
-the review. Check the PR and the review in `pending --include-incomplete`. Only an
-entry with `outcome` is the reviewed turn. If it has none, review again. If
-unlisted, report that instead. If the user asks, claim and do step 6. If closed as
-done, only record complete with the `outcome` entry's token and Kata's exact proof.
+After a reviewed PR merges, don't seat or re-register an agent, which cancels the
+review. Check the PR and review in `pending --include-incomplete`. Only `outcome`
+marks the reviewed turn. If its `state` is `blocked` or `error`, Complete fails:
+report it; don't claim, close or record complete. Without `outcome`, review again.
+If unlisted, report that. If the user asks, claim and do step 6. If closed as done,
+only record complete with the reviewed turn's token and Kata's exact proof.
 
 ## Kata inbox
 
