@@ -32,7 +32,7 @@ def lookup(url):
 
 
 def changes(pr, previous, saved):
-    if not isinstance(previous, dict) or not all(key in previous for key in pr):
+    if not previous:
         changed = any(value in CHANGES and value != pr["state"] for value in saved)
         label = CHANGES[pr["state"]] if changed else "first check"
         detail = label if changed else pr["state"]
@@ -58,13 +58,11 @@ def check(conf, state, ref, apply):
         kata = Kata.local(project, 15)
         reply = tracked_issue(kata, ref, binding)
         children = reply.get("children") or []
-        if not isinstance(children, list) or not all(isinstance(child, dict) for child in children):
-            raise ValueError("Kata sent an invalid list of child issues")
         local = [child for child in children if child.get("project_uid") == binding]
         issues = issues_by_uid({"issues": [reply["issue"], *local]}, kata)
-        return kata, reply["issue"]["uid"], issues, len(children) - len(local)
+        return kata, issues, len(children) - len(local)
 
-    _, parent, children, foreign = assignment()
+    _, children, foreign = assignment()
     groups = {}
     for uid, child in children.items():
         url = work_metadata(child)[0].get("work.pr_url")
@@ -79,9 +77,7 @@ def check(conf, state, ref, apply):
         except (ValueError, RuntimeError, OSError, subprocess.SubprocessError) as exc:
             errors[url] = field.kata_text(exc)
 
-    kata, current, latest, _ = assignment()
-    if current != parent:
-        raise ValueError("Kata assignment changed during the check")
+    kata, latest, _ = assignment()
     changed, first, unavailable = [], [], []
     skipped, stale, saved, failed = [], [], [], []
     counts = Counter()
@@ -116,9 +112,6 @@ def check(conf, state, ref, apply):
                     stale.append(short)
                     continue
                 revision = children[child["uid"]].get("revision")
-                if type(revision) is not int or revision < 1 or not re.fullmatch(r"[a-z0-9]{4,}", short):
-                    failed.append(short)
-                    continue
                 try:
                     kata.read("meta", "set", short, "work.pr_state", pr["state"], "--if-match", str(revision))
                     saved.append(f"{short} {pr['state']}")
