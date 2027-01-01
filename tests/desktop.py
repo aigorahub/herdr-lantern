@@ -184,9 +184,11 @@ class CommandLimitTests(unittest.TestCase):
                     if not k.startswith(("LANTERN_", "HERDR_", "HC_", "KATA_"))}
         # The real launcher and nested commands must never see the account's limits.
         (self.home / "sitecustomize.py").write_text("""
-import os, types
+import os, sys, types
 from pathlib import Path
 home = str(Path(__file__).parent)
+if Path(sys.argv[0]).name == "desktop.py":
+    Path(home, "launcher-isolated").touch()
 if os.name == "nt":
     import usage_runtime
     usage_runtime.windows_profile = lambda: home
@@ -197,6 +199,9 @@ else:
         self.env.update(HOME=tmp.name, USERPROFILE=tmp.name,
                         PYTHONPATH=os.pathsep.join((tmp.name, str(desktop.ROOT / "bin"))))
         self.launch = [str(desktop.launcher("lantern-app")), "run", "--"]
+        self.make_driver()
+
+    def make_driver(self):
         driver = self.home / "driver.py"
         driver.write_text(f"""
 import sys, time, types
@@ -213,6 +218,21 @@ sys.exit(desktop.main())
         self.settings.write_text('{"slots": 1, "cpu_percent": 75}')
 
     def test_streams_path_exit_and_nested_command(self):
+        if sys.platform == "darwin":
+            self.check_apple_launcher()
+        self.check_streams()
+
+    def check_apple_launcher(self):
+        keys = ("CPATH", "LIBRARY_PATH", "SDKROOT", "MANPATH")
+        env = dict(self.env, PATH="/usr/bin:/bin:/opt/homebrew/bin:/usr/local/bin")
+        for key in keys:
+            env.pop(key, None)
+        result = subprocess.run(self.launch + ["/usr/bin/env"], capture_output=True,
+                                text=True, env=env, check=True, timeout=6)
+        self.assertTrue((self.home / "launcher-isolated").exists())
+        self.assertFalse(set(keys).intersection(line.partition("=")[0] for line in result.stdout.splitlines()))
+
+    def check_streams(self):
         script = "import os,sys; print(os.environ['PATH'], sys.argv[1], input()); sys.exit(7)"
         command = [sys.executable, "-c", script, "two words"]
         for prefix in (self.launch, self.driver, self.driver + self.driver):
@@ -283,15 +303,43 @@ sys.exit(desktop.main())
         self.assertLessEqual(0, idle)
         self.assertLessEqual(idle, total)
 
+    def slot_command(self, **env):
+        script = "import os,sys; print(os.environ['LANTERN_LIMIT_SLOT'], flush=True); sys.stdin.read()"
+        proc = subprocess.Popen(self.driver + [sys.executable, "-c", script], env=dict(self.env, **env),
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        self.addCleanup(proc.__exit__, None, None, None)
+        self.addCleanup(proc.kill)
+        return proc
+
+    def test_parallel_nested_commands_keep_one_slot_after_parent_exits(self):
+        self.enable()
+        outer = self.slot_command()
+        self.assertIn("CPU", outer.stdout.readline())
+        slot = outer.stdout.readline().strip()
+        inner = [self.slot_command(LANTERN_LIMIT_SLOT=slot) for _ in range(2)]
+        for proc in inner:
+            self.assertEqual(proc.stdout.readline().strip(), slot)
+        outer.communicate(timeout=5)
+        self.settings.write_text('{"slots": 2, "cpu_percent": 75}')
+        other = self.slot_command()
+        output, _ = other.communicate(timeout=5)
+        self.assertEqual(other.returncode, 0, output)
+        self.assertNotIn("slots busy", output)
+        self.settings.write_text('{"slots": 1, "cpu_percent": 75}')
+        waiter = self.slot_command()
+        self.assertIn("1 of 1 slots busy", waiter.stdout.readline())
+        inner[0].communicate(timeout=5)
+        inner[1].communicate(timeout=5)
+        self.assertTrue(waiter.communicate(timeout=5)[0])
+
     def test_one_slot_survives_dead_waiter_and_follows_command(self):
         self.enable()
-        self.env["LANTERN_LIMIT_SLOT"] = "expired"
         processes = {}
         script = "import os,sys,pathlib; pathlib.Path(str(os.getpid())).touch(); sys.stdin.read()"
 
         def start():
             home = str(self.home / str(len(processes)))
-            env = dict(self.env, HOME=home, USERPROFILE=home, LANTERN_CONFIG_DIR=home)
+            env = dict(self.env, HOME=home, USERPROFILE=home, LANTERN_CONFIG_DIR=home, LANTERN_LIMIT_SLOT="expired")
             proc = subprocess.Popen(self.driver + [sys.executable, "-c", script], stdin=subprocess.PIPE,
                                     cwd=env["LANTERN_CONFIG_DIR"], env=env)
             processes[proc.pid] = proc
@@ -321,8 +369,7 @@ sys.exit(desktop.main())
             first, middle, last = waiting
             processes[middle].kill()
             processes[middle].wait(3)
-            wrapper, = set(processes) - set(waiting)
-            proc = processes[wrapper]
+            proc, = (p for pid, p in processes.items() if pid not in waiting)
             if os.name == "nt":
                 proc.kill()
                 proc.wait(3)
@@ -330,8 +377,10 @@ sys.exit(desktop.main())
                 proc.stdin.close()
             else:
                 proc.terminate()
-                self.assertEqual(proc.wait(3), -signal.SIGTERM)
-            self.assertEqual(ready(1)[1], [last])
+            with proc:
+                self.assertEqual(ready(1)[1], [last])
+            if os.name != "nt":
+                self.assertEqual(proc.returncode, -signal.SIGTERM)
             processes[first].stdin.close()
             self.assertEqual(processes[first].wait(3), 0)
             ready(0)

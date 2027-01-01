@@ -5,14 +5,11 @@ root=$(CDPATH= cd -- "$(dirname "$0")/.." && pwd)
 original_path=$PATH
 helper_extend_user_path
 python=$(helper_detect_python) || exit 127
-command_name=${1-}
-set -- "$root/bin/desktop.py" "$@"
-if [ "$python" = 'py -3' ]; then
-    python=py
-    set -- -3 "$@"
-fi
-if [ "$command_name" = run ]; then
-    python=$(command -v "$python")
+if [ "${1-}" = run ]; then
+    # Bypass Apple's shim so its SDK environment stays out of the command.
+    python=$($python -c 'import sys; sys.stdout.write(sys.executable)')
     PATH=$original_path
+elif [ "$python" = 'py -3' ]; then
+    exec py -3 "$root/bin/desktop.py" "$@"
 fi
-exec "$python" "$@"
+exec "$python" "$root/bin/desktop.py" "$@"

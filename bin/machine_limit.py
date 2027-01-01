@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import ctypes
+import errno
 import os
 import shutil
 import signal
@@ -89,6 +90,19 @@ def cpu_percent(queue: dict) -> float | None:
     return sample.get("percent")
 
 
+def live_process(pid: int, expected: str) -> bool:
+    if process_state(pid) == "exited":
+        return False
+    if sys.platform == "darwin":
+        try:
+            start = runtime._darwin_start_marker(runtime.darwin_process_info(pid))
+        except OSError as exc:
+            return exc.errno != errno.ESRCH
+    else:
+        start = runtime.process_start(pid)
+    return not start or not expected or expected == start
+
+
 def live(entry: dict) -> bool:
     pid = entry["pid"]
     if sys.platform.startswith("linux"):
@@ -97,20 +111,17 @@ def live(entry: dict) -> bool:
             return stat[0] != b"Z" and (not entry["start"] or stat[19].decode("ascii") == entry["start"])
         except (OSError, IndexError):
             return process_state(pid) != "exited"
-    if process_state(pid) == "exited":
-        return False
-    start = runtime.process_start(pid)
-    return not start or not entry["start"] or entry["start"] == start
+    return live_process(pid, entry["start"])
 
 
 def admit(queue: dict, entry: dict, limits: dict) -> str:
     waiting, running = queue["waiting"], queue["running"]
     if entry not in waiting:
         waiting.append(entry)
-    cpu = cpu_percent(queue)
+    cpu, busy = cpu_percent(queue), len({item["id"] for item in running})
     slots, level = limits["slots"], limits["cpu_percent"]
-    if waiting[0] != entry or len(running) >= slots:
-        return f"a turn ({len(running)} of {slots} slots busy, {waiting.index(entry)} ahead)"
+    if waiting[0] != entry or busy >= slots:
+        return f"a turn ({busy} of {slots} slots busy, {waiting.index(entry)} ahead)"
     if cpu is None:
         return "a CPU reading"
     if cpu >= level:
@@ -118,6 +129,19 @@ def admit(queue: dict, entry: dict, limits: dict) -> str:
     waiting.pop(0)
     running.append(entry)
     return ""
+
+
+def live_queue(path: Path) -> dict:
+    try:
+        queue = read_json(path, {})
+        for key in ("waiting", "running"):
+            queue[key] = [item for item in queue.get(key, []) if live(item)]
+    except (ValueError, KeyError, TypeError) as exc:
+        raise ValueError(
+            f"{path} is damaged. If no command started with `lantern-app run` "
+            "is still running, delete it and try again."
+        ) from exc
+    return queue
 
 
 def wait_for_slot(argv: list[str] | str, limits: dict) -> subprocess.Popen | None:
@@ -131,15 +155,7 @@ def wait_for_slot(argv: list[str] | str, limits: dict) -> subprocess.Popen | Non
                 time.sleep(0.05)
             with suppress(ValueError):  # Keep the last valid limits during an edit.
                 limits = settings()
-            try:
-                queue = read_json(path, {})
-                for key in ("waiting", "running"):
-                    queue[key] = [item for item in queue.get(key, []) if live(item)]
-            except (ValueError, KeyError, TypeError) as exc:
-                raise ValueError(
-                    f"{path} is damaged. If no command started with `lantern-app run` "
-                    "is still running, delete it and try again."
-                ) from exc
+            queue = live_queue(path)
             if not limits:
                 # After exec the PID stays live, so it must leave the waiting line first.
                 if entry in queue["waiting"]:
@@ -147,6 +163,9 @@ def wait_for_slot(argv: list[str] | str, limits: dict) -> subprocess.Popen | Non
                     write_json(path, queue)
                 return None
             if any(item["id"] == inherited for item in queue["running"]):
+                entry["id"] = inherited
+                queue["running"].append(entry)
+                write_json(path, queue)
                 return None
             child = None
             reason = admit(queue, entry, limits)
