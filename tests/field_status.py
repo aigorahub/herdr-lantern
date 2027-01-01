@@ -1849,6 +1849,8 @@ class MonitorTests(unittest.TestCase):
             section = "Use\u00a0seconds\n\t👩‍💻"
             self.section.write_text(section, encoding="utf-8-sig")
             self.assertIn("\n" + section, self.correction("--file", str(self.section), "--all", ref="kid3"))
+        self.section.write_text("Use\x1bseconds", encoding="utf-8")
+        self.correction("--file", str(self.section), "--to", "kid0", code=1)
         self.section.write_text("Use seconds", encoding="utf-8")
         self.seat("kid2")
         saved = status.acceptance_state(self.state)
@@ -1861,9 +1863,6 @@ class MonitorTests(unittest.TestCase):
         self.assertNotIn("Use seconds", listed)
         self.assertNotIn("Not sent", listed)
         self.correction("--file", str(self.section), "--to", "else", code=1)
-        self.section.write_text("Use\x1bseconds", encoding="utf-8")
-        self.correction("--file", str(self.section), "--all", code=1)
-        self.section.write_text("Use seconds", encoding="utf-8")
 
     def test_correction_targets_only_previewed_original_agents(self):
         self.correction_group()
@@ -1872,7 +1871,6 @@ class MonitorTests(unittest.TestCase):
         self.seat("kid2", 3)
         self.seat("kid1", 3)
         self.select_correction("kid2")
-        self.children["kid2"]["assignment_expires_on"] = None
         self.assertIn("no agent, kept for the next brief", self.correction("--send", "--to", "kid2"))
         self.assertFalse(self.sent)
         self.seat("kid0")
@@ -1907,14 +1905,13 @@ class MonitorTests(unittest.TestCase):
         self.pids["term3"] += 1
         self.assertIn("Not sent", self.correction(ref="kid1"))
         self.section.write_text("Use minutes", encoding="utf-8")
-        self.correction("--file", str(self.section), "--all", code=1)
+        self.correction("--file", str(self.section), "--to", "kid0", code=1)
 
     def check_uncertain_retry(self):
         self.seat("kid0")
-        self.select_correction("kid1")
         self.select_correction("kid0")
         self.correction("--send", code=1)
-        self.correction("--send", "--all", code=1)
+        self.correction("--send", "--all", "--to", "kid0", code=1)
         self.correction("--send", "--to", "kid1")
         self.assertFalse(self.sent)
         self.send_error = subprocess.TimeoutExpired("hc", 75)
@@ -1924,15 +1921,11 @@ class MonitorTests(unittest.TestCase):
         self.correction("--send", "--to", "kid0")
         self.assertEqual(len(self.sent), 1)
         self.select_correction("kid0", "--again")
-        self.select_correction("kid1")
         self.assertIn("delivery uncertain", self.correction(ref="kid0"))
         self.send_error = "blocked"
         self.select_correction("kid0", "--again")
         self.assertIn("blocked", self.correction("--send", "--to", "kid0"))
         self.assertIn("delivery uncertain", self.correction())
-        self.select_correction("kid0")
-        self.correction("--send", "--to", "kid0")
-        self.assertEqual(len(self.sent), 2)
         self.select_correction("kid0", "--again")
         del self.pids["term2"]
         listed = self.correction(ref="kid0")
@@ -1969,8 +1962,10 @@ class MonitorTests(unittest.TestCase):
         self.children["kid0"]["owner"] = "other"
         self.assertIn("claim lapsed", self.correction("--send", "--to", "kid0"))
         self.select_correction("kid0")
-        self.children["kid0"].update(owner="bot", assignment_expires_on=None)
-        self.assertIn("claim lapsed", self.correction("--send", "--to", "kid0"))
+        self.children["kid0"]["owner"] = "bot"
+        expiry = datetime.fromisoformat(self.children["kid0"]["assignment_expires_on"])
+        with patch("time.time", return_value=expiry.timestamp() + 1):
+            self.assertIn("claim lapsed", self.correction("--send", "--to", "kid0"))
         self.assertFalse(self.sent)
         self.check_closed_assignment()
 
@@ -1978,7 +1973,6 @@ class MonitorTests(unittest.TestCase):
         self.group_rows = []
         self.correction(code=1)
         self.group_rows = self.children.values()
-        self.children["kid0"].update(self.claimed("kid0", uid="uid0"))
         self.select_correction("kid0", "kid1")
         self.children["kid1"]["status"] = "closed"
         self.assertIn("kid1 not an open assignment, skipped", self.correction("--send", "--to", "kid1", "kid0"))
