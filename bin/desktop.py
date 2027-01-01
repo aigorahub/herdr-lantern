@@ -17,6 +17,7 @@ from typing import Callable, NamedTuple
 
 import desktop_tab_copy as tab_copy
 import field_status as field
+import machine_limit
 from lantern_views import DESKTOP_VIEWS, current_watcher, matches_watcher
 import usage_runtime as runtime
 from win_cmd import batch_file, cmd_command_line, windows_command
@@ -890,6 +891,10 @@ def chat() -> int | None:
     prompt += f"\nSaved Codex reset helper: {ROOT / 'bin/codex_resets.py'}\n"
     prompt += "\n" + (ROOT / "guidance.md").read_text(encoding="utf-8") + "\n"
     prompt += "\n" + (ROOT / "manager-duty.md").read_text(encoding="utf-8") + "\n"
+    if machine_limit.settings_path().exists():
+        prompt += ("Tell every agent you brief to run builds, tests and linters as "
+                   f"`{launcher('lantern-app')} run -- <command>` with a long timeout because it may queue. "
+                   "Not for servers or watchers.\n")
     if mode:
         target = binding["target"]
         os.environ["KATA_CLOSE_TRANSCRIPT_ENABLED"] = "false"
@@ -1473,6 +1478,11 @@ def watch_readout(argv: list[str]) -> None:
 def main() -> int:
     try:
         command, *args = sys.argv[1:] or ["open"]
+        if command == "run":
+            try:
+                return machine_limit.run(args)
+            except KeyboardInterrupt:
+                return 130
         if command == "read-model":
             read_model(args)
         elif command == "install":
@@ -1507,7 +1517,7 @@ def main() -> int:
                 os.environ["HERDR_PANE_ID"] = record["pane"]
             watch_readout(watcher_args(command, state, sys.executable))
         else:
-            raise RuntimeError("Usage: lantern-app [open|install|tab-copy|snapshot|chat|kata|kata-schedule|kata-report|field|system|usage|read-model]")
+            raise RuntimeError("Usage: lantern-app [open|install|run|tab-copy|snapshot|chat|kata|kata-schedule|kata-report|field|system|usage|read-model]")
         return 0
     except (RuntimeError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         print("lantern-app: " + field.clean(exc, 400), file=sys.stderr)
