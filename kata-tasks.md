@@ -131,3 +131,29 @@ in `re`, inspect `kata show REF --thread C`. To reply, run
 To clear without replying, use `kata notify REF --to A --clear --if-from
 SENDER --json` with the exact `from` actor. The guard can still match a
 new request from that actor. If `changed` is false, refresh and report it.
+
+## Send a finished PR back for a fix
+
+After each PR review run `kata comment <ref> -m "Reviewed commit <full SHA>:
+<result>"`. Never edit an old one. Until a fix clears, this overrides steps 5
+and 6: don't merge or close. Always pass `work.pr_url` to `gh`.
+- Request: run `gh pr view <work.pr_url> --json
+  state,headRefName,headRefOid,isDraft`. Require an open PR and open issue,
+  claimed by this chat or unowned and claimed as in step 2. Otherwise write
+  nothing and say so. Set `work.attention_msg` to `Fix requested, not sent,
+  reviewed <7-character SHA>: <reason>`, then `work.attention` to `stuck`. Keep
+  any other blocker. If a fix is already noted, add only a new reason. With no
+  saved review write `unreviewed` instead and comment `Unreviewed head <full
+  SHA>`. If not a draft, ask before `gh pr ready <work.pr_url> --undo`.
+- Send only when the user says so and the agent is idle. Change `not sent` to
+  `send tried`, then run `"$LANTERN_DESKTOP_COMMAND" kata doctor <ref>`. Only on
+  `agent: original, in <terminal>.` run `hc send --json --if idle <terminal>
+  "<reason and PR URL>"` at once, once. Restore `not sent` only without that line
+  or on hc error `status_mismatch`, `blocked`, `not_found` or `finished`. On any
+  other failure read the terminal and ask. Never resend unasked.
+- Without that line show the PR's branch, commit and checkout, from `kwt pr list
+  --project <repo> --state all --json` or else `kwt list -g --json`. Call sessions
+  that only mention the PR "possible history". Start or resume nothing unasked.
+- Clear only after reviewing the PR's current head. It must differ from the saved
+  commit and fix every reason. Comment it as above. With no other blocker set "PR
+  open, awaiting merge" and `ok`. A send, reply or push never clears it.
