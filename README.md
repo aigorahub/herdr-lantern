@@ -278,6 +278,34 @@ its agent and checking ownership. When in doubt, wait for expiry.
 Automatic pickup waits for
 [kenn-io/kata#2638](https://github.com/kenn-io/kata/issues/2638).
 
+#### Keep workers out of Kata
+
+In record mode on macOS, choose **Only the coordinator uses Kata** when you
+assign work to Claude or Codex. The chat keeps the Kata issue. macOS then
+blocks the usual ways into Kata for the worker and every process it starts.
+The chat labels the issue `lantern-coordinator-only` and is told to use the
+same launch when it retries or resumes the work.
+
+Run `lantern-app kata worker` in the worker’s folder to see which providers
+are supported there. Other providers, Linux and Windows are unavailable.
+So are setups where a version manager’s shared
+launcher runs `kata`, `hc`, `herdr-app` or `herdr`. Lantern tells you why and
+leaves the work unstarted. Codex must already be allowed to run with its own
+sandbox off. Nothing the worker runs can start its own macOS sandbox, so for
+example a nested Codex needs its sandbox off.
+
+The worker cannot run `kata`, open Kata’s data folder or connect to its
+daemon. It also cannot run `hc`, `herdr-app` or `herdr`, so it cannot message
+other agents. The chat carries messages instead. Your global hooks stay as
+they are. A Kata hook may still run and print its instructions. Ordinary
+sessions are unaffected. A worker you resume yourself is not restricted, so
+ask the chat to resume it.
+
+This stops agents following their usual tracking habits, not a hostile
+program. It does not cover work handed to something already running outside
+the worker, such as `launchctl`, an existing tmux server, Docker, SSH or a
+provider’s cloud connectors.
+
 #### Wakes and recurring tasks in record mode
 
 Wakes require local execution in `all` mode on an unpaused project.

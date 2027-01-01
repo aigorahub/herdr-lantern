@@ -4,6 +4,14 @@ All notable changes to Lantern, by Elves are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- In Kata record mode on macOS, choose **Only the coordinator uses Kata** to
+  block the usual ways into Kata for a Claude or Codex worker and the processes
+  it starts. `lantern-app kata worker` shows which providers are supported. The
+  worker also cannot message other agents through `hc`. This stops agents'
+  usual tracking habits, not a hostile program.
+
 ## [0.24.0] - 2026-12-30
 
 ### Added
