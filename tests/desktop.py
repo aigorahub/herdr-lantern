@@ -193,6 +193,7 @@ class ShellCheckTests(unittest.TestCase):
 alias cat='touch "$HOME/ran"; read answer'
 ls() { touch "$HOME/ran"; read answer; }
 go() { echo wrapped; }
+[ -f "$HOME/missing" ] && . "$HOME/missing"
 """)
                 before = rc.read_bytes()
                 result = self.check()

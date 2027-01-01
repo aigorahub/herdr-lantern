@@ -18,7 +18,7 @@ def probe(shell, claude):
         return None
     script = ""
     if claude:
-        script = f'if [ -f "$HOME/.{name}rc" ]; then . "$HOME/.{name}rc" || exit 1; fi\n'
+        script = f'if [ -f "$HOME/.{name}rc" ]; then . "$HOME/.{name}rc"; fi\n'
         if name == "bash":
             script += "shopt -s expand_aliases\n"
     for cmd in NAMES:
