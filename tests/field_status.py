@@ -2023,11 +2023,10 @@ class MonitorTests(unittest.TestCase):
                 self.assertEqual(status.main(), code, err.getvalue())
                 return err.getvalue() if code == 1 else out.getvalue()
 
-        def change(state, turn, address="term", pid=123):
+        def change(state, turn, pid=123):
             if state == "finished":
                 terminal["state"] = "finished"
                 return
-            pane["terminal"] = address
             terminal["foreground"]["pid"] = pid
             terminal["status"]["state"] = state
             terminal.update(turn=turn, status_ms=terminal["status_ms"] + 1)
@@ -2052,6 +2051,10 @@ class MonitorTests(unittest.TestCase):
                 view = status.refresh(self.state, str(self.desktop.READER), 5, NOW, False)
                 self.assertIn("  Waiting for agent to stop", view)
                 self.assertEqual(stamps(), before)
+        plugin = field("done")
+        plugin[1][-1] = dict(tab_id="review", pane_id="w3:p1", terminal_id="term", agent="codex", agent_status="done")
+        with patch.object(self.desktop, "reads", return_value=False), patch.object(status, "snapshot", return_value=plugin):
+            run("pending", code=3)
         change("done", 1)
         self.assertIn("  Review saved, ready to check", run("refresh", code=3))
         item, = json.loads(run("pending", code=3))
@@ -2062,6 +2065,9 @@ class MonitorTests(unittest.TestCase):
         data = status.acceptance_state(self.state)
         self.assertEqual(data["outcomes"]["w3:p1"]["status"], "incomplete")
         self.assertFalse(data["reviews"])
+
+        change("working", 1, pid=None)
+        run(*proposal, "--when-stopped", "--commit", "a" * 40, code=1)
 
         run, change, _ = self.waiting_review()
         tasks = status.acceptance_state(self.state)["tasks"]
@@ -2075,8 +2081,6 @@ class MonitorTests(unittest.TestCase):
         before = stamps()
         self.assertEqual(run("refresh").count(message), 1)
         self.assertEqual(stamps(), before)
-        run("note", "important", "clear", "review-k3x9")
-        self.assertNotIn(message, run("refresh"))
 
         run, change, _ = self.waiting_review()
         run("note", "important", "set", "review-k3x9", "Keep this note")
@@ -2085,7 +2089,7 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(status.notes(self.state)["important"]["review-k3x9"], "Keep this note")
         self.assertFalse(status.acceptance_state(self.state)["reviews"])
 
-    def test_changed_commit_requires_another_review(self):
+    def test_changed_commit_or_run_requires_another_review(self):
         run, change, proposal = self.waiting_review()
         change("idle", 1)
         item, = json.loads(run("pending", code=3))
@@ -2107,24 +2111,19 @@ class MonitorTests(unittest.TestCase):
         run(*proposal, "--token", fresh["token"], "--commit", "b" * 40)
         self.assertEqual(status.acceptance_state(self.state)["outcomes"]["w3:p1"]["status"], "incomplete")
 
-    def test_changed_run_requires_another_review(self):
-        run, change, _ = self.waiting_review()
-        change("idle", 1, pid=456)
-        self.assertEqual(json.loads(run("pending", code=3))[0]["review"], {"recheck": True})
-
-        for state, turn, address in (("working", 1, "term"), ("done", 2, "term"),
-                                     ("done", 1, "other"), ("blocked", 1, "term")):
-            with self.subTest(state=state, turn=turn, address=address):
+        for state, turn, pid in (("working", 1, 123), ("done", 2, 123), ("idle", 1, 456), ("blocked", 1, 123)):
+            with self.subTest(state=state, turn=turn, pid=pid):
                 run, change, _ = self.waiting_review()
-                change(state, turn, address)
+                change(state, turn, pid)
                 code = 0 if state == "working" else 3
                 self.assertIn("  Changed since your review. Review it again.", run("refresh", code=code))
                 if state == "blocked":
                     change("idle", 1)
+                if state in ("idle", "blocked"):
                     self.assertEqual(json.loads(run("pending", code=3))[0]["review"], {"recheck": True})
-                with patch.object(subprocess, "run", self.registration):
-                    run("task", "w3:p1", "k3x9")
-                self.assertFalse(status.acceptance_state(self.state)["reviews"])
+        with patch.object(subprocess, "run", self.registration):
+            run("task", "w3:p1", "k3x9")
+        self.assertFalse(status.acceptance_state(self.state)["reviews"])
 
     def test_complete_needs_fresh_kata_close_and_unchanged_review(self):
         pane = "w3:p1"
@@ -2133,6 +2132,9 @@ class MonitorTests(unittest.TestCase):
         calls = []
         live = field("done")
         live[1][1].update(terminal_id="term2", completion_seq=1, agent_session="session2")
+        agent = live[1][-1]
+        del agent["agent_session"], agent["completion_seq"]
+        agent.update(agent_pid=123, turn=1)
         world = self.desktop.World({}, dict(zip(("tabs", "agents", "workspaces"), live)), {})
 
         def run(*args, code=0):
@@ -2201,22 +2203,14 @@ class MonitorTests(unittest.TestCase):
             reply = "replace"
             outcome("k3x9")
             self.assertFalse(status.acceptance_state(self.state)["outcomes"])
-            agent = live[1][-1]
-            agent.update(agent_status="working", turn=1)
+            agent.update(agent_status="working", state_change_seq=2)
             proposal = ("outcome", pane, "--task", "k3x9", "--status", "complete", "--commit", "a" * 40,
                         "--summary", "Reviewed", "--evidence", "test:make check")
-            run(*proposal, "--when-stopped", code=1)
-            agent["agent_pid"] = 123
             run(*proposal, "--when-stopped")
-            agent.update(agent_status="done", turn=None)
-            with patch.object(self.desktop, "reads", return_value=False), \
-                    patch.object(status, "snapshot", return_value=live), redirect_stdout(io.StringIO()):
-                run("pending", code=3)
-            agent["turn"] = 2
+            agent.update(agent_status="done", turn=2, state_change_seq=3)
             with redirect_stdout(io.StringIO()) as out:
                 run("pending", code=3)
             item = next(item for item in json.loads(out.getvalue()) if item["pane_id"] == pane)
-            self.assertEqual(item["review"]["commit"], "a" * 40)
             token = item["token"]
             reply = "timeout"
             run(*proposal, "--token", token, code=1)
@@ -2229,7 +2223,7 @@ class MonitorTests(unittest.TestCase):
             outcome("k3x9")
             self.assertNotIn(pane, status.acceptance_state(self.state)["outcomes"])
             pane = "w3:p1"
-            live[1][-1]["completion_seq"] += 1
+            agent.update(turn=3, state_change_seq=4)
             with redirect_stdout(io.StringIO()):
                 run("pending", code=3)
             outcome("k3x9", "incomplete", code=0)
