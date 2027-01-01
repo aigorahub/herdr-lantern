@@ -4,6 +4,12 @@ All notable changes to Lantern, by Elves are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- `lantern-app shell-check PROVIDER` warns about shell shortcuts that can stall
+  local agents. Claude Code users can choose **Use plain file commands for this
+  run** when hooks are enabled. Codex gets the warning only.
+
 ## [0.24.0] - 2026-12-30
 
 ### Added

@@ -24,6 +24,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "bin"))
 import desktop
 import kata_runtime
 import lantern_views
+import shell_check
 import system_resources
 
 
@@ -162,6 +163,108 @@ class ReadoutHome:
     def mutations(self):
         return [(method, params) for method, params in self.actions
                 if method in {"terminal.kill", "pane.close", "pane.split"}]
+
+
+@unittest.skipUnless(os.name == "posix", "POSIX shell startup")
+class ShellCheckTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        env = {"HOME": tmp.name, "PATH": os.defpath, "SHELL": "/bin/bash"}
+        clean = patch.dict(os.environ, env, clear=True)
+        clean.start()
+        self.addCleanup(clean.stop)
+
+    def check(self, provider="claude"):
+        output = io.StringIO()
+        with patch.object(sys, "argv", ["lantern-app", "shell-check", provider]), redirect_stdout(output):
+            self.assertEqual(desktop.main(), 0)
+        return json.loads(output.getvalue())
+
+    def test_waiting_shortcuts_are_identified_without_running_them(self):
+        for shell in ("bash", "zsh"):
+            if not shutil.which(shell):
+                continue
+            with self.subTest(shell=shell):
+                os.environ["SHELL"] = shutil.which(shell)
+                rc = self.home / f".{shell}rc"
+                rc.write_text("""echo starting
+alias cat='touch "$HOME/ran"; read answer'
+ls() { touch "$HOME/ran"; read answer; }
+go() { echo wrapped; }
+""")
+                before = rc.read_bytes()
+                result = self.check()
+                self.assertIn("cat (alias)", result["message"])
+                self.assertIn("ls (function)", result["message"])
+                self.assertNotIn("ran", result["message"])
+                self.assertFalse((self.home / "ran").exists())
+
+                flag, plugin = result["plain"]
+                self.assertEqual(flag, "--plugin-dir")
+                hook = json.loads((Path(plugin) / "hooks/hooks.json").read_text())
+                command = hook["hooks"]["SessionStart"][0]["hooks"][0]["command"]
+                env = self.home / "session"
+                env.write_text("echo inherited\n")
+                subprocess.run(["sh", "-c", command], check=True, env=dict(os.environ, CLAUDE_ENV_FILE=str(env)))
+                (self.home / "sample").write_text("contents\n")
+                setup = f'. ./.{shell}rc\n'
+                if shell == "bash":
+                    setup += "shopt -s expand_aliases\n"
+                script = setup + ". ./session\ncat sample; ls sample; go"
+                with tempfile.TemporaryFile() as out, subprocess.Popen(
+                        [shell, "-c", script], cwd=self.home, stdin=subprocess.PIPE, stdout=out) as child:
+                    try:
+                        self.assertEqual(child.wait(timeout=3), 0)
+                    finally:
+                        if child.poll() is None:
+                            child.kill()
+                    out.seek(0)
+                    self.assertEqual(out.read().splitlines(), [b"starting", b"inherited", b"contents", b"sample", b"wrapped"])
+                self.assertEqual(rc.read_bytes(), before)
+                self.assertIn(b"alias cat=", subprocess.check_output([shell, "-c", setup + "command -v cat"], cwd=self.home))
+                rc.write_text("alias ls='ls -G'\n")
+                self.assertEqual(self.check(), {"message": "", "plain": []})
+
+    def test_hanging_startup_leaves_detached_job_running(self):
+        (self.home / ".bashrc").write_text(f"""exec "{sys.executable}" -c '
+import os, subprocess, time
+job = subprocess.Popen(["sleep", "10"], start_new_session=True)
+with open(os.environ["HOME"] + "/jobs", "w") as out:
+    print(os.getpid(), job.pid, file=out)
+time.sleep(10)'
+""")
+        with patch.object(shell_check, "TIMEOUT", 1):
+            result = self.check()
+        group, job = map(int, (self.home / "jobs").read_text().split())
+        try:
+            self.assertIn("did not check", result["message"])
+            self.assertTrue(result["plain"])
+            with self.assertRaises(ProcessLookupError):
+                os.killpg(group, 0)
+            os.kill(job, 0)
+        finally:
+            os.kill(job, signal.SIGKILL)
+
+    def test_unsupported_checks_start_nothing(self):
+        with patch.object(subprocess, "Popen") as start:
+            os.environ["CLAUDE_CODE_SHELL"] = "/bin/fish"
+            self.assertIn("did not check", self.check()["message"])
+            self.assertIn("did not check", self.check("unknown")["message"])
+            with patch.object(os, "name", "nt"):
+                result = self.check()
+                self.assertIn("did not check", result["message"])
+                self.assertFalse(result["plain"])
+            start.assert_not_called()
+
+    @unittest.skipUnless(shutil.which("zsh"), "needs zsh")
+    def test_codex_checks_account_zshenv_without_offering_plugin(self):
+        (self.home / ".zshenv").write_text("alias tail=less\n")
+        with patch("pwd.getpwuid", return_value=SimpleNamespace(pw_shell=shutil.which("zsh"))):
+            result = self.check("codex")
+        self.assertIn("tail (alias)", result["message"])
+        self.assertFalse(result["plain"])
 
 
 class DesktopTests(unittest.TestCase):

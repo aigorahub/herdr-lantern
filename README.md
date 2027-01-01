@@ -1014,6 +1014,19 @@ for copyable requests and a request builder.
 See the [team rules](herd-workflows.md#teams-on-one-task) and
 [callback protocol](plans/team-protocol-v1.md) for setup and recovery.
 
+### Shell shortcuts
+
+Before launching local agents, Lantern runs `lantern-app shell-check PROVIDER`
+once per provider. It asks the shell how it resolves `cat`, `ls`, `head` and
+`tail`. A replacement that waits for input can leave a worker stuck.
+
+For Claude Code on macOS and Linux, **Use plain file commands for this run**
+adds a temporary plugin to local launches, including workers started by leads.
+Your shell files stay unchanged. If hooks are disabled the plugin has no
+effect. Agents report their command paths at startup so you can see what
+still needs fixing. Codex only gets a warning. Check your `.zshenv` for
+shortcuts if you use zsh. Remote agents get neither the probe nor the plugin.
+
 ### Managerial guidance
 
 Lantern gives each team lead the roster, shipped manager rules, and
