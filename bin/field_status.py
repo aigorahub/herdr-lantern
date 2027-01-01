@@ -1514,8 +1514,7 @@ def main() -> int:
                     print(json.dumps(pending, sort_keys=True))
                     return 3 if pending else 0
                 if args.command == "task":
-                    row = find_agent(live.rows, args.pane)
-                    terminal = row["terminal_id"]
+                    terminal = find_agent(live.rows, args.pane)["terminal_id"]
                     if bound != kata_runtime.task_project(state_dir, binary, task):
                         raise ValueError("Project changed. Register the task again.")
                     if bound:

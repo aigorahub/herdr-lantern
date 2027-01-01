@@ -281,12 +281,11 @@ Automatic pickup waits for
 If a finished PR needs a fix, ask Lantern to send it back and say why. The
 chat is told to mark its issue `Fix requested` with the last reviewed commit,
 to send the fix only when you say so, and to keep the mark until it has
-reviewed a newer commit that fixes every reason. These are instructions to the
-chat, not checks in code. `lantern-app kata doctor ab12` says whether the
-agent registered for the issue is still in its terminal. It describes the
-moment it ran and cannot verify agents registered before this upgrade. Field
-Status shows every issue whose note starts with `Fix requested`, even past its
-limit of eight. Other stuck issues still count toward that limit.
+reviewed a newer commit that fixes every reason. `lantern-app kata doctor ab12`
+says whether the agent registered for the issue is still in its terminal. It
+describes the moment it ran and cannot verify agents registered before this
+upgrade. Field Status shows every issue whose note starts with `Fix requested`,
+even past its limit of eight.
 
 #### Wakes and recurring tasks in record mode
 

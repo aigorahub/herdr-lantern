@@ -597,15 +597,13 @@ def project_rows(project, timeout, uid=None):
         if pr_state or pr_url:
             advice = " · check first" if pr_url and not owner else ""
             lines.append(f"        PR state: {pr_state or 'unknown'}{advice}")
-        message = meta.get("work.attention_msg")
-        fix_requested = isinstance(message, str) and message.startswith("Fix requested")
+        fix_requested = str(meta.get("work.attention_msg")).startswith("Fix requested")
         rows.append((group, priority if group == 3 else 0, uid, fix_requested, lines))
     header = (f"PROJECT {field.kata_text(project)} · {count} open · {ready_count} ready · "
               f"{blocked}{plus} blocked · {attention}{plus} needs you")
     if ready_partial:
         header += " · partial ready list"
-    shown = [lines for i, (*_, fix_requested, lines) in enumerate(sorted(rows)) if i < 8 or fix_requested]
-    return [header, *(line for lines in shown for line in lines)]
+    return [header, *(line for i, row in enumerate(sorted(rows)) if i < 8 or row[3] for line in row[-1])]
 
 
 def recover(conf, state):

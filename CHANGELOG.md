@@ -11,8 +11,7 @@ All notable changes to Lantern, by Elves are documented here.
   reviewed. `lantern-app kata doctor ab12` says whether the agent registered
   for an open issue is still in its terminal when it runs. Agents registered
   before this upgrade cannot be verified. Field Status shows every issue marked
-  `Fix requested`, even past its limit of eight, which still caps the
-  rest (#224).
+  `Fix requested`, even past its limit of eight (#224).
 
 ## [0.24.0] - 2026-12-30
 

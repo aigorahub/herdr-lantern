@@ -1501,13 +1501,12 @@ class MonitorTests(unittest.TestCase):
             feed.poll()
             feed.worker.join(3)
             output = status.refresh(self.state, reader, 5, NOW, False, schedules=[], project=feed.poll())
-        with self.subTest("attention query limits"):
-            prefix = ["kata", "--project=sample"]
-            self.assertEqual(calls, [prefix + ["list", "--status", "open", "--sort", "created", "--limit", "100",
-                                               "--include-total", "--json"],
-                                     prefix + ["ready", "--sort", "priority", "--limit", "16", "--json"],
-                                     prefix + ["list", "--status", "open", "--meta", "work.attention=needs-human", "--limit", "0", "--json"],
-                                     prefix + ["list", "--status", "open", "--meta", "work.attention=stuck", "--limit", "0", "--json"]])
+        prefix = ["kata", "--project=sample"]
+        self.assertEqual(calls, [prefix + ["list", "--status", "open", "--sort", "created", "--limit", "100",
+                                           "--include-total", "--json"],
+                                 prefix + ["ready", "--sort", "priority", "--limit", "16", "--json"],
+                                 prefix + ["list", "--status", "open", "--meta", "work.attention=needs-human", "--limit", "0", "--json"],
+                                 prefix + ["list", "--status", "open", "--meta", "work.attention=stuck", "--limit", "0", "--json"]])
         self.assertLess(output.index("SCHEDULES"), output.index("PROJECT"))
         self.assertLess(output.index("PROJECT"), output.index("IN MOTION"))
         header, *rows = output[output.index("PROJECT"):].split("\n\n")[0].splitlines()
@@ -1866,7 +1865,7 @@ class MonitorTests(unittest.TestCase):
         names = {}
 
         def run(argv, **kwargs):
-            if argv[0] in ("sh", "hc") or argv[1] in ("health", "projects"):
+            if argv[0] == "sh" or argv[1] in ("health", "projects"):
                 return self.command(argv, **kwargs)
             if argv[2] == "status":
                 return self.claim_status(argv, **names)
@@ -1957,7 +1956,7 @@ class MonitorTests(unittest.TestCase):
         def show(argv, **kwargs):
             if reader and reader in argv and argv[-1] == "list":
                 return subprocess.CompletedProcess(argv, 0, json.dumps(dict(result=world.view)))
-            if argv[0] in ("sh", "hc") or argv[1] in ("health", "projects"):
+            if argv[0] == "sh" or argv[1] in ("health", "projects"):
                 return self.command(argv, **kwargs)
             if argv[2] == "status":
                 return self.claim_status(argv)

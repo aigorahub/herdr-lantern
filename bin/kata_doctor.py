@@ -259,11 +259,8 @@ def issue_checks(kata, ref, state):
     tasks = [(pane, task) for pane, task in outcomes["tasks"].items()
              if task.get("id") == ref and task.get("project") == kata.project]
     if issue["status"] == "open":
-        uid = issue.get("uid")
-        latest = outcomes.get("kata_latest", {}).get(kata.project_uid, {}).get(uid)
-        current = next((task for _, task in tasks
-                        if latest and task.get("generation") == latest
-                        and task.get("project_uid") == kata.project_uid and task.get("issue_uid") == uid), None)
+        latest = outcomes.get("kata_latest", {}).get(kata.project_uid, {}).get(issue.get("uid"))
+        current = next((task for _, task in tasks if latest and task.get("generation") == latest), None)
         saved = current and current.get("agent")
         live = saved and runtime.agent(saved[0])
         if live and live == saved:
