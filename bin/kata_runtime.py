@@ -544,7 +544,7 @@ def project_rows(project, timeout, uid=None):
     # Old requests can be outside both the recent list and the priority page.
     if open_partial:
         for signal in ("needs-human", "stuck"):
-            requests = kata.read("list", "--status", "open", "--meta", "work.attention=" + signal, "--limit", "100")
+            requests = kata.read("list", "--status", "open", "--meta", "work.attention=" + signal, "--limit", "0")
             opened.update(issues_by_uid(requests, kata))
     uids = opened.keys() | ready.keys()
     minimum = max(len(uids), ready_total if ready_known else 0)
@@ -597,13 +597,15 @@ def project_rows(project, timeout, uid=None):
         if pr_state or pr_url:
             advice = " · check first" if pr_url and not owner else ""
             lines.append(f"        PR state: {pr_state or 'unknown'}{advice}")
-        rows.append((group, priority if group == 3 else 0, uid, lines))
+        message = meta.get("work.attention_msg")
+        fix_requested = isinstance(message, str) and message.startswith("Fix requested")
+        rows.append((group, priority if group == 3 else 0, uid, fix_requested, lines))
     header = (f"PROJECT {field.kata_text(project)} · {count} open · {ready_count} ready · "
               f"{blocked}{plus} blocked · {attention}{plus} needs you")
     if ready_partial:
         header += " · partial ready list"
-    shown = [row for i, row in enumerate(sorted(rows)) if i < 8 or row[0] < 2]
-    return [header, *(line for row in shown for line in row[-1])]
+    shown = [lines for i, (*_, fix_requested, lines) in enumerate(sorted(rows)) if i < 8 or fix_requested]
+    return [header, *(line for lines in shown for line in lines)]
 
 
 def recover(conf, state):

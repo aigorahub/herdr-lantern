@@ -1506,8 +1506,8 @@ class MonitorTests(unittest.TestCase):
             self.assertEqual(calls, [prefix + ["list", "--status", "open", "--sort", "created", "--limit", "100",
                                                "--include-total", "--json"],
                                      prefix + ["ready", "--sort", "priority", "--limit", "16", "--json"],
-                                     prefix + ["list", "--status", "open", "--meta", "work.attention=needs-human", "--limit", "100", "--json"],
-                                     prefix + ["list", "--status", "open", "--meta", "work.attention=stuck", "--limit", "100", "--json"]])
+                                     prefix + ["list", "--status", "open", "--meta", "work.attention=needs-human", "--limit", "0", "--json"],
+                                     prefix + ["list", "--status", "open", "--meta", "work.attention=stuck", "--limit", "0", "--json"]])
         self.assertLess(output.index("SCHEDULES"), output.index("PROJECT"))
         self.assertLess(output.index("PROJECT"), output.index("IN MOTION"))
         header, *rows = output[output.index("PROJECT"):].split("\n\n")[0].splitlines()
@@ -1552,10 +1552,13 @@ class MonitorTests(unittest.TestCase):
             self.assertIn("        PR state: open", entries)
         with self.subTest("fix request after eight stuck issues"), patch.object(subprocess, "run", run):
             stuck = [{"uid": f"s{i}", "short_id": f"fix{i}", "title": "Repair", "metadata": {"work.attention": "stuck"}}
-                     for i in range(9)]
-            stuck[-1]["metadata"]["work.attention_msg"] = "Fix requested"
+                     for i in range(10)]
+            stuck[-1]["metadata"]["work.attention_msg"] = "Fix requested: retry"
             page[:] = stuck
-            self.assertIn("        blocked: Fix requested", feed.read(("sample", "p")))
+            rows = feed.read(("sample", "p"))
+            self.assertIn("        blocked: Fix requested: retry", rows)
+            self.assertIn("  fix7  Repair · blocked", rows)
+            self.assertNotIn("  fix8  Repair · blocked", rows)
         schedules = status.ScheduleFeed(None)
         schedules.projects = feed
         self.after_insert = lambda _: self.config.write_bytes(b'HELPER_KATA_PROJECT="new"\n')
