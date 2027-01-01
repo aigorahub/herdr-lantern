@@ -31,7 +31,7 @@ def profile():
     if selected["kind"] == "local_profile":
         raise ValueError("unavailable with a Kata local profile")
     daemons = kata.read("daemon", "status").get("daemons") or []
-    daemon = next((d for d in daemons if d.get("pid") and d["pid"] == selected.get("pid")), None)
+    daemon = next((d for d in daemons if d.get("address") == selected.get("endpoint")), None)
     if not daemon or not daemon.get("address") or not selected.get("home"):
         raise ValueError("Cannot identify the selected Kata daemon")
     home = Path(selected["home"]).resolve()
@@ -57,7 +57,11 @@ def profile():
     config_home = Path(os.getenv("XDG_CONFIG_HOME") or Path.home() / ".config")
     app = Path(os.getenv("HERDR_APP_HOME") or config_home / "herdr-app")
     codex = Path(os.getenv("CODEX_HOME") or Path.home() / ".codex")
-    sockets = [app / "herdr-app.sock", codex / "app-server-control", os.getenv("HC_TERMINAL_SOCKET")]
+    control = codex / "app-server-control" / "app-server-control.sock"
+    sockets = [app / "herdr-app.sock", control, os.getenv("HC_TERMINAL_SOCKET")]
+    # The control symlink may only appear after the sandbox starts.
+    runtime = f"/private/tmp/codex-daemon-{os.getuid()}"
+    rules.append(f"(deny network-outbound (remote unix-socket (subpath {parameter(runtime)})))")
     for address in (daemon["address"], daemon.get("web_url")):
         if not address:
             continue

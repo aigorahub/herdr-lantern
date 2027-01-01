@@ -441,27 +441,37 @@ class DesktopTests(unittest.TestCase):
 
     @unittest.skipUnless(sys.platform == "darwin", "requires macOS sandbox-exec")
     def test_kata_worker_isolates_descendants(self):
-        with tempfile.TemporaryDirectory() as tmp, socket.socket(socket.AF_UNIX) as daemon, \
+        with tempfile.TemporaryDirectory(dir="/tmp") as tmp, socket.socket(socket.AF_UNIX) as daemon, \
+                socket.socket(socket.AF_UNIX) as control, \
                 socket.socket() as web, socket.socket(socket.AF_UNIX) as unrelated:
             root = Path(tmp).resolve()
             home = root / "tracker"
             home.mkdir()
-            (home / "db").write_text("private")
+            (home / "kata.db").write_text("private")
             (root / "helper.conf").write_text('HELPER_KATA_PROJECT="acme"\nHELPER_KATA_PROJECT_UID="one"\n')
             daemon.bind(str(root / "daemon"))
             web.bind(("127.0.0.1", 0))
             unrelated.bind(str(root / "other"))
-            for listener in (daemon, web, unrelated):
+            directory = root / ".codex" / "app-server-control"
+            directory.mkdir(parents=True)
+            target = root / f"codex-daemon-{os.getuid()}" / "control.sock"
+            target.parent.mkdir()
+            control.bind(str(target))
+            (directory / "app-server-control.sock").symlink_to(target)
+            for listener in (daemon, web, control, unrelated):
                 listener.listen()
                 listener.setblocking(False)
             port = web.getsockname()[1]
             address = "unix://" + daemon.getsockname()
+            selected = dict(state="ready", source="local runtime", kind="local", home=str(home),
+                            schema_version=65, binary_version="v0.28.0", endpoint=address, next_action="...")
             replies = {
-                "health": dict(ok=True, selected=dict(kind="local", state="ready", home=str(home),
-                                                      endpoint=address, pid=123)),
+                "health": dict(ok=True, selected=selected),
                 "projects": dict(project=dict(name="acme", active=True, uid="one")),
-                "daemon": dict(daemons=[dict(pid=123, address=address, db_path=str(home / "db"),
-                                             web_url=f"http://127.0.0.1:{port}")]),
+                "daemon": dict(selected=selected, daemons=[
+                    dict(pid=123, version="v0.28.0", address=address, web_url=f"http://127.0.0.1:{port}",
+                         db_path=str(home / "kata.db"), started_at="2026-12-20T12:00:00Z"),
+                ]),
             }
             tracker = root / "kata"
             tracker.write_text(f"""#!{sys.executable}
@@ -481,11 +491,11 @@ if sys.argv[1:] != ['review']:
 else:
     subprocess.run(['sh', '-c', 'kata search'])
     try:
-        with open('tracker/db') as db:
+        with open('tracker/kata.db') as db:
             print(db.read())
     except PermissionError:
         pass
-    for addr in ('daemon', ('127.0.0.1', {port}), 'other'):
+    for addr in ('daemon', ('127.0.0.1', {port}), '.codex/app-server-control/app-server-control.sock', 'other'):
         with socket.socket(socket.AF_UNIX if isinstance(addr, str) else socket.AF_INET) as s:
             if s.connect_ex(addr) == 0:
                 print(addr)
@@ -509,7 +519,7 @@ else:
                 self.assertEqual((root / "calls").read_text().splitlines(), ["health", "projects", "daemon"], result.stdout)
                 self.assertEqual(result.stdout.splitlines(), ["other", "finished"])
                 unrelated.accept()[0].close()
-                for listener in (daemon, web):
+                for listener in (daemon, web, control):
                     with self.assertRaises(BlockingIOError):
                         listener.accept()[0].close()
 
