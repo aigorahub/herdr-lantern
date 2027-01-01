@@ -241,22 +241,22 @@ def wait_for_slot(argv: list[str] | str, limits: dict, limit="slots", binary="",
             if inherited and any(item["id"] == inherited for item in queue["running"]):
                 entry["id"] = inherited
                 queue["running"].append(entry)
-                write_json(path, queue)
-                return None
+                reason = ""
+            else:
+                waiting = queue[line]
+                if (starting and held is None and (not waiting or waiting[0] == entry)
+                        and (cpu := cpu_percent(queue)) is not None and cpu < limits["cpu_percent"]):
+                    if not waiting:
+                        waiting.append(entry)
+                    write_json(path, queue)
+                    # Keep reservations that expire while the inventory is read outside the lock.
+                    held = {item["key"] for item in queue["held"]}
+                    continue
+                reason = admit(queue, entry, limits, line, observed)
+                if starting and reason:
+                    entry = waiting[waiting.index(entry)]
+                    entry["reason"] = reason
             child = None
-            waiting = queue[line]
-            if (starting and held is None and (not waiting or waiting[0] == entry)
-                    and (cpu := cpu_percent(queue)) is not None and cpu < limits["cpu_percent"]):
-                if not waiting:
-                    waiting.append(entry)
-                write_json(path, queue)
-                # Keep reservations that expire while the inventory is read outside the lock.
-                held = {item["key"] for item in queue["held"]}
-                continue
-            reason = admit(queue, entry, limits, line, observed)
-            if starting and reason:
-                entry = waiting[waiting.index(entry)]
-                entry["reason"] = reason
             if not starting and not reason:
                 os.environ["LANTERN_LIMIT_SLOT"] = entry["id"]
                 if os.name == "nt":
