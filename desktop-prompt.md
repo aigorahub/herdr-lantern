@@ -40,8 +40,6 @@ brief for every native agent you open, including team seats and replacements:
 - Use `hc send <terminal-id>` followed by a quoted message to send the peer
   a question, update, or result. Always address the peer by terminal ID.
 
-For issues labeled `lantern-coordinator-only`, use that label's launch rule instead.
-
 Startup rule. This rule applies only to a seat you opened, until it is ready.
 A native seat is ready when the hc terminal is live, the expected harness
 is in the foreground, status is idle or done, and a fresh read of that
