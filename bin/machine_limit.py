@@ -135,8 +135,11 @@ def wait_for_slot(argv: list[str] | str, limits: dict) -> subprocess.Popen | Non
                 queue = read_json(path, {})
                 for key in ("waiting", "running"):
                     queue[key] = [item for item in queue.get(key, []) if live(item)]
-            except (ValueError, KeyError, TypeError):
-                queue = {"waiting": [], "running": []}
+            except (ValueError, KeyError, TypeError) as exc:
+                raise ValueError(
+                    f"{path} is damaged. If no command started with `lantern-app run` "
+                    "is still running, delete it and try again."
+                ) from exc
             if not limits:
                 # After exec the PID stays live, so it must leave the waiting line first.
                 if entry in queue["waiting"]:

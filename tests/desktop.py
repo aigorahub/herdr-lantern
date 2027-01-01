@@ -237,8 +237,6 @@ sys.exit(desktop.main())
             self.assertNotEqual(result.returncode, 0)
             self.assertFalse(result.stdout)
         self.enable()
-        self.queue.parent.mkdir(parents=True, exist_ok=True)
-        self.queue.write_text("{")
         with subprocess.Popen(self.driver + [sys.executable, "-V"], env=self.env,
                               stderr=subprocess.PIPE, text=True) as proc:
             self.assertIn("waiting", proc.stderr.readline())
@@ -246,6 +244,15 @@ sys.exit(desktop.main())
             self.assertEqual(proc.wait(5), 0, proc.stderr.read())
         self.assertEqual(subprocess.run(self.driver + ["missing-lantern-test-command"],
                                         env=self.env, check=False, timeout=5).returncode, 127)
+
+        self.enable()
+        self.queue.write_text("{")
+        result = subprocess.run(self.driver + [sys.executable, "-V"], capture_output=True,
+                                text=True, env=self.env, check=False, timeout=5)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn(str(self.queue), result.stderr)
+        self.assertFalse(result.stdout)
+        self.assertEqual(self.queue.read_text(), "{")
 
     def test_shared_readings_threshold_failure_and_wrap(self):
         import machine_limit as limit
