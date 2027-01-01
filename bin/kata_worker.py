@@ -67,8 +67,9 @@ def profile():
     control = codex / "app-server-control" / "app-server-control.sock"
     sockets = [app / "herdr-app.sock", control, os.getenv("HC_TERMINAL_SOCKET")]
     # The control symlink may only appear after the sandbox starts.
-    runtime = f"/private/tmp/codex-daemon-{os.getuid()}"
-    rules.append(f"(deny network-outbound (remote unix-socket (subpath {parameter(runtime)})))")
+    for provider in ("codex", "cc"):
+        runtime = f"/private/tmp/{provider}-daemon-{os.getuid()}"
+        rules.append(f"(deny network-outbound (remote unix-socket (subpath {parameter(runtime)})))")
     listeners = {(selected["endpoint"], selected.get("pid"))}
     listeners.update((d.get("address", ""), d.get("pid")) for d in status.get("daemons") or [])
     for address, pid in listeners:
@@ -124,4 +125,5 @@ def launch(argv):
     command = profile()
     # hc could use this token to resume the provider outside the sandbox.
     os.environ.pop("OSC7577_TOKEN", None)
+    os.environ["CLAUDE_CODE_DISABLE_AGENT_VIEW"] = "1"
     os.execv(SANDBOX, command + argv)

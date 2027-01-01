@@ -494,6 +494,7 @@ if sys.argv[1:] != ['review']:
     subprocess.run(['sh', '-c', 'kata create'])
     subprocess.run([sys.executable, __file__, 'review'], check=True)
 else:
+    assert os.getenv('CLAUDE_CODE_DISABLE_AGENT_VIEW') == '1'
     subprocess.run(['sh', '-c', 'kata search'])
     for path in ('tracker/kata.db', 'client/kata.db'):
         try:
@@ -600,7 +601,15 @@ else:
                         with patch.object(subprocess, "run", side_effect=[
                                 reply, project, report, no_tcp]):
                             self.kata("worker", "--", "claude")
-                        self.assertIn('(deny network-outbound (remote ip "localhost:4321"))', execute.call_args.args[1][-2])
+                        args = execute.call_args.args[1]
+                        self.assertIn('(deny network-outbound (remote ip "localhost:4321"))', args[-2])
+                        params = dict(arg.split("=", 1) for arg in args if "=" in arg)
+                        for provider in ("cc", "codex"):
+                            runtime = f"/private/tmp/{provider}-daemon-{os.getuid()}"
+                            self.assertIn(runtime, params.values())
+                            key = next(k for k, path in params.items() if path == runtime)
+                            self.assertIn(f'(deny network-outbound (remote unix-socket (subpath (param "{key}"))))',
+                                          args[-2])
 
     def kata(self, *args, code=0):
         output = io.StringIO()
