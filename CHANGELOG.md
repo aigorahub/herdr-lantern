@@ -4,6 +4,14 @@ All notable changes to Lantern, by Elves are documented here.
 
 ## [Unreleased]
 
+### Changed
+
+- In Kata record mode, cancelled and superseded work is closed in Kata with
+  that reason once you approve, so it leaves the ready list. Field Status
+  refuses either result until Kata shows the matching close.
+  `lantern-app kata doctor <parent>` counts delivered and cancelled children,
+  and a parent with a dropped child stays open for your decision (#229).
+
 ## [0.24.0] - 2026-12-30
 
 ### Added
