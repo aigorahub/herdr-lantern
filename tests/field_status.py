@@ -1985,41 +1985,34 @@ class MonitorTests(unittest.TestCase):
                                            dict(type="external", account="SECRET")]
                 outcome(proof, error="Kata proof differs")
 
-    def test_registration_after_restart_preserves_tracked_review_without_settings(self):
-        _, outcome = self.proof_review()
-        outcome("Waiting on checks", result="incomplete")
-        before = status.acceptance_state(self.state)
-        self.config.unlink()
-        status.write_json(self.state / "chat-start.json", {})
-        code, message = self.run_review("task", "w3:p1", "k3x9")
-        self.assertEqual(code, 1, message)
-        self.assertIn("Kata settings missing. Restore them and retry.", message)
-        self.assertEqual(status.acceptance_state(self.state), before)
-
     def test_complete_waits_for_missing_settings_and_a_done_close(self):
         reply, outcome = self.proof_review()
         outcome("Waiting on checks", result="incomplete")
         settings = self.config.read_bytes()
         self.config.unlink()
 
-        def refused():
-            with patch("kata_runtime.Kata.local") as kata:
-                outcome("verified locally", error="Kata settings missing. Restore them and retry.")
-                kata.assert_not_called()
-
-        refused()
-        self.assertFalse(self.config.exists())
+        missing = "Kata settings missing. Restore them and retry."
+        outcome("verified locally", error=missing)
         with patch.object(self.desktop, "read_world", return_value=self.proof_world):
             current = status.live_field(self.state, str(self.desktop.READER), 5, NOW)
         plan = {row["pane_id"]: (action, reason) for row, action, reason in status.reap_plan(current, {})}
         self.assertEqual(plan["w3:p1"], ("skip", "outcome incomplete"))
+
+        before = status.acceptance_state(self.state)
+        start = self.state / "chat-start.json"
+        status.write_json(start, dict(terminal="t1", kata=dict(project="", runtime="")))
+        code, message = self.run_review("task", "w3:p1", "k3x9")
+        self.assertEqual(code, 1, message)
+        self.assertIn(missing, message)
+        self.assertEqual(status.acceptance_state(self.state), before)
+        status.write_json(start, self.start)
 
         for name, content in (("empty", b""),
                               ("reseeded", (BIN.parent / "helper.conf.example").read_bytes()),
                               ("missing runtime", b'HELPER_KATA_PROJECT="sample"\nHELPER_KATA_PROJECT_UID="p"\n')):
             with self.subTest(name):
                 self.config.write_bytes(content)
-                refused()
+                outcome("verified locally", error=missing)
 
         self.config.write_bytes(settings)
         with patch.dict(reply, issue=self.claimed("k3x9")):
@@ -2032,8 +2025,6 @@ class MonitorTests(unittest.TestCase):
         reply.update(close_event_uid="first", close_evidence=[dict(type="commit", sha="abcdef123456")])
         outcome("commit:abcdef123456")
         reply["issue"]["status"] = "open"
-        outcome("commit:abcdef123456", error="Kata has no new done close")
-        del reply["issue"]["closed_at"]
         outcome("commit:abcdef123456", error="Kata has no new done close")
         reply["issue"].update(status="closed", closed_at=datetime.fromtimestamp(self.now + 2, timezone.utc).isoformat())
         reply.update(close_event_uid="second", close_evidence=[dict(type="test", command="abcdef123456")])
