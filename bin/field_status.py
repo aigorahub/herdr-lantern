@@ -1356,12 +1356,15 @@ def checkout_hint(cwd: object, timeout: float, hints: dict[str, str]) -> str:
     return hints[cwd]
 
 
-def reap_close_reason(task: dict, outcome: dict, timeout: float) -> str:
+def reap_close_reason(state_dir: Path, binary: str, task: dict, outcome: dict, timeout: float) -> str:
     import kata_runtime
 
     unverified = "Could not verify close"
     try:
-        kata = kata_runtime.Kata.local(task["project"], timeout)
+        project = kata_runtime.task_project(state_dir, binary, task)
+        if not project:
+            return ""
+        kata = kata_runtime.Kata.local(project, timeout)
         reply = kata_runtime.tracked_issue(kata, task["id"], task["project_uid"])
         issue = reply["issue"]
         if issue["uid"] != task["issue_uid"]:
@@ -1397,8 +1400,9 @@ def reap(state_dir: Path, binary: str, timeout: float, panes: list[str], yes: bo
         pane = row["pane_id"]
         listed_panes.add(pane)
         label = f'{pane} {row["agent"]}'
-        if verdict == "close" and "closed_at" in row["outcome"]:
-            reason = reap_close_reason(tasks.get(pane, {}), row["outcome"], timeout)
+        task = tasks.get(pane, {})
+        if verdict == "close" and task.get("project"):
+            reason = reap_close_reason(state_dir, binary, task, row["outcome"], timeout)
         if reason:
             print(f"skipped {pane if pane in requested else label}: {reason}")
             continue
