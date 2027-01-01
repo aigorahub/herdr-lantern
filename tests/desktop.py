@@ -164,6 +164,14 @@ class ReadoutHome:
                 if method in {"terminal.kill", "pane.close", "pane.split"}]
 
 
+def setUpModule():
+    tmp = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(tmp.cleanup)
+    home = patch.object(desktop.machine_limit, "account_home", return_value=Path(tmp.name), create=True)
+    home.start()
+    unittest.addModuleCleanup(home.stop)
+
+
 class CommandLimitTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
@@ -174,7 +182,20 @@ class CommandLimitTests(unittest.TestCase):
         self.queue = self.home / ".local/state/herdr/plugins/aigora.lantern/limit/queue.json"
         self.env = {k: v for k, v in os.environ.items()
                     if not k.startswith(("LANTERN_", "HERDR_", "HC_", "KATA_"))}
-        self.env.update(HOME=tmp.name, USERPROFILE=tmp.name)
+        # The real launcher and nested commands must never see the account's limits.
+        (self.home / "sitecustomize.py").write_text("""
+import os, types
+from pathlib import Path
+home = str(Path(__file__).parent)
+if os.name == "nt":
+    import usage_runtime
+    usage_runtime.windows_profile = lambda: home
+else:
+    import pwd
+    pwd.getpwuid = lambda uid: types.SimpleNamespace(pw_dir=home)
+""", encoding="utf-8")
+        self.env.update(HOME=tmp.name, USERPROFILE=tmp.name,
+                        PYTHONPATH=os.pathsep.join((tmp.name, str(desktop.ROOT / "bin"))))
         self.launch = [str(desktop.launcher("lantern-app")), "run", "--"]
         driver = self.home / "driver.py"
         driver.write_text(f"""
@@ -218,7 +239,11 @@ sys.exit(desktop.main())
         self.enable()
         self.queue.parent.mkdir(parents=True, exist_ok=True)
         self.queue.write_text("{")
-        subprocess.run(self.driver + [sys.executable, "-V"], env=self.env, check=True, timeout=5)
+        with subprocess.Popen(self.driver + [sys.executable, "-V"], env=self.env,
+                              stderr=subprocess.PIPE, text=True) as proc:
+            self.assertIn("waiting", proc.stderr.readline())
+            self.settings.write_text("{")
+            self.assertEqual(proc.wait(5), 0, proc.stderr.read())
         self.assertEqual(subprocess.run(self.driver + ["missing-lantern-test-command"],
                                         env=self.env, check=False, timeout=5).returncode, 127)
 
@@ -258,7 +283,8 @@ sys.exit(desktop.main())
         script = "import os,sys,pathlib; pathlib.Path(str(os.getpid())).touch(); sys.stdin.read()"
 
         def start():
-            env = dict(self.env, LANTERN_CONFIG_DIR=str(self.home / str(len(processes))))
+            home = str(self.home / str(len(processes)))
+            env = dict(self.env, HOME=home, USERPROFILE=home, LANTERN_CONFIG_DIR=home)
             proc = subprocess.Popen(self.driver + [sys.executable, "-c", script], stdin=subprocess.PIPE,
                                     cwd=env["LANTERN_CONFIG_DIR"], env=env)
             processes[proc.pid] = proc
@@ -1154,6 +1180,8 @@ class DesktopTests(unittest.TestCase):
             config.mkdir(parents=True)
             with desktop_platform("posix"), patch.dict(os.environ, {"LANTERN_DESKTOP_STATE_DIR": str(state)}), \
                     patch.object(Path, "home", return_value=home), \
+                    patch.object(desktop.machine_limit, "account_home", return_value=home), \
+                    patch.object(desktop, "launcher", return_value=Path("test folder/lantern-app")), \
                     patch.object(desktop, "helper_argv", side_effect=lambda conf, prompt, *_: ["helper", prompt]), \
                     patch.object(desktop, "helper_command", return_value=("codex", "helper")), \
                     patch.object(desktop.os, "chdir"), patch.object(desktop.os, "execv") as execute:
@@ -1167,7 +1195,7 @@ class DesktopTests(unittest.TestCase):
                         (config / "limits.json").write_text("{")
                     desktop.chat()
                     prompt = execute.call_args.args[1][1]
-                    self.assertEqual(f"{desktop.launcher('lantern-app')} run --" in prompt, bool(project))
+                    self.assertEqual(f"'{desktop.launcher('lantern-app')}' run --" in prompt, bool(project))
                     self.assertNotIn(tasks, prompt)
                     for step in ("--if-unowned --ttl 2h", "--parent <parent>"):
                         self.assertNotIn(step, prompt)

@@ -9,6 +9,7 @@ import subprocess
 import sys
 import time
 import uuid
+from contextlib import closing, suppress
 from pathlib import Path
 
 import usage_runtime as runtime
@@ -17,8 +18,15 @@ from lantern_session import process_state
 from win_cmd import windows_command
 
 
+def account_home() -> Path:
+    if os.name == "nt":
+        return Path(runtime.windows_profile())
+    import pwd
+    return Path(pwd.getpwuid(os.getuid()).pw_dir)
+
+
 def settings_path() -> Path:
-    return Path.home() / ".config/herdr/plugins/config/aigora.lantern/limits.json"
+    return account_home() / ".config/herdr/plugins/config/aigora.lantern/limits.json"
 
 
 def settings() -> dict:
@@ -61,8 +69,6 @@ def counters() -> tuple[int, int]:
 def cpu_percent(queue: dict) -> float | None:
     now = time.time()
     previous = queue.get("sample", {})
-    if not isinstance(previous, dict) or any(type(v) not in (int, float) for v in previous.values()):
-        previous = {}
     age = now - previous.get("time", now + 1)
     if 0 <= age < 2:
         return previous.get("percent")
@@ -85,16 +91,14 @@ def cpu_percent(queue: dict) -> float | None:
 
 def live(entry: dict) -> bool:
     pid = entry["pid"]
-    if type(pid) is not int or pid <= 0 or not entry.get("id"):
-        return False
-    if process_state(pid) == "exited":
-        return False
     if sys.platform.startswith("linux"):
         try:
-            if runtime._linux_stat_tail(pid)[0] == b"Z":
-                return False
+            stat = runtime._linux_stat_tail(pid)
+            return stat[0] != b"Z" and (not entry["start"] or stat[19].decode("ascii") == entry["start"])
         except (OSError, IndexError):
-            pass
+            return process_state(pid) != "exited"
+    if process_state(pid) == "exited":
+        return False
     start = runtime.process_start(pid)
     return not start or not entry["start"] or entry["start"] == start
 
@@ -116,23 +120,22 @@ def admit(queue: dict, entry: dict, limits: dict) -> str:
     return ""
 
 
-def wait_for_slot(argv: list[str] | str) -> subprocess.Popen | None:
-    folder = Path.home() / ".local/state/herdr/plugins/aigora.lantern/limit"
-    path = folder / "queue.json"
+def wait_for_slot(argv: list[str] | str, limits: dict) -> subprocess.Popen | None:
+    path = account_home() / ".local/state/herdr/plugins/aigora.lantern/limit/queue.json"
     entry = {"id": uuid.uuid4().hex, "pid": os.getpid(), "start": runtime.process_start(os.getpid())}
     inherited = os.getenv("LANTERN_LIMIT_SLOT")
     last = ""
     while True:
-        lock = runtime.FileLock(folder / "queue.lock")
-        try:
+        with closing(runtime.FileLock(path.with_suffix(".lock"))) as lock:
             while not lock.acquire():
                 time.sleep(0.05)
-            limits = settings()
+            with suppress(ValueError):  # Keep the last valid limits during an edit.
+                limits = settings()
             try:
                 queue = read_json(path, {})
                 for key in ("waiting", "running"):
                     queue[key] = [item for item in queue.get(key, []) if live(item)]
-            except (OSError, ValueError, KeyError, TypeError, OverflowError):
+            except (ValueError, KeyError, TypeError):
                 queue = {"waiting": [], "running": []}
             if not limits:
                 # After exec the PID stays live, so it must leave the waiting line first.
@@ -147,15 +150,13 @@ def wait_for_slot(argv: list[str] | str) -> subprocess.Popen | None:
             if not reason:
                 os.environ["LANTERN_LIMIT_SLOT"] = entry["id"]
                 if os.name == "nt":
+                    write_json(path, queue)
                     child = subprocess.Popen(argv)
                     entry.update(pid=child.pid, start=runtime.process_start(child.pid))
             write_json(path, queue)
-        finally:
-            lock.close()
         if not reason:
             return child
-        kind = reason.split(" (")[0]
-        if kind != last:
+        if (kind := reason.split(" (")[0]) != last:
             print(f"lantern: waiting for {reason}", file=sys.stderr, flush=True)
             last = kind
         time.sleep(1)
@@ -165,14 +166,13 @@ def run(args: list[str]) -> int:
     if len(args) < 2 or args[0] != "--":
         raise ValueError("Usage: lantern-app run -- COMMAND [ARG...]")
     argv = args[1:]
-    program = shutil.which(argv[0])
-    if not program:
+    if not (program := shutil.which(argv[0])):
         print(f"lantern-app: command not found: {argv[0]}", file=sys.stderr)
         return 127
     if os.name == "nt":
         argv[0] = program
         argv = windows_command(argv, os.environ.get("COMSPEC", "cmd.exe"))
-    child = wait_for_slot(argv) if settings() else None
+    child = wait_for_slot(argv, limits) if (limits := settings()) else None
     if os.name == "nt":
         child = child or subprocess.Popen(argv)
         signal.signal(signal.SIGINT, signal.SIG_IGN)

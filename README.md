@@ -528,7 +528,9 @@ Waiting commands say why on stderr. Edit the file to change the limits, or
 delete it to turn them off. Running commands keep going.
 
 Only commands started this way count. Start a new desktop chat so it tells
-agents to use the queue. Sandboxed agents need write access to
+agents to use the queue. On Linux, run `lantern-app run` outside sandboxes
+with their own process list, such as Codex's or Claude Code's. Other
+sandboxes need write access to
 `~/.local/state/herdr/plugins/aigora.lantern/limit/`. For other agents,
 including legacy plugin chats, paste this line into `AGENTS.md` with the
 full path to your launcher:

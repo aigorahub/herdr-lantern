@@ -892,8 +892,10 @@ def chat() -> int | None:
     prompt += "\n" + (ROOT / "guidance.md").read_text(encoding="utf-8") + "\n"
     prompt += "\n" + (ROOT / "manager-duty.md").read_text(encoding="utf-8") + "\n"
     if machine_limit.settings_path().exists():
+        path = str(launcher("lantern-app"))
+        command = cmd_command_line([path]) if os.name == "nt" else shlex.quote(path)
         prompt += ("Tell every agent you brief to run builds, tests and linters as "
-                   f"`{launcher('lantern-app')} run -- <command>` with a long timeout because they may wait. "
+                   f"`{command} run -- <command>` with a long timeout because they may wait. "
                    "Do not use it for servers or watchers.\n")
     if mode:
         target = binding["target"]
