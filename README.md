@@ -260,9 +260,10 @@ blocked and follows what needs you. Issues waiting on another issue come last.
 When a pull request only needs someone else’s merge, tell Lantern “Wait for
 merge until Friday”. After checking the PR, it saves the note and check date
 in Kata, stops renewing its claim and lets it lapse. The note stays,
-`lantern-app kata recover` shows the next check and Kata sends a reminder to
-the issue’s author, or its owner if still claimed. Lantern then checks the PR
-when you ask. It never closes an issue because the date passed.
+`lantern-app kata recover` shows the next check and Kata puts a reminder in
+the inbox of the issue’s author, or its owner if still claimed. Lantern shows
+only the inbox set with `kata on --inbox`. It then checks the PR when you ask
+and never closes an issue because the date passed.
 
 Lantern claims each issue for two hours before it seats an agent. The chat
 renews its claims during monitor passes and reviews. No background process
