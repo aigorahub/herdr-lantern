@@ -842,8 +842,9 @@ class DesktopTests(unittest.TestCase):
                     (2, "failed", "Pass could not finish"),
                     (1, "succeeded", "Checked outstanding work"),
                 ):
-                    key = f"minute:{minute}"
-                    created = f"2026-12-14T14:{minute:02d}:00Z"
+                    due = datetime(2026, 12, 14, 14, minute, tzinfo=timezone.utc)
+                    key = f"minute:{int(due.timestamp()) // 60}"
+                    created = due.strftime("%Y-%m-%dT%H:%M:%SZ")
                     settled.append({
                         "uid": kata_runtime.run_uid("p", target, key, monitor_uid), "job_uid": monitor_uid,
                         "actor": "lantern", "executor_label": target, "occurrence_key": key, "status": status,
@@ -851,7 +852,7 @@ class DesktopTests(unittest.TestCase):
                     })
                 check("last reported wake: Dec 14 09:02 ET (failed)")
                 settled.pop(2)
-                check("last reported wake: Dec 14 09:01 ET (succeeded)", ref=True)
+                check("last reported wake: Dec 14 09:01 ET (succeeded)")
             settled.clear()
             definition = dict(version=1, kind="job", enabled=True, catchup="skip", overlap="forbid",
                               issue=dict(kind="per-run", title="Lantern monitor"),
