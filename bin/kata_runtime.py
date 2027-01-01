@@ -86,7 +86,7 @@ def configured(path, *, tracked=False):
     try:
         content = path.read_bytes()
     except FileNotFoundError:
-        content = b""
+        return False
     keys = (b"HELPER_KATA_PROJECT", b"HELPER_KATA_RUNTIME")
     values = {}
     for line in content.removeprefix(BOM_UTF8).split(b"\n"):
