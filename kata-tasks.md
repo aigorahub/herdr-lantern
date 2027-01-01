@@ -111,10 +111,10 @@ expired without hand-off". Then the user's request to resume is the answer.
 Use the goal, checklist, children and PR to find what remains, and set
 `work.attention` and what remains again after the claim.
 
-When asked to check PRs under an assignment, run `"$LANTERN_DESKTOP_COMMAND" kata pr-check <ref>` and relay the result.
-Add `--apply` only if the user made Lantern the PR reporter in this chat. It may
-update `work.pr_state` even on closed issues or issues this chat hasn't claimed.
-The report never authorizes a merge, claim or close.
+When asked to check the PRs under an assignment, run and relay
+`"$LANTERN_DESKTOP_COMMAND" kata pr-check <ref>`. Add `--apply` only if the user
+made Lantern the PR reporter in this chat. It may set `work.pr_state` even on
+issues closed or not claimed here. It never authorizes a merge, claim or close.
 
 ## Kata inbox
 

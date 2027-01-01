@@ -278,10 +278,16 @@ its agent and checking ownership. When in doubt, wait for expiry.
 Automatic pickup waits for
 [kenn-io/kata#2638](https://github.com/kenn-io/kata/issues/2638).
 
-With `gh` signed in, ask Lantern to “check the PRs under ab12” or run
-`lantern-app kata pr-check ab12` to see what changed since the last check.
-Designate Lantern as the PR reporter in this chat to save verified states
-to Kata with `--apply`.
+To see which pull requests changed, sign in to `gh` and ask Lantern to “check
+the PRs under ab12”, or run `lantern-app kata pr-check ab12`. It checks the PRs
+linked from that assignment’s direct children. The first check lists every PR.
+Later checks list those that merged, closed, reopened, got a new commit or
+moved in or out of draft, and count the rest. Each change is shown once, even
+if you don’t save it. PRs it can’t read are listed as unavailable.
+
+A check doesn’t change Kata unless you add `--apply`, which saves each PR’s
+state there as open, merged or closed. To have Lantern do that, tell it in the
+chat that it is the PR reporter.
 
 #### Wakes and recurring tasks in record mode
 

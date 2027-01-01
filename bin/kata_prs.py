@@ -22,12 +22,12 @@ CHANGES = {"merged": "merged", "closed": "closed without merging", "open": "reop
 def lookup(url):
     # gh can select enterprise credentials based on the host in the supplied URL.
     if not re.fullmatch(r"https://github\.com/[A-Za-z0-9-]+/[A-Za-z0-9_.-]+/pull/[1-9][0-9]*", url):
-        raise ValueError("invalid GitHub PR link")
+        raise ValueError("not a github.com PR link")
     pr = json.loads(desktop.run([executable("gh"), "pr", "view", url, "--json", "url,state,isDraft,headRefOid"]))
     if (not isinstance(pr, dict) or str(pr.get("url")).lower() != url.lower()
             or pr.get("state") not in ("OPEN", "CLOSED", "MERGED") or type(pr.get("isDraft")) is not bool
             or not isinstance(pr.get("headRefOid"), str) or not re.fullmatch("[0-9a-fA-F]{40}", pr["headRefOid"])):
-        raise ValueError("unexpected GitHub PR reply")
+        raise ValueError("unexpected reply from GitHub")
     return {"state": pr["state"].lower(), "draft": pr["isDraft"], "head": pr["headRefOid"]}
 
 
@@ -59,7 +59,7 @@ def check(conf, state, ref, apply):
         reply = tracked_issue(kata, ref, binding)
         children = reply.get("children") or []
         if not isinstance(children, list) or not all(isinstance(child, dict) for child in children):
-            raise ValueError("Invalid Kata children")
+            raise ValueError("Kata sent an invalid list of child issues")
         local = [child for child in children if child.get("project_uid") == binding]
         return kata, reply["issue"]["uid"], issues_by_uid({"issues": local}, kata), len(children) - len(local)
 
@@ -133,7 +133,7 @@ def check(conf, state, ref, apply):
         noun = "child" if foreign == 1 else "children"
         lines.append(f"{foreign} {noun} in another Kata project, not checked")
     for note, values in (("Link changed during the check, skipped", skipped),
-                         ("Kata shows an older state for", stale), ("Saved to Kata", saved),
+                         ("Kata does not match GitHub for", stale), ("Saved to Kata", saved),
                          ("Not saved, run again", failed)):
         if values:
             lines.append(note + ": " + ", ".join(values))
