@@ -244,13 +244,15 @@ can use. Both commands only read. They never claim work or send a wake.
 
 Field Status shows PROJECT even with no agents seated. Every minute it
 counts open, ready and blocked issues and those that need you. A `+` means
-the count is a lower bound. Up to eight rows show issues that need you
-first, then parents, then ready work. Only ready work is sorted by priority.
+the count is a lower bound. Issues that need you come first, then stuck ones,
+and all of those are shown. Parents, ready work and issues waiting on another
+issue fill the list only up to eight. Only ready work is sorted by priority.
 Lantern asks Kata for the first 16 ready issues by priority. A full page
 without a total shows `16+ ready`. With older clients or daemons, Lantern
 reads the full ready list and sorts locally. Run `lantern-app kata doctor`
 to see which query is in use. When the recent issue list is
-partial, Lantern also checks for older issues marked `needs-human` or `stuck`.
+partial, Lantern also checks for older issues marked `needs-human` or `stuck`,
+up to 100 of each.
 If Kata stops answering, PROJECT shows `unknown` and the age of the last
 good rows.
 
@@ -281,11 +283,12 @@ Automatic pickup waits for
 If a finished PR needs a fix, ask Lantern to send it back and say why. The
 chat is told to mark its issue `Fix requested` with the last reviewed commit,
 to send the fix only when you say so, and to keep the mark until it has
-reviewed a newer commit. These are instructions to the chat, not checks in
-code. `lantern-app kata doctor ab12` says whether the agent registered for the
-issue is still in its terminal. It describes the moment it ran and cannot
-verify agents registered before this upgrade. Field Status shows up to eight
-issues, those needing you first, so a request can be hidden.
+reviewed a newer commit that fixes every reason. These are instructions to the
+chat, not checks in code. `lantern-app kata doctor ab12` says whether the
+agent registered for the issue is still in its terminal. It describes the
+moment it ran and cannot verify agents registered before this upgrade. The
+eight-issue limit in Field Status does not hide issues marked stuck, so the
+request stays visible.
 
 #### Wakes and recurring tasks in record mode
 
