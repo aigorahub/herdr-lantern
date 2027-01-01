@@ -111,7 +111,8 @@ and the children's proof. If a child was cancelled or superseded, leave the
 parent open, show `"$LANTERN_DESKTOP_COMMAND" kata doctor <parent>` and ask
 the user whether its scope still stands. If they say the rest is delivered,
 close the parent with step 6's command and the done children's proof.
-Close only issues you created or registered.
+Close only issues you created or registered, or that the user approved
+retiring.
 
 ### After a restart
 
