@@ -4,6 +4,12 @@ All notable changes to Lantern, by Elves are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- `field-status pending --include-incomplete` also lists incomplete reviews of
+  stopped agents with their current tokens, so a chat can finish a reviewed
+  pull request after a restart. Plain `pending` is unchanged (#222).
+
 ## [0.24.0] - 2026-12-30
 
 ### Added

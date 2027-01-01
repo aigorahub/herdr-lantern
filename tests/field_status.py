@@ -2012,9 +2012,15 @@ class MonitorTests(unittest.TestCase):
                 self.assertEqual(status.main(), code, err.getvalue())
                 self.assertNotIn("SECRET", err.getvalue())
 
-        def outcome(ref, result="complete", code=1, evidence="test:make check"):
-            row = status.find_agent(status.read_json(self.state / "field-status-rows.json", {})["rows"], pane)
-            token = status.outcome_token(row, status.acceptance_state(self.state)["tasks"][pane])
+        def pending(*args):
+            with redirect_stdout(io.StringIO()) as out:
+                run("pending", *args, code=3)
+            return json.loads(out.getvalue())
+
+        def outcome(ref, result="complete", code=1, evidence="test:make check", token=None):
+            if token is None:
+                row = status.find_agent(status.read_json(self.state / "field-status-rows.json", {})["rows"], pane)
+                token = status.outcome_token(row, status.acceptance_state(self.state)["tasks"][pane])
             run("outcome", pane, "--task", ref, "--token", token, "--status", result,
                 "--summary", "Reviewed", "--evidence", evidence, code=code)
 
@@ -2079,19 +2085,28 @@ class MonitorTests(unittest.TestCase):
             reply = "replace"
             outcome("k3x9")
             self.assertFalse(status.acceptance_state(self.state)["outcomes"])
+            original = next(r for r in pending() if r["pane_id"] == pane)
+            outcome("k3x9", "incomplete", code=0, token=original["token"])
+            self.assertEqual([r["pane_id"] for r in pending()], ["w2:p1"])
             reply = issue
-            outcome("k3x9", code=0)
+            recovered = next(r for r in pending("--include-incomplete") if r["pane_id"] == pane)
+            review = dict(status="incomplete", summary="Reviewed", evidence="test:make check")
+            self.assertEqual(recovered, dict(original, outcome=review))
+            outcome("k3x9", code=0, token=recovered["token"])
+            self.assertEqual(pending("--include-incomplete"), pending())
             self.assertEqual(status.acceptance_state(self.state)["outcomes"][pane]["status"], "complete")
             pane = "w2:p1"
             outcome("k3x9")
             self.assertNotIn(pane, status.acceptance_state(self.state)["outcomes"])
             pane = "w3:p1"
             live[1][-1]["completion_seq"] += 1
-            with redirect_stdout(io.StringIO()):
-                run("pending", code=3)
+            pending()
             outcome("k3x9", "incomplete", code=0)
             outcome("k3x9", evidence="commit:0123456789abcdef")
             self.assertEqual(status.acceptance_state(self.state)["outcomes"][pane]["status"], "incomplete")
+            live[1][-1]["completion_seq"] += 1
+            fresh = pending("--include-incomplete")
+            self.assertEqual(fresh, pending())
             self.now += 2
             register(pane, "k3x9")
             outcome("k3x9")
