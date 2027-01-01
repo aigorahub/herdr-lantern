@@ -1893,10 +1893,14 @@ class MonitorTests(unittest.TestCase):
                     patch.object(subprocess, "run", show), redirect_stderr(io.StringIO()) as err, \
                     redirect_stdout(io.StringIO()) as out:
                 code = status.main()
-            self.assertEqual(out.getvalue(), "")
+            if args[0] != "pending":
+                self.assertEqual(out.getvalue(), "")
             return code, err.getvalue()
 
-        def outcome(proof, result="complete", error=None):
+        def outcome(proof, result="complete", error=None, next_turn=False):
+            if next_turn:
+                live[1][-1]["completion_seq"] += 1
+                self.assertEqual(run("pending"), (3, ""))
             before = status.acceptance_state(self.state)
             row = status.read_json(self.state / "field-status-rows.json", {})["rows"][-1]
             token = status.outcome_token(row, before["tasks"][pane])
@@ -1932,6 +1936,7 @@ class MonitorTests(unittest.TestCase):
                 issue["closed_reason"] = reason
                 outcome("test:make", error="Kata has no new done close")
                 outcome(evidence, result)
+                outcome(evidence, result, next_turn=True)
 
     def test_windows_desktop_readers_both_require_close_evidence(self):
         with patch.object(self.desktop, "READER", BIN / "lantern-app-read.cmd"):

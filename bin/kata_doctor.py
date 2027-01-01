@@ -244,12 +244,12 @@ def issue_checks(kata, ref, state):
         print("completion: open children. Finish them first.")
     counts = Counter(field.kata_text(child.get("closed_reason")) or "unknown"
                      for child in children if child["status"] == "closed")
-    if counts.keys() - {"done"}:
+    if counts:
         labels = {"done": "delivered", "wontfix": "cancelled"}
         reasons = sorted(counts, key=lambda reason: (reason != "done", reason))
         print("children: " + ", ".join(f"{counts[r]} {labels.get(r, r)}" for r in reasons))
-        if not has_open:
-            print("completion: a child was dropped. Decide the parent's scope before closing it.")
+        if not has_open and counts.keys() - {"done"}:
+            print("completion: a child did not close as done. Decide the parent's scope before closing it.")
     verification = data.get("verification") or {}
     if verification.get("required") and not verification.get("confirmed"):
         print("completion: independent confirmation required.")
@@ -262,7 +262,7 @@ def issue_checks(kata, ref, state):
                                       for item in proof):
         print("proof: available. Verify it against the assignment.")
     else:
-        print("proof: unavailable. Supply evidence for a done close.")
+        print("proof: unavailable. Only a done close needs it.")
     outcomes = field.acceptance_state(state)
     tasks = [(pane, task) for pane, task in outcomes["tasks"].items()
              if task.get("id") == ref and task.get("project") == kata.project]

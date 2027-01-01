@@ -871,6 +871,8 @@ class DesktopTests(unittest.TestCase):
                 show["children"] = [dict(status="closed", closed_reason=reason)
                                     for reason in ("wontfix", "done", "done")]
                 check("children: 2 delivered, 1 cancelled", "Decide the parent's scope", ref=True)
+                show["children"].pop(0)
+                self.assertNotIn("Decide the parent's scope", check("children: 2 delivered", ref=True))
             policy.update(replica=False, source="project")
             with self.subTest("non-local policy"):
                 check("authority: unsupported")
