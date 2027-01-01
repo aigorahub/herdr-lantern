@@ -12,8 +12,7 @@ from codex_resets import seat_identity
 from desktop import kata_print
 
 GROUPS = {"awaiting": "Awaiting reply", "covered": "Already covered", "changing": "Changing code",
-          "review": "Needs review", "held": "Not sent", "uncertain": "delivery uncertain, ask before resending",
-          "preview": "previewed, not approved"}
+          "review": "Needs review", "held": "Not sent", "uncertain": "delivery uncertain, ask before resending"}
 
 
 def agent(terminal):
@@ -41,65 +40,77 @@ def message(rev, ref, text):
             f"`Correction {rev} {ref}: already covered`, `changing code` or `needs review`.")
 
 
-def show(issue, pane, seat, entries):
-    live = agent(seat[0]) if seat else None
-    label = "no agent" if not pane else "agent not verified, register again"
-    if seat:
-        label = "agent present" if live == seat else "agent replaced, not sent"
-    kata_print(f'{issue["short_id"]} {field.kata_text(issue["title"])}  {pane + " " if pane else ""}{label}')
-    for rev, entry in entries.items():
-        status = entry["state"]
-        if status in ("awaiting", "uncertain", "changing") and (not live or live != seat or live != entry["agent"]):
-            status = "held"
-        kata_print(f'  {GROUPS[status]} {rev} {entry["reason"]}'.rstrip())
-        if status == "held":
-            kata_print("  " + entry["text"].replace("\n", "\n  "))
-
-
-def send(state, path, project, issue, rev, preview):
-    uid, ref = issue["uid"], issue["short_id"]
-    with field.state_lock(state):
-        records = field.read_json(path, {})
-        entry = records.get(uid, {}).get(rev)
-        if entry != preview:
-            return
+def show(state, project, children, records):
+    groups = {key: [] for key in GROUPS}
+    for uid, issue in children.items():
+        ref = issue["short_id"]
         pane, seat = registration(state, project, uid)
-        if not runtime.claim_live(issue):
-            reason = "claim lapsed, not sent"
-        elif not pane:
-            reason = "no agent, kept for the next brief"
-        elif not seat:
-            reason = "agent not verified, register again"
-        elif seat != entry["agent"] or agent(seat[0]) != seat:
+        live = agent(seat[0]) if seat else None
+        label = "no agent" if not pane else "agent not verified, register again"
+        if live:
+            label = "agent present" if live == seat else "agent replaced, not sent"
+        kata_print(f'{ref} {field.kata_text(issue["title"])}  {pane + " " if pane else ""}{label}')
+        for rev, entry in records.get(uid, {}).items():
+            status = entry["state"]
+            if status in ("awaiting", "uncertain", "changing") and (not pane or seat != entry["agent"] or live and live != seat):
+                status = "held"
+            line = f'  {ref} {rev} {entry["reason"]}'.rstrip()
+            if status == "held" or not live:
+                line += "\n  " + entry["text"].replace("\n", "\n  ")
+            groups[status].append(line)
+    for status, lines in groups.items():
+        if lines:
+            kata_print("\n".join([GROUPS[status], *lines]))
+
+
+def send(path, project, uid, ref, rev, preview):
+    _, kata, current = runtime.chat(path.parent)
+    issue = runtime.tracked_issue(kata, ref, project)["issue"]
+    claimed = preview["agent"] and current == project and issue["uid"] == uid and runtime.holds_claim(kata, issue)
+    with field.state_lock(path.parent):
+        data = field.read_json(path, {})
+        pending = data["pending"].get(uid, {})
+        if pending.get(rev) != preview:
+            return
+        entry = pending.pop(rev)
+        records = data["records"].setdefault(uid, {})
+        old = records.get(rev)
+        pane, seat = registration(path.parent, project, uid)
+        reason = ""
+        if not seat:
+            reason = "agent not verified, register again" if pane else "no agent, kept for the next brief"
+        elif seat != entry["agent"]:
             reason = "agent replaced, not sent"
-        else:
-            reason = ""
-        entry.pop("previous", None)
+        elif not claimed:
+            reason = "claim lapsed, not sent"
+        elif not (live := agent(seat[0])):
+            reason = "agent not verified, not sent"
+        elif live != seat:
+            reason = "agent replaced, not sent"
         entry.update(state="held" if reason else "uncertain", reason=reason)
-        field.write_json(path, records)
+        if not reason or not old or old["state"] == "held":
+            records[rev] = entry
+        field.write_json(path, data)
     if reason:
         return kata_print(f"{ref} {reason}")
-    status = "uncertain"
     try:
         argv = [runtime.executable("hc"), "send", "--json", seat[0], message(rev, ref, entry["text"])]
         result = subprocess.run(desktop.native_command(argv), capture_output=True, timeout=75, check=False)
-        if not result.returncode:
-            status = "awaiting"
-        else:
-            kind = json.loads(result.stderr)["error"]["kind"]
-            if kind in runtime.SEND_REFUSALS:
-                status, reason = "held", kind
+        reason = json.loads(result.stderr)["error"]["kind"] if result.returncode else ""
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
-        pass
-    with field.state_lock(state):
-        records = field.read_json(path, {})
-        if records[uid].get(rev) == entry:
-            records[uid][rev].update(state=status, reason=reason)
-            field.write_json(path, records)
+        return kata_print(f"{ref} {GROUPS['uncertain']}")
+    if result.returncode and (reason not in runtime.SEND_REFUSALS or old and old["state"] == "uncertain"):
+        return kata_print(f"{ref} {GROUPS['uncertain']} {field.kata_text(str(reason))}")
+    status = "held" if result.returncode else "awaiting"
+    with field.state_lock(path.parent):
+        data = field.read_json(path, {})
+        if data["records"][uid].get(rev) == entry:
+            data["records"][uid][rev].update(state=status, reason=reason)
+            field.write_json(path, data)
     kata_print(f"{ref} {GROUPS[status]} {reason}".rstrip())
 
 
-def parse(args):
+def command(state, args):
     parser = argparse.ArgumentParser(prog="lantern-app kata-correction", allow_abbrev=False)
     parser.add_argument("ref")
     parser.add_argument("--revision")
@@ -119,83 +130,72 @@ def parse(args):
         if opts.file:
             if bool(opts.to) == opts.all:
                 raise ValueError("Select assignments with --to or --all")
-        elif opts.all or opts.again or not (opts.send and not opts.to or opts.reply and len(opts.to) == 1):
-            raise ValueError("Expected a preview, send or reply")
-    return opts
-
-
-def command(state, args):
-    opts = parse(args)
+        elif opts.all or opts.again or not (opts.send and opts.to or opts.reply and len(opts.to) == 1):
+            raise ValueError("Send with --to REF ... or reply with --to REF")
     rev = opts.revision
     _, kata, project = runtime.chat(state)
     reply = runtime.tracked_issue(kata, opts.ref, project)
-    parent = reply["issue"]["uid"]
-    rows = runtime.issues_by_uid({"issues": reply.get("children") or [reply["issue"]]}, kata)
-    children = {uid: row for uid, row in rows.items() if row["status"] == "open"}
-    if any(not re.fullmatch("[a-z0-9]{4,}", row["short_id"]) for row in children.values()):
-        raise ValueError("Invalid assignment ref")
-    refs = {row["short_id"]: uid for uid, row in children.items()}
-    if len(refs) != len(children) or not set(opts.to) <= refs.keys():
-        raise ValueError("Select open assignments from this group")
-    selected = [uid for ref, uid in refs.items() if opts.all or ref in opts.to]
+    issue = reply["issue"]
+    parent = issue["uid"]
+    rows = reply.get("children") or ([] if "lantern-parent" in (issue.get("labels") or ()) else [issue])
+    children = {uid: row for uid, row in runtime.issues_by_uid({"issues": rows}, kata).items() if row["status"] == "open"}
     path = state / "kata-corrections.json"
-    if not rev or opts.send:
-        records = field.read_json(path, {})
-        if not rev:
-            for uid, row in children.items():
-                show(row, *registration(state, project, uid), records.get(uid, {}))
-            return
-        pending = [(uid, entries[rev]) for uid, entries in records.items() if uid in children and rev in entries
-                   and entries[rev]["parent_uid"] == parent and entries[rev]["state"] == "preview"]
-        if not pending:
-            kata_print("No pending preview for open assignments")
-        for uid, preview in pending:
-            send(state, path, project, children[uid], rev, preview)
+    data = field.read_json(path, {"records": {}, "pending": {}})
+    if (not rev or opts.reply) and parent in data["records"] and issue["status"] == "open":
+        children[parent] = issue
+    if not children:
+        raise ValueError("No open child assignments")
+    refs = {row["short_id"]: uid for uid, row in children.items()}
+    if len(refs) != len(children) or not set(opts.to) <= refs.keys() or any(not re.fullmatch("[a-z0-9]{4,}", r) for r in refs):
+        raise ValueError("Select open assignments from this group")
+    if not rev:
+        return show(state, project, children, data["records"])
+    selected = {ref: uid for ref, uid in refs.items() if opts.all or ref in opts.to}
+    if opts.send:
+        for ref, uid in selected.items():
+            preview = data["pending"].get(uid, {}).get(rev)
+            if preview and preview["parent_uid"] == parent:
+                send(path, project, uid, ref, rev, preview)
+            else:
+                kata_print(f"{ref} No pending preview")
         return
     if opts.file:
         text = opts.file.read_text(encoding="utf-8").rstrip("\n")
         if not text.strip() or not text.replace("\n", "").isprintable():
             raise ValueError("Expected printable correction text")
     with field.state_lock(state):
-        records = field.read_json(path, {})
-        eligible = ("held", "awaiting", "uncertain") if opts.again else ("held",)
+        data = field.read_json(path, {"records": {}, "pending": {}})
+        records, pending = data["records"], data["pending"]
         count = 0
         if opts.file:
-            # Dropping a retry from the selection must restore the original delivery.
-            for entries in records.values():
+            for entries in (*records.values(), *pending.values()):
                 entry = entries.get(rev)
-                if not entry or entry["parent_uid"] != parent:
-                    continue
-                if entry["text"] != text:
-                    raise ValueError("Use a new revision for different text")
-                if entry["state"] == "preview":
-                    del entries[rev]
-                    if "previous" in entry:
-                        entries[rev] = entry["previous"]
-        for uid in selected:
-            ref = children[uid]["short_id"]
+                if entry and entry["parent_uid"] == parent:
+                    if entry["text"] != text:
+                        raise ValueError("Use a new revision for different text")
+                    if "state" not in entry:
+                        del entries[rev]
+        for ref, uid in selected.items():
             pane, seat = registration(state, project, uid)
-            entries = records.setdefault(uid, {})
-            old = entries.get(rev)
-            if old and old["parent_uid"] != parent:
-                raise ValueError("Revision belongs to another group")
+            old = records.get(uid, {}).get(rev)
+            previews = pending.setdefault(uid, {})
             if opts.reply:
-                if (not old or old["state"] == "preview" or (opts.reply == "awaiting" and not seat)
-                        or (old["state"] == "held" and opts.reply != "awaiting")):
+                brief = opts.reply == "awaiting"
+                sent = old and old["state"] != "held"
+                if not old or (not brief and not sent) or (brief and (not seat or sent and seat == old["agent"])):
                     raise ValueError("Expected a sent correction or a registered brief")
-                if opts.reply == "awaiting":
-                    old["agent"] = seat
-                old.update(state=opts.reply, reason="")
+                old.update(state=opts.reply, reason="", agent=seat if brief else old["agent"])
+                previews.pop(rev, None)
                 kata_print(f"{ref} {GROUPS[opts.reply]}")
-            elif old and old["state"] not in eligible:
+            elif rev in previews or old and old["parent_uid"] != parent:
+                raise ValueError("Revision belongs to another group")
+            elif old and old["state"] != "held" and not (opts.again and old["state"] == "uncertain" and seat == old["agent"]):
                 kata_print(f'{ref} skipped: {GROUPS[old["state"]]}')
             else:
                 count += 1
-                entries[rev] = {"parent_uid": parent, "text": text, "agent": seat, "state": "preview", "reason": ""}
-                if old:
-                    entries[rev]["previous"] = old
+                previews[rev] = {"parent_uid": parent, "text": text, "agent": seat}
                 target = pane if seat else ("agent not verified, register again" if pane else "no agent")
                 kata_print(f"{ref} {target}\n{message(rev, ref, text)}")
-        field.write_json(path, records)
+        field.write_json(path, data)
         if opts.file:
             kata_print(f"{count} selected, {len(children) - count} left alone")

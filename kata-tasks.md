@@ -37,7 +37,8 @@ fails, report it and start nothing. A local work key never starts work.
    actor name, not to this chat. If your name already holds an issue this
    chat did not claim, treat it as someone else's.
 3. Before the brief, run `"$LANTERN_DESKTOP_COMMAND" kata-correction <ref>`,
-   include each Not sent correction and record `awaiting` after registration.
+   include Not sent corrections for that ref and, when replacing an unverified
+   agent, its printed corrections. Record `awaiting` after registration.
    Seat the agent, then register `task <pane> <ref>` once with
    issue.short_id before closing the issue. Use the desktop reader for all
    Field Status reviews. Registration binds the project and issue UIDs and
@@ -119,8 +120,8 @@ Run `"$LANTERN_DESKTOP_COMMAND" kata-correction <parent>`. Let the user
 choose affected refs. A shared repo alone never qualifies. Preview with
 `--revision R --file F --to REF ...` or replace `--to REF ...` with `--all`
 for a shared rule. Show the text and recipients. With approval, run
-`--revision R --send` even for working agents. Ask before adding `--again`
-to a retry preview, especially if delivery is uncertain.
+`--revision R --send --to REF ...` for approved refs even after `--all` or
+while agents work. Ask before previewing an uncertain retry with `--again`.
 
 At normal reviews record only explicit answers with
 `--revision R --to REF --reply covered|changing|review`. Use `awaiting`

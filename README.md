@@ -282,7 +282,8 @@ When the plan changes, ask Lantern who needs the correction.
 `lantern-app kata-correction <parent>` lists open assignments and their agents.
 Add `--revision R --file F --to REF ...` to preview the changed section for
 selected assignments, or use `--all` for a shared rule. Check the preview,
-then use `--revision R --send`. Lantern checks the agent again before sending,
+then use `--revision R --send --to REF ...` with the approved refs even after
+`--all`. Lantern checks the agent again before sending,
 keeps missed corrections for the next brief and tracks explicit replies.
 Assignments registered before this upgrade need a new registration to receive
 corrections. Ask before retrying an uncertain send with `--again` on the preview.

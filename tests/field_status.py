@@ -1785,6 +1785,7 @@ class MonitorTests(unittest.TestCase):
 
     def correction_group(self):
         self.children = {f"kid{i}": self.claimed(f"kid{i}", uid=f"uid{i}", title=f"Part {i}") for i in range(10)}
+        self.group_rows = self.children.values()
         self.pids = {"term2": 42, "term3": 43}
         live = field()
         live[1][1]["terminal_id"] = "term2"
@@ -1800,7 +1801,7 @@ class MonitorTests(unittest.TestCase):
                 self.assertEqual(kwargs["timeout"], 75)
                 with status.state_lock(self.state):
                     saved = status.read_json(self.state / "kata-corrections.json", {})
-                    self.assertEqual(saved["uid0"]["r1"]["state"], "uncertain")
+                    self.assertEqual(saved["records"]["uid0"]["r1"]["state"], "uncertain")
                 self.sent.append(argv[-1])
                 if self.send_error == "blocked":
                     return subprocess.CompletedProcess(argv, 1, "", '{"error":{"kind":"blocked"}}')
@@ -1809,10 +1810,11 @@ class MonitorTests(unittest.TestCase):
                 data = {"turn": 2}
             elif argv[0] == "kata" and argv[2] == "show" and argv[1] == "--project=sample":
                 if argv[3] == "root":
-                    data = {"kata_api_version": 1, "issue": {"uid": "parent", "short_id": "root"},
-                            "children": list(self.children.values())}
+                    data = {"kata_api_version": 1, "issue": {"uid": "parent", "short_id": "root", "labels": ["lantern-parent"]},
+                            "children": list(self.group_rows)}
                 else:
-                    data = {"kata_api_version": 1, "issue": self.children[argv[3]], "children": []}
+                    data = {"kata_api_version": 1, "issue": self.children[argv[3]],
+                            "children": [self.children["kid9"]] if argv[3] == "kid1" else []}
             elif argv[0] == "kata" and argv[2] == "status":
                 return self.claim_status(argv)
             else:
@@ -1842,7 +1844,7 @@ class MonitorTests(unittest.TestCase):
         self.correction_group()
         self.select_correction("kid2")
         listed = self.correction(ref="kid2")
-        self.assertIn("previewed, not approved", listed)
+        self.assertNotIn("Use seconds", listed)
         self.assertNotIn("Not sent", listed)
         self.correction("--file", str(self.section), "--to", "else", code=1)
         self.section.write_text("Use\x1bseconds", encoding="utf-8")
@@ -1852,7 +1854,8 @@ class MonitorTests(unittest.TestCase):
         self.seat("kid2", 3)
         self.seat("kid1", 3)
         self.select_correction("kid2")
-        self.assertIn("no agent", self.correction("--send"))
+        self.children["kid2"]["assignment_expires_on"] = None
+        self.assertIn("no agent, kept for the next brief", self.correction("--send", "--to", "kid2"))
         self.assertFalse(self.sent)
         self.seat("kid0")
         preview = self.select_correction("kid0", "kid1")
@@ -1860,22 +1863,26 @@ class MonitorTests(unittest.TestCase):
             self.assertIn(text, preview)
         self.assertFalse(self.sent)
         self.pids["term3"] += 1
-        self.assertIn("agent replaced", self.correction("--send"))
+        self.assertIn("agent replaced", self.correction("--send", "--to", "kid0", "kid1"))
         self.assertEqual(len(self.sent), 1)
         self.assertIn("Plan correction r1 for kid0", self.sent[0])
         self.assertIn(self.sent[0], preview)
         self.assertIn("Awaiting reply", self.correction(ref="kid0"))
+        self.assertEqual(self.correction().count("Not sent"), 1)
         self.assertIn("Not sent", self.correction(ref="kid1"))
         self.assertIn("Use seconds", self.correction(ref="kid1"))
+        self.assertIn("skipped", self.select_correction("kid0", "--again"))
+        self.correction("--send", "--to", "kid0")
         self.correction("--reply", "covered", "--to", "kid0")
+        self.correction("--reply", "awaiting", "--to", "kid0", code=1)
         self.assertIn("Already covered", self.correction())
         self.seat("kid1", 3)
         self.select_correction("kid0", "kid1", "--again")
         self.pids["term3"] += 1
         self.seat("kid1", 3)
-        self.assertIn("agent replaced", self.correction("--send"))
+        self.assertIn("agent replaced", self.correction("--send", "--to", "kid0", "kid1"))
         self.assertEqual(len(self.sent), 1)
-        self.correction("--reply", "awaiting", "--to", "kid1")
+        self.correction("--reply", "awaiting", "--to", "kid1", ref="kid1")
         self.assertIn("Awaiting reply", self.correction(ref="kid1"))
         self.correction("--reply", "changing", "--to", "kid1")
         self.assertIn("Changing code", self.correction(ref="kid1"))
@@ -1887,25 +1894,55 @@ class MonitorTests(unittest.TestCase):
     def test_uncertain_correction_requires_explicit_retry(self):
         self.correction_group()
         self.seat("kid0")
+        self.select_correction("kid1")
         self.select_correction("kid0")
+        self.correction("--send", code=1)
+        self.correction("--send", "--all", code=1)
+        self.correction("--send", "--to", "kid1")
+        self.assertFalse(self.sent)
         self.send_error = subprocess.TimeoutExpired("hc", 75)
-        self.assertIn("delivery uncertain", self.correction("--send"))
+        self.assertIn("delivery uncertain", self.correction("--send", "--to", "kid0"))
         self.seat("kid0")
         self.select_correction("kid0")
-        self.correction("--send")
+        self.correction("--send", "--to", "kid0")
         self.assertEqual(len(self.sent), 1)
         self.select_correction("kid0", "--again")
         self.select_correction("kid1")
         self.assertIn("delivery uncertain", self.correction(ref="kid0"))
         self.send_error = "blocked"
         self.select_correction("kid0", "--again")
-        self.assertIn("blocked", self.correction("--send"))
-        self.assertIn("Not sent", self.correction())
-        self.assertEqual(len(self.sent), 2)
+        self.assertIn("blocked", self.correction("--send", "--to", "kid0"))
+        self.assertIn("delivery uncertain", self.correction())
         self.select_correction("kid0")
-        self.children["kid0"]["assignment_expires_on"] = None
-        self.assertIn("claim lapsed", self.correction("--send"))
+        self.correction("--send", "--to", "kid0")
         self.assertEqual(len(self.sent), 2)
+        self.select_correction("kid0", "--again")
+        del self.pids["term2"]
+        listed = self.correction(ref="kid0")
+        for text in ("not verified", "delivery uncertain", "Use seconds"):
+            self.assertIn(text, listed)
+        self.assertNotIn("Not sent", listed)
+        self.assertIn("not verified", self.correction("--send", "--to", "kid0"))
+        self.pids["term2"] = 42
+        self.select_correction("kid0", "--again")
+        self.assertIn("delivery uncertain", self.correction(ref="kid0"))
+        self.correction("--reply", "covered", "--to", "kid0", ref="kid0")
+        self.correction("--send", "--to", "kid0")
+        self.assertEqual(len(self.sent), 2)
+
+    def test_correction_after_claim_handoff_or_expiry(self):
+        self.correction_group()
+        self.seat("kid0")
+        self.select_correction("kid0")
+        self.group_rows = [self.children["kid0"].copy()]
+        self.children["kid0"]["owner"] = "other"
+        self.assertIn("claim lapsed", self.correction("--send", "--to", "kid0"))
+        self.select_correction("kid0")
+        self.children["kid0"].update(owner="bot", assignment_expires_on=None)
+        self.assertIn("claim lapsed", self.correction("--send", "--to", "kid0"))
+        self.assertFalse(self.sent)
+        self.group_rows = []
+        self.correction(code=1)
 
     def test_registration_requires_an_open_issue_under_a_live_timed_claim(self):
         live = field("working")
