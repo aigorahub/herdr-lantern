@@ -570,6 +570,7 @@ These do not wait:
 - desktop starts without `lantern-app start --`
 - work sent to open agents
 - remote starts and automatic restores
+- starts by agents that the legacy chat opened, which call Herdr directly
 - headless Codex jobs, which do not count either
 
 On Windows, usage and `reap` cannot identify agents started with
