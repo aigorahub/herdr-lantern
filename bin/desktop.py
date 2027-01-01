@@ -30,6 +30,8 @@ def launcher(name: str) -> Path:
 
 READER = launcher("lantern-app-read")
 READ_SECONDS = 5
+# Other helpers' project file loading or size limits are unconfirmed.
+PROJECT_FILES = {"codex": "AGENTS.md", "pi": "AGENTS.md"}
 APP_AGENT_NAMES = {
     "claude-code": "claude",
     "grok-build": "grok",
@@ -741,7 +743,7 @@ def validate_helper_config(config: dict[str, str]) -> None:
         raise RuntimeError("Invalid HELPER_EXTRA_ARGS") from error
 
 
-def helper_argv(config: dict[str, str], prompt: str) -> list[str]:
+def helper_argv(config: dict[str, str], prompt: str, instructions: Path) -> list[str]:
     validate_helper_config(config)
     kind, binary = helper_command(config)
     args = [binary]
@@ -797,11 +799,27 @@ def helper_argv(config: dict[str, str], prompt: str) -> list[str]:
     if kind == "grok":
         args += ["--no-subagents"]
     args += shlex.split(config.get("HELPER_EXTRA_ARGS", ""))
+    if kind == "codex":
+        args += ["--config", "project_root_markers=[]",
+                 "--config", f"project_doc_max_bytes={instructions.stat().st_size}"]
+    report = "Report the field. Do not change any project."
+    opening = (f"Your Lantern instructions are in {instructions}. "
+               f"Read that file whenever they are not in your context, including after compaction. {report}")
+    if kind in PROJECT_FILES:
+        return args + [opening]
     if kind == "claude":
-        args += ["--append-system-prompt", prompt, "Read the native Lantern instructions and report which work needs attention. Do not change any project."]
+        args += ["--append-system-prompt", prompt,
+                 "Follow your Lantern instructions and report which work needs attention. Do not change any project."]
     else:
-        separator = " " if batch_command(binary) else "\n"
-        args += [prompt + separator + "Read these instructions and report the field. Do not change any project."]
+        args += [f"{prompt}\n{report}\nAfter compaction, read {instructions} again."]
+    # cmd.exe cannot carry multiline prompts. For native Windows helpers,
+    # reserve headroom below CreateProcess's 32,767 UTF-16 unit limit.
+    if os.name == "nt" and (batch_command(binary) or
+                            len(subprocess.list2cmdline(args).encode("utf-16-le")) > 32_000 * 2):
+        if kind == "claude":
+            args[-3:-1] = ["--append-system-prompt-file", str(instructions)]
+        else:
+            args[-1] = opening
     return args
 
 
@@ -902,19 +920,13 @@ def chat() -> int | None:
         prompt += "\n" + (ROOT / "kata-monitor.md").read_text(encoding="utf-8")
         prompt += "\nKata project and wake target: " + json.dumps({"project": config["HELPER_KATA_PROJECT"],
                                                                    "target": "lantern-" + instance_id(state)[:16]}) + "\n"
-    for filename in ("CLAUDE.md", "AGENTS.md", "GEMINI.md"):
-        (work / filename).write_text(prompt, encoding="utf-8")
-    kind, binary = helper_command(config)
-    # cmd.exe cannot carry multiline prompts. For native Windows helpers,
-    # reserve headroom below CreateProcess's 32,767 UTF-16 unit limit.
-    fallback = "Read the full Lantern instructions in this folder."
-    args = helper_argv(config, fallback if batch_command(binary) else prompt)
-    if os.name == "nt" and len(subprocess.list2cmdline(args).encode("utf-16-le")) > 32_000 * 2:
-        if kind == "codex":
-            separator = " " if batch_command(binary) else "\n"
-            args[-1] = fallback + separator + "Read these instructions and report the field. Do not change any project."
-        else:
-            args = helper_argv(config, fallback)
+    kind, _ = helper_command(config)
+    # Claude can load a previous helper's AGENTS.md even without CLAUDE.md.
+    for filename in ("CLAUDE.md", "AGENTS.md", "GEMINI.md", "lantern-instructions.md"):
+        (work / filename).unlink(missing_ok=True)
+    instructions = work / PROJECT_FILES.get(kind, "lantern-instructions.md")
+    instructions.write_text(prompt, encoding="utf-8")
+    args = helper_argv(config, prompt, instructions)
     if kind == "claude" and not (os.name == "nt" and mode == "lantern"):
         install_claude_hooks(work, monitor=mode == "lantern")
     for name in list(os.environ):

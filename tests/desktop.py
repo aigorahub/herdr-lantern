@@ -1161,13 +1161,15 @@ class DesktopTests(unittest.TestCase):
                 else:
                     self.assertNotIn("herdr-kata.agent=", clearing)
 
+    instructions = desktop.ROOT / "desktop-prompt.md"
+
     def test_empty_helper_uses_an_installed_codex_and_retains_native_process_mode(self):
         with tempfile.TemporaryDirectory() as tmp:
             command = Path(tmp) / ("codex.exe" if os.name == "nt" else "codex")
             command.write_text("")
             command.chmod(0o700)
             with patch.dict(os.environ, {"PATH": tmp}):
-                args = desktop.helper_argv({}, "native instructions")
+                args = desktop.helper_argv({}, "native instructions", self.instructions)
             self.assertTrue(os.path.samefile(args[0], command))
             self.assertIn("--no-daemon", args)
             self.assertIn("--dangerously-bypass-approvals-and-sandbox", args)
@@ -1183,10 +1185,14 @@ class DesktopTests(unittest.TestCase):
                 command.chmod(0o700)
             for model in ("gpt-5.1-codex-max", "gpt-5.6-sol", "sol", "gpt-5.6"):
                 with self.subTest(model=model):
-                    args = desktop.helper_argv({"HELPER_AGENT": "codex", "HELPER_MODEL": model}, "prompt")
+                    args = desktop.helper_argv(
+                        {"HELPER_AGENT": "codex", "HELPER_MODEL": model}, "prompt", self.instructions
+                    )
                     self.assertEqual(args[args.index("--model") + 1], model)
                     self.assertNotIn('model_reasoning_effort="max"', args)
-            args = desktop.helper_argv({"HELPER_AGENT": "codex", "HELPER_MODEL": "astra high"}, "prompt")
+            args = desktop.helper_argv(
+                {"HELPER_AGENT": "codex", "HELPER_MODEL": "astra high"}, "prompt", self.instructions
+            )
             self.assertEqual(args[args.index("--model") + 1], "gpt-6.3-astra")
             self.assertIn('model_reasoning_effort="high"', args)
 
@@ -1194,7 +1200,9 @@ class DesktopTests(unittest.TestCase):
         with patch.object(desktop, "helper_command", return_value=("codex", "codex")), \
                 patch.object(desktop, "codex_route_info",
                              return_value=("gpt-6.3-astra", "persistent", "default", "persistent", False)) as resolve:
-            args = desktop.helper_argv({"HELPER_AGENT": "codex", "HELPER_MODEL": "astra"}, "native instructions")
+            args = desktop.helper_argv(
+                {"HELPER_AGENT": "codex", "HELPER_MODEL": "astra"}, "native instructions", self.instructions
+            )
         self.assertIn("--config", args)
         self.assertIn('model_reasoning_effort="persistent"', args)
         self.assertIn('service_tier="default"', args)
@@ -1207,7 +1215,7 @@ class DesktopTests(unittest.TestCase):
                              return_value=("gpt-6.3-astra", "high", "priority", "high", True)) as resolve:
             args = desktop.helper_argv({
                 "HELPER_AGENT": "codex", "HELPER_MODEL": "astra high fast",
-            }, "native instructions")
+            }, "native instructions", self.instructions)
         self.assertIn('model_reasoning_effort="high"', args)
         self.assertIn('service_tier="priority"', args)
         resolve.assert_called_once_with("astra high fast", coordinator=True)
@@ -1218,7 +1226,7 @@ class DesktopTests(unittest.TestCase):
                              return_value=("gpt-6.3-astra", "medium", "default", "", False)) as resolve:
             args = desktop.helper_argv({
                 "HELPER_AGENT": "codex", "HELPER_MODEL": "astra", "HELPER_EFFORT": "high",
-            }, "native instructions")
+            }, "native instructions", self.instructions)
         self.assertIn('model_reasoning_effort="high"', args)
         self.assertIn("gpt-6.3-astra", args)
         self.assertNotIn('model_reasoning_effort="medium"', args)
@@ -1232,7 +1240,7 @@ class DesktopTests(unittest.TestCase):
             args = desktop.helper_argv({
                 "HELPER_AGENT": "codex", "HELPER_MODEL": "astra minimal",
                 "HELPER_EFFORT": "high",
-            }, "native instructions")
+            }, "native instructions", self.instructions)
         self.assertIn("gpt-6.3-astra", args)
         self.assertIn('model_reasoning_effort="high"', args)
         self.assertNotIn("astra minimal", args)
@@ -1242,7 +1250,9 @@ class DesktopTests(unittest.TestCase):
         with patch.object(desktop, "helper_command", return_value=("codex", "codex")), \
                 patch.object(desktop, "codex_route_info",
                              return_value=("gpt-5.6-sol", "medium", "default", "", False)) as resolve:
-            args = desktop.helper_argv({"HELPER_AGENT": "codex", "HELPER_MODEL": "sol"}, "native instructions")
+            args = desktop.helper_argv(
+                {"HELPER_AGENT": "codex", "HELPER_MODEL": "sol"}, "native instructions", self.instructions
+            )
         self.assertIn("gpt-5.6-sol", args)
         self.assertNotIn("model_reasoning_effort", " ".join(args))
         self.assertNotIn("service_tier", " ".join(args))
@@ -1252,7 +1262,9 @@ class DesktopTests(unittest.TestCase):
         with patch.object(desktop, "helper_command", return_value=("codex", "codex")), \
                 patch.object(desktop, "codex_route_info",
                              return_value=("gpt-6.3-astra", "medium", "default", "", False)) as resolve:
-            args = desktop.helper_argv({"HELPER_AGENT": "codex", "HELPER_MODEL": "astra"}, "native instructions")
+            args = desktop.helper_argv(
+                {"HELPER_AGENT": "codex", "HELPER_MODEL": "astra"}, "native instructions", self.instructions
+            )
         self.assertIn("gpt-6.3-astra", args)
         self.assertNotIn("model_reasoning_effort", " ".join(args))
         self.assertNotIn("service_tier", " ".join(args))
@@ -1270,7 +1282,7 @@ class DesktopTests(unittest.TestCase):
                     patch.object(desktop, "helper_command", return_value=("codex", "codex")), \
                     patch.object(desktop, "codex_route_info",
                                  return_value=("gpt-6.3-astra", "medium", "default", "", False)) as resolve:
-                args = desktop.helper_argv(config, "native instructions")
+                args = desktop.helper_argv(config, "native instructions", self.instructions)
             self.assertNotIn('model_reasoning_effort="persistent"', args)
             if config.get("HELPER_EXTRA_ARGS", "").startswith("--config model_reasoning_effort"):
                 self.assertIn("gpt-6.3-astra", args)
@@ -1286,7 +1298,7 @@ class DesktopTests(unittest.TestCase):
                 "HELPER_AGENT": "codex",
                 "HELPER_MODEL": "astra",
                 "HELPER_EXTRA_ARGS": "--config service_tier=default",
-            }, "native instructions")
+            }, "native instructions", self.instructions)
         self.assertIn('model_reasoning_effort="persistent"', args)
         self.assertIn("--config", args)
         self.assertIn("service_tier=default", args)
@@ -1301,7 +1313,7 @@ class DesktopTests(unittest.TestCase):
                 desktop.helper_argv({
                     "HELPER_AGENT": "codex", "HELPER_MODEL": "astra",
                     "HELPER_EXTRA_ARGS": extra,
-                }, "native instructions")
+                }, "native instructions", self.instructions)
             resolve.assert_not_called()
 
     def test_codex_unrelated_argument_does_not_disable_coordinator_route(self):
@@ -1311,7 +1323,7 @@ class DesktopTests(unittest.TestCase):
             args = desktop.helper_argv({
                 "HELPER_AGENT": "codex", "HELPER_MODEL": "astra",
                 "HELPER_EXTRA_ARGS": "--add-dir /work/model_reasoning_effort",
-            }, "native instructions")
+            }, "native instructions", self.instructions)
         self.assertIn('model_reasoning_effort="persistent"', args)
         resolve.assert_called_once_with("astra", coordinator=True)
 
@@ -1324,7 +1336,7 @@ class DesktopTests(unittest.TestCase):
                 args = desktop.helper_argv({
                     "HELPER_AGENT": "codex", "HELPER_MODEL": "astra",
                     "HELPER_EXTRA_ARGS": extra,
-                }, "native instructions")
+                }, "native instructions", self.instructions)
             expected = {"coordinator": extra.startswith("-cservice")}
             if "reasoning_effort" in extra:
                 expected["ignore_effort"] = True
@@ -1343,9 +1355,13 @@ class DesktopTests(unittest.TestCase):
             command.write_text("")
             command.chmod(0o700)
             with patch.dict(os.environ, {"PATH": tmp}):
-                args = desktop.helper_argv({"HELPER_AGENT": "claude", "HELPER_PERMISSION": "accept-edits"}, "native")
+                args = desktop.helper_argv(
+                    {"HELPER_AGENT": "claude", "HELPER_PERMISSION": "accept-edits"}, "native", self.instructions
+                )
                 self.assertNotIn("--permission-mode", args)
-                dangerous = desktop.helper_argv({"HELPER_AGENT": "claude", "HELPER_PERMISSION": "dangerous"}, "native")
+                dangerous = desktop.helper_argv(
+                    {"HELPER_AGENT": "claude", "HELPER_PERMISSION": "dangerous"}, "native", self.instructions
+                )
                 self.assertNotIn("bypassPermissions", dangerous)
                 self.assertFalse(desktop.active_helper({"foreground": {"name": "zsh", "argv": ["zsh"]}},
                                                       {"HELPER_AGENT": "claude"}))
@@ -1370,7 +1386,9 @@ class DesktopTests(unittest.TestCase):
 
     def test_claude_hooks_preserve_local_settings_and_explicit_settings_argument(self):
         with patch.object(desktop, "helper_command", return_value=("claude", "/bin/claude")):
-            args = desktop.helper_argv({"HELPER_EXTRA_ARGS": "--settings /tmp/user.json --resume abc"}, "native")
+            args = desktop.helper_argv(
+                {"HELPER_EXTRA_ARGS": "--settings /tmp/user.json --resume abc"}, "native", self.instructions
+            )
         self.assertEqual(args.count("--settings"), 1)
         self.assertIn("/tmp/user.json", args)
         with tempfile.TemporaryDirectory() as tmp:
@@ -1431,6 +1449,41 @@ class DesktopTests(unittest.TestCase):
             command = hooks["Stop"][0]["hooks"][0]["command"]
             self.assertTrue(command.startswith('"' + executable + '" '), command)
 
+    def test_chat_delivers_one_copy_after_switching_helpers(self):
+        marker = (desktop.ROOT / "manager-duty.md").read_text(encoding="utf-8").strip().splitlines()[-1]
+        extra = {"claude": "--append-system-prompt-file rules.md",
+                 "codex": "--config project_doc_max_bytes=4096"}
+        for kind in ("claude", "codex", "pi", "grok"):
+            with self.subTest(kind=kind), tempfile.TemporaryDirectory() as tmp, desktop_platform("posix"), \
+                    patch.dict(os.environ, LANTERN_DESKTOP_STATE_DIR=tmp, LANTERN_CONFIG_DIR=tmp), \
+                    patch.object(desktop, "read_config", return_value={"HELPER_EXTRA_ARGS": extra.get(kind, "")}), \
+                    patch.object(desktop, "helper_command", return_value=(kind, kind)), \
+                    patch.object(desktop.os, "chdir"), patch.object(desktop.os, "execv") as execute:
+                work = Path(tmp) / "workdir"
+                work.mkdir()
+                for name in ("CLAUDE.md", "AGENTS.md", "GEMINI.md", "lantern-instructions.md"):
+                    (work / name).write_text(marker, encoding="utf-8")
+                desktop.chat()
+                argv = execute.call_args.args[1]
+                self.assertEqual(sum(arg.count(marker) for arg in argv), 0 if kind in ("codex", "pi") else 1)
+                if kind == "claude":
+                    self.assertEqual(argv.count("--append-system-prompt-file"), 1)
+                    self.assertEqual(argv[argv.index("--append-system-prompt-file") + 1], "rules.md")
+                chosen = "AGENTS.md" if kind in ("codex", "pi") else "lantern-instructions.md"
+                self.assertEqual(list(work.glob("*.md")), [work / chosen])
+                instructions = (work / chosen).read_text(encoding="utf-8")
+                for source in ("desktop-prompt.md", "guidance.md", "manager-duty.md"):
+                    self.assertIn((desktop.ROOT / source).read_text(encoding="utf-8"), instructions)
+                if kind == "claude":
+                    self.assertEqual(argv[-3:-1], ["--append-system-prompt", instructions])
+                if kind == "codex":
+                    saved = argv.index("project_doc_max_bytes=4096")
+                    self.assertGreater(argv.index("project_root_markers=[]"), saved)
+                    self.assertGreater(argv.index(f"project_doc_max_bytes={(work / chosen).stat().st_size}"), saved)
+                if kind == "grok":
+                    self.assertIn(instructions, argv[-1])
+                    self.assertIn(f"After compaction, read {work / chosen}", argv[-1])
+
     def test_windows_native_chat_moves_oversized_kata_instructions_to_files(self):
         config = dict(HELPER_KATA_PROJECT="sample", HELPER_KATA_RUNTIME="lantern",
                       HELPER_EXTRA_ARGS="--tag " + "🦊" * 750)
@@ -1439,7 +1492,7 @@ class DesktopTests(unittest.TestCase):
                 patch.dict(os.environ, LANTERN_DESKTOP_STATE_DIR=tmp, LANTERN_CONFIG_DIR=tmp, HC_TERMINAL_ID="t1"), \
                 patch.object(desktop, "read_config", return_value=config), \
                 patch.object(desktop, "run", return_value=json.dumps(dict(address="t1", state="live", created_ms=1))), \
-                patch.object(desktop, "helper_command", return_value=("claude", binary)), \
+                patch.object(desktop, "helper_command", return_value=("claude", binary)) as helper, \
                 patch.object(desktop.os, "chdir"), patch.object(subprocess, "run") as launch, \
                 patch.object(kata_runtime, "windows_tool", lambda name: desktop.HC if name == "hc" else name):
             launch.return_value = subprocess.CompletedProcess([], 0, json.dumps(dict(
@@ -1450,17 +1503,27 @@ class DesktopTests(unittest.TestCase):
             self.assertFalse((Path(tmp) / "workdir/.claude/settings.local.json").exists())
             self.assertEqual(argv[0], binary)
             self.assertLess(len(subprocess.list2cmdline(argv).encode("utf-16-le")), 32767 * 2)
-            self.assertIn("Read the full Lantern instructions in this folder.", argv)
             work = Path(tmp) / "workdir"
-            for name in ("CLAUDE.md", "AGENTS.md", "GEMINI.md"):
-                instructions = (work / name).read_text(encoding="utf-8")
-                for source in ("desktop-prompt.md", "manager-duty.md", "guidance.md", "kata-runtime.md", "kata-tasks.md"):
-                    self.assertIn((desktop.ROOT / source).read_text(encoding="utf-8"), instructions)
+            path = work / "lantern-instructions.md"
+            self.assertEqual(argv[-3:-1], ["--append-system-prompt-file", str(path)])
+            self.assertNotIn("Report the field", " ".join(argv))
+            helper.return_value = ("claude", "claude.cmd")
+            self.assertEqual(desktop.helper_argv({}, "short", path)[-3:], argv[-3:])
+            instructions = path.read_text(encoding="utf-8")
+            for source in ("desktop-prompt.md", "manager-duty.md", "guidance.md", "kata-runtime.md", "kata-tasks.md"):
+                self.assertIn((desktop.ROOT / source).read_text(encoding="utf-8"), instructions)
+            helper.return_value = ("grok", "grok.exe")
+            desktop.chat()
+            argv, = launch.call_args.args
+            self.assertLess(len(subprocess.list2cmdline(argv).encode("utf-16-le")), 32767 * 2)
+            self.assertIn(f"Your Lantern instructions are in {path}", argv[-1])
+            self.assertIn("compaction", argv[-1])
+            self.assertEqual(path.read_text(encoding="utf-8"), instructions)
             config.clear()
             desktop.chat()
-            self.assertIn((work / "CLAUDE.md").read_text(encoding="utf-8"), launch.call_args.args[0])
+            self.assertIn(path.read_text(encoding="utf-8"), launch.call_args.args[0][-1])
 
-    def test_windows_codex_oversized_prompt_routes_once(self):
+    def test_windows_codex_opens_with_the_project_file_path(self):
         config = {"HELPER_AGENT": "codex", "HELPER_MODEL": "astra"}
         binary = r"C:\Program Files\Codex\codex.exe"
         with tempfile.TemporaryDirectory() as tmp, desktop_platform("nt"), \
@@ -1468,15 +1531,13 @@ class DesktopTests(unittest.TestCase):
                 patch.object(desktop, "read_config", return_value=config), \
                 patch.object(desktop, "helper_command", return_value=("codex", binary)), \
                 patch.object(desktop, "codex_route_info", return_value=(
-                    "gpt-6.3-astra", "persistent", "default", "persistent", False)) as route, \
+                    "gpt-6.3-astra", "persistent", "default", "persistent", False)), \
                 patch.object(desktop.os, "chdir"), \
-                patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as launch, \
-                patch.object(Path, "read_text", return_value="x" * 33000):
+                patch.object(subprocess, "run", return_value=subprocess.CompletedProcess([], 0)) as launch:
             desktop.chat()
-        route.assert_called_once_with("astra", coordinator=True)
+            self.assertEqual([p.name for p in (Path(tmp) / "workdir").glob("*.md")], ["AGENTS.md"])
         argv, = launch.call_args.args
-        self.assertLess(len(subprocess.list2cmdline(argv).encode("utf-16-le")), 32767 * 2)
-        self.assertIn("Read the full Lantern instructions in this folder.", argv[-1])
+        self.assertIn(f"Your Lantern instructions are in {Path(tmp) / 'workdir' / 'AGENTS.md'}", argv[-1])
         self.assertIn('model_reasoning_effort="persistent"', argv)
 
     def test_windows_chat_waits_for_a_one_line_batch_helper_command(self):
@@ -1489,7 +1550,7 @@ class DesktopTests(unittest.TestCase):
             guidance = "Équipe 林"
             (root / "guidance.md").write_text(guidance, encoding="utf-8")
             config = state / "équipe config"
-            binary = str(state / "Codex Shell.cmd")
+            binary = str(state / "Grok Shell.cmd")
             write_text = Path.write_text
 
             def write_with_ansi_default(path, data, encoding=None):
@@ -1498,7 +1559,7 @@ class DesktopTests(unittest.TestCase):
             with patch.dict(os.environ, {"LANTERN_DESKTOP_STATE_DIR": tmp, "LANTERN_CONFIG_DIR": str(config),
                                          "COMSPEC": "fixture-cmd.exe"}), \
                     patch.object(desktop, "ROOT", root), patch.object(Path, "write_text", write_with_ansi_default), \
-                    patch.object(desktop, "helper_command", return_value=("codex", binary)), \
+                    patch.object(desktop, "helper_command", return_value=("grok", binary)), \
                     patch.object(desktop.os, "chdir"), patch.object(desktop.os, "execv") as replace, \
                     patch.object(desktop.subprocess, "run",
                                  return_value=subprocess.CompletedProcess([], 7)) as run:
@@ -1508,11 +1569,13 @@ class DesktopTests(unittest.TestCase):
                 self.assertTrue(command.startswith('fixture-cmd.exe /d /s /c ""' + binary + '" '))
                 self.assertNotIn("\n", command)
                 self.assertTrue(os.environ["LANTERN_DESKTOP_COMMAND"].endswith("lantern-app.cmd"))
-                for name in ("CLAUDE.md", "AGENTS.md", "GEMINI.md"):
-                    instructions = (state / "workdir" / name).read_text(encoding="utf-8")
-                    self.assertIn("manager", instructions.lower())
-                    self.assertIn(guidance, instructions)
-                    self.assertIn(str(config.resolve()), instructions)
+                work = state / "workdir"
+                self.assertIn(f"Your Lantern instructions are in {work / 'lantern-instructions.md'}", command)
+                self.assertEqual(list(work.glob("*.md")), [work / "lantern-instructions.md"])
+                instructions = (work / "lantern-instructions.md").read_text(encoding="utf-8")
+                self.assertIn("manager", instructions.lower())
+                self.assertIn(guidance, instructions)
+                self.assertIn(str(config.resolve()), instructions)
 
     def test_windows_reopen_reuses_batch_helper_names(self):
         for suffix in (".cmd", ".bat"):
