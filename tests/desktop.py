@@ -262,19 +262,33 @@ sys.exit(desktop.main())
         for name in ("first", "second"):
             self.assertEqual((redirected / name).read_text(), task)
 
+    def start_inventory(self):
+        binary = self.home / "legacy" / "herdr"
+        binary.parent.mkdir()
+        shim = self.home / "shim"
+        shim.touch()
+        try:
+            binary.symlink_to(shim)
+        except OSError:
+            if os.name != "nt":
+                raise
+        bridge = {"argv": [str(self.home / "herdr"), "terminal", "attach", "pane"]}
+        helper = dict(address="helper", state="live", status=dict(app="pi", state="working"))
+        terminals = [helper, dict(helper, address="box/t7"), dict(helper, address="caller"),
+                     dict(helper, address="box/t8", foreground={"argv": [
+                         str(self.home / "remote" / "herdr"), "terminal", "attach", "pane"]}),
+                     dict(helper, address="bridge", foreground=bridge)]
+        state = self.home / ".local/state/herdr/plugins/aigora.lantern/desktop"
+        state.mkdir(parents=True)
+        (state / "home.json").touch()
+        return str(binary), terminals
+
     def test_start_waits_for_inventory_cpu_and_expiry(self):
         limit = desktop.machine_limit
         self.settings.write_text('{"agents":6,"cpu_percent":50}')
         subprocess.run(self.driver + [sys.executable, "-V"], env=self.env, check=True, timeout=3)
         self.assertFalse(self.queue.exists())
-        binary = str(self.home / "legacy" / "herdr")
-        bridge = {"argv": [str(self.home / "herdr"), "terminal", "attach", "pane"]}
-        helper = dict(address="helper", state="live", status=dict(app="pi", state="working"))
-        terminals = [helper, dict(helper, address="remote", machine="other"), dict(helper, address="caller"),
-                     dict(helper, address="bridge", foreground=bridge)]
-        state = self.home / ".local/state/herdr/plugins/aigora.lantern/desktop"
-        state.mkdir(parents=True)
-        (state / "home.json").touch()
+        binary, terminals = self.start_inventory()
         now = [0]
         reasons = []
 
@@ -295,13 +309,17 @@ sys.exit(desktop.main())
         with patch.object(limit, "account_home", return_value=self.home), patch.object(limit, "time", clock), \
                 patch.dict(os.environ, HC_TERMINAL_ID="caller", HOME=str(self.home / "other")), \
                 patch.object(desktop, "HC", sys.executable), \
-                patch.object(desktop, "core_calls", side_effect=[RuntimeError(), *[[dict(terminals=terminals)]] * 3]), \
-                patch.object(limit, "herdr_list", side_effect=inventory), \
+                patch.object(desktop, "core_calls", side_effect=[[dict(terminals=terminals)], RuntimeError(),
+                                                                 *[[dict(terminals=terminals)]] * 3]), \
+                patch.object(limit, "herdr_list", side_effect=inventory) as queries, \
                 patch.object(limit, "counters", side_effect=[(0, 0), (50, 100), (150, 200), (250, 300),
                                                             (350, 400), (450, 500)]):
             os.environ.pop("LANTERN_DESKTOP_STATE_DIR", None)
+            with self.subTest(source="desktop"):
+                self.assertEqual(limit.working_agents(""), {"caller", "helper", "one", "two", "p"})
             for pane in ("a", "b"):
                 limit.run(["--herdr", binary, "--pane", pane], "start")
+            self.assertEqual({call.args[0] for call in queries.call_args_list}, {binary, str(self.home / "herdr")})
         self.assertIn("6 of 6", reasons[-2])
         self.assertEqual(now[0], 67)
         self.assertIn("can't count", reasons[2])

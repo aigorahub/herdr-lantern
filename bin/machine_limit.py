@@ -132,15 +132,13 @@ def working_agents(binary: str) -> set[str]:
         if not isinstance(terminals, list):
             raise ValueError("Invalid terminal list")
         for terminal in terminals:
-            if terminal["state"] != "live" or terminal.get("machine"):
+            if terminal["state"] != "live" or "/" in (address := desktop.inventory_id(terminal, "address")):
                 continue
             status = terminal.get("status") or {}
             if bridge := desktop.bridge(terminal):
-                binaries.add(os.path.realpath(bridge[0]))
+                binaries.add(bridge[0])
             elif status.get("app") and status.get("state") == "working":
-                working.add(desktop.inventory_id(terminal, "address"))
-    if not binary:
-        working.discard(os.getenv("HC_TERMINAL_ID"))
+                working.add(address)
     for server in binaries:
         for row in herdr_list(server, "agent", 5):
             status = row["agent_status"]
@@ -286,7 +284,7 @@ def run(args: list[str], command="run") -> int:
     limit = "agents" if command == "start" else "slots"
     if command == "start" and len(args) == 4 and args[::2] == ["--herdr", "--pane"]:
         if limit in (limits := settings()):
-            wait_for_slot([], limits, limit, os.path.realpath(args[1]), args[3])
+            wait_for_slot([], limits, limit, args[1], args[3])
         return 0
     if len(args) < 2 or args[0] != "--":
         raise ValueError(f"Usage: lantern-app {command} -- COMMAND [ARG...]")
