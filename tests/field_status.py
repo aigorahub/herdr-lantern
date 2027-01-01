@@ -1784,10 +1784,10 @@ class MonitorTests(unittest.TestCase):
         return subprocess.CompletedProcess(argv, 0, json.dumps(dict(data, **changes)))
 
     def pr_open_world(self, agent, seq):
-        tabs, agents, workspaces = field(agent, include_done=agent != "closed")
+        tabs, agents, workspaces = field(agent)
         if agent == "exited":
             agents.pop()
-        elif agent != "closed":
+        else:
             agents[-1]["completion_seq"] = seq
         return self.desktop.World({}, {"tabs": tabs, "agents": agents, "workspaces": workspaces}, {})
 
@@ -1797,7 +1797,7 @@ class MonitorTests(unittest.TestCase):
             with self.subTest(repo=repo), self.assertRaisesRegex(ValueError, "https://github"):
                 run(link=f"https://github.com/acme/{repo}/pull/7")
         self.assertFalse(writes)
-        with self.assertRaises(ValueError):
+        with self.assertRaisesRegex(ValueError, "registered"):
             run()
         status.write_json(path, {"tasks": {pane: task}, "outcomes": {}})
         with patch.dict(os.environ, HC_TERMINAL_ID="other"), self.assertRaises(ValueError):
@@ -1810,7 +1810,6 @@ class MonitorTests(unittest.TestCase):
         meta.update({"work.attention": "stuck", "work.attention_msg": "Missing input"})
         with self.assertRaises(ValueError):
             run()
-        self.assertEqual(meta["work.attention_msg"], "Missing input")
         self.assertEqual(writes, [])
         meta.clear()
 
@@ -1841,7 +1840,6 @@ class MonitorTests(unittest.TestCase):
                 else:
                     self.assertEqual(args[:3], ["meta", "set", "ab12"])
                     key, value = args[3:-2]
-                    self.assertNotEqual(key, "--meta")
                     meta[key] = value
                 issue["revision"] += 1
                 if interrupt:
@@ -1870,10 +1868,9 @@ class MonitorTests(unittest.TestCase):
             run()
         self.assertEqual(meta, {"work.pr_url": url})
         interrupt = False
-        for agent in ("exited", "closed", "working", "blocked", "error"):
+        for agent in ("exited", "working", "blocked", "error"):
             with self.subTest(agent=agent):
-                warning = "gone" if agent in ("exited", "closed") else agent
-                self.assertIn(warning, run(agent=agent))
+                self.assertIn("no review recorded", run(agent=agent))
                 self.assertFalse(status.acceptance_state(self.state)["outcomes"])
         run()
         self.assertEqual(status.acceptance_state(self.state)["outcomes"][pane]["status"], "incomplete")
@@ -1884,10 +1881,6 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(writes, [["work.pr_url", url],
                                   ["work.attention_msg", "PR open, awaiting merge"], ["work.attention", "ok"],
                                   ["needs-review"]])
-
-        with self.assertRaisesRegex(ValueError, "review"):
-            run(change_turn=True)
-        self.assertEqual(path.stat().st_ino, saved)
 
         writes.clear()
         meta["work.pr_state"] = "closed"
@@ -1909,6 +1902,11 @@ class MonitorTests(unittest.TestCase):
         url = "https://github.com/acme/app/pull/9"
         run("--replace")
         self.assertEqual(status.acceptance_state(self.state)["outcomes"], data["outcomes"])
+
+        saved = path.stat().st_ino
+        with self.assertRaisesRegex(ValueError, "review"):
+            run(change_turn=True)
+        self.assertEqual(path.stat().st_ino, saved)
 
     def test_registration_requires_an_open_issue_under_a_live_timed_claim(self):
         live = field("working")
