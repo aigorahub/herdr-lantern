@@ -4040,6 +4040,58 @@ class ReapTests(unittest.TestCase):
                 self.assertTrue(any(line.startswith(f"skipped {pane} ") and line.endswith(f": {reason}")
                                     for line in lines), output)
 
+    def test_reap_requires_the_reviewed_kata_close_at_preview_and_confirmation(self):
+        import kata_runtime
+
+        pane = self.eligible[0]
+        accepted = dict(uid="issue", short_id="k3x9", status="closed", closed_reason="done",
+                        closed_at="2026-09-24T16:00:00Z")
+        for case, change, reason in (
+            ("unchanged", {}, ""),
+            ("before preview", {"status": "open"}, "Reopened in Kata"),
+            ("after preview", {"status": "open"}, "Reopened in Kata"),
+            ("new close", {"closed_at": "2026-09-24T16:01:00Z"}, "Could not verify close"),
+            ("timeout", {}, "Could not verify close"),
+        ):
+            with self.subTest(case=case):
+                run, _, _, closed = self.legacy(self.eligible)
+                state = closed.parent / "state"
+                saved = state / "field-status-outcomes.json"
+                data = status.acceptance_state(state)
+                task = data["tasks"][pane]
+                task.update(id="k3x9", project="sample", project_uid="p", issue_uid="issue")
+                row = status.read_json(state / "field-status-rows.json", {})["rows"][0]
+                data["outcomes"][pane].update(token=status.outcome_token(row, task),
+                                              closed_at=NOW.isoformat(), evidence="test:make check")
+                status.write_json(saved, data)
+                before = saved.read_bytes()
+
+                def reap(issue, *args):
+                    replies = [dict(kata_api_version=1, ok=True, selected=dict(state="ready", kind="local")),
+                               dict(kata_api_version=1, project=dict(active=True, name="sample", uid="p")),
+                               dict(kata_api_version=1, issue=issue,
+                                    close_evidence=[dict(type="test", command="make check")])]
+                    if args and case == "timeout":
+                        replies[-1] = subprocess.TimeoutExpired("kata", 1)
+                    with patch.object(kata_runtime.Kata, "request", side_effect=replies):
+                        reply = run("reap", *args, in_process=True)
+                    self.assertEqual(reply.returncode, 0, reply.stderr)
+                    return reply.stdout
+
+                if case == "before preview":
+                    output = reap(dict(accepted, **change))
+                else:
+                    self.assertIn("would close w1:p1 ", reap(accepted))
+                    output = reap(dict(accepted, **change), "--yes")
+                if reason:
+                    self.assertIn(reason, output)
+                    self.assertIn("nothing to close", output)
+                    self.assertNotIn("would close", output)
+                    self.assertEqual(closed.read_bytes(), b"")
+                    self.assertEqual(saved.read_bytes(), before)
+                else:
+                    self.assertEqual(closed.read_text(encoding="utf-8").splitlines(), [pane])
+
     def test_reap_dry_run_closes_nothing(self):
         run, _, _, closed = self.legacy(self.eligible, *(case[:3] for case in self.protected))
         reply = run("reap")
