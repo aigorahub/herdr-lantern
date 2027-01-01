@@ -160,10 +160,10 @@ def wait_for_slot(argv: list[str] | str, limits: dict) -> subprocess.Popen | Non
             if any(item["id"] == inherited for item in queue["running"]):
                 entry["id"] = inherited
                 queue["running"].append(entry)
-                write_json(path, queue)
-                return None
+                reason = ""
+            else:
+                reason = admit(queue, entry, limits)
             child = None
-            reason = admit(queue, entry, limits)
             if not reason:
                 os.environ["LANTERN_LIMIT_SLOT"] = entry["id"]
                 if os.name == "nt":
