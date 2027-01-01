@@ -1612,6 +1612,18 @@ print(data)
         with patch.object(usage.time, "time", return_value=time.time() + 61):
             self.assertIn("vibepulse_spend", self.collect())
 
+        moved = self.helper.rename(self.root / "moved")
+        with patch.object(usage.time, "time", return_value=time.time() + 122):
+            self.collect()
+        self.localtime.return_value = Path("/var/db/timezone/zoneinfo/America/Lima")
+        output = usage.render(usage.cached_snapshot(self.shared, self.server), now=self.now)
+        self.assertIn("Helper missing or invalid.", output)
+        self.assertNotIn("No current spend saved.", output)
+
+        moved.rename(self.helper)
+        with patch.object(usage.time, "time", return_value=time.time() + 183):
+            self.assertNotIn("Helper missing or invalid.", usage.render(self.collect(), now=self.now))
+
     def test_spend_without_tabs_distinguishes_zero_unknown_and_midnight(self):
         self.spend["agents"].append(dict(id="tiny", label="Small amount", cost=.004, observedAt=self.now))
         field.write_json(self.root / "spend", self.spend)
