@@ -954,10 +954,14 @@ class DesktopTests(unittest.TestCase):
                          "PR: " + url, "blocked by tools#mine", "2/3 children closed", "needs your decision"):
                 self.assertIn(part, output)
             page["total"] = 40
+            issues[6]["metadata"]["scheduled_on"] = "2027-01-08T09:00[America/New_York]"
             del issues[2]["metadata"]["work.pr_state"]
             del issues[7]["metadata"]["work.pr_url"]
             output = self.kata("recover")
             self.assertIn("9 open assignments shown, more in Kata", output)
+            stuck = output.split("jams  Ship")[1].split("late  Retry")[0]
+            self.assertIn("  next check: 2027-01-08T09:00[America/New_York]", stuck)
+            self.assertEqual(output.count("next check:"), 1)
             self.assertIn("check the PR", output.split("gone  Fix parser")[1].split("wait  Wait")[0])
             retry = output.split("late  Retry")[1].split("free  Free")[0]
             self.assertIn("check the previous agent", retry)

@@ -656,6 +656,7 @@ def recover(conf, state):
         label = {"needs-human": "needs you", "stuck": "blocked"}.get(signal, "remains")
         reason = remaining_work(meta, None, fallback="no reason recorded" if label != "remains" else "")
         details = ((label, reason), ("PR", pr_url),
+                   ("next check", field.kata_text(meta.get("scheduled_on"))),
                    ("PR state", field.kata_text(meta.get("work.pr_state"))), ("next", step))
         rows.extend(f"  {name}: {text}" for name, text in details if text)
     return rows

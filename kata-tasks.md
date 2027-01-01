@@ -131,3 +131,42 @@ in `re`, inspect `kata show REF --thread C`. To reply, run
 To clear without replying, use `kata notify REF --to A --clear --if-from
 SENDER --json` with the exact `from` actor. The guard can still match a
 new request from that actor. If `changed` is false, refresh and report it.
+
+## Wait for a merge
+
+Offer "Wait for merge until <day>" only when the agent's latest turn has
+stopped, step 6's link, label and incomplete outcome are saved, step 4's check
+passes and you just read the PR as open, not a draft, with only the merge left.
+A link alone proves nothing. If a check fails or can't be read, don't offer.
+Agree an exact future time and zone. If another `scheduled_on` is set, even in
+the past, show it and stop unless the user picks a new date. Also stop if
+attention is `needs-human`, or `stuck` for another reason.
+
+Guard every write here, retries and the clear included, as in step 5. First
+`scheduled_on` and `work.attention` must each be unchanged since the user agreed
+or be what this chat's last write left, even cleared. Otherwise show them and
+ask. Set `work.attention` to `stuck`, run
+`kata schedule <ref> "2027-01-08T09:00[America/New_York]" --if-match <revision>`
+with the agreed time, in quotes, then set what remains to "PR open,
+awaiting merge. Check it <date>". Show the issue and require the same UID, open,
+with all three values. Whenever it shows them, don't renew or
+update it, despite step 4, until its reminder or news. Never unassign. Let the
+claim lapse: that is expected, not lost under step 4, so don't stop the agent
+over it. Expiry replaces only `ok` notes, so Kata keeps this `stuck` one. If no
+other work needs the monitor, delete it as in the monitor instructions. Tell
+the user the reminder goes to the Kata inbox of the issue's author, or owner if
+still claimed. Lantern shows only its configured inbox. If a write fails, show
+the issue and report what was and wasn't saved. If the claim is live, write only
+what is missing. If lost, write nothing more.
+
+On the reminder or news, read the PR first. The date alone never justifies a
+claim or close. Before writing, show the issue and require the same UID, open.
+Step 4 covers this chat's live claim. Leave any other alone. With none live,
+claim as in step 2 only just before a case's first write. Take the first fit:
+- Merged: close with step 6 and `pr:<merged URL>`.
+- Closed unmerged or unclear: report it, ask and leave the issue open.
+- Changes requested: report it, offer no wait. If the user asks to resume, run
+  `kata schedule <ref> - --if-match <revision>`, set what remains, then
+  attention to `ok`.
+- Still open: if the offer's checks pass (step 4's only with a live claim), ask
+  for a new date, claim if needed and repeat the writes. If not, say why.
