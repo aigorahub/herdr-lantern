@@ -102,7 +102,7 @@ sys.exit(0 if fixture['available'] else 3)
         stdout, stderr = StringIO(), StringIO()
         with patch.object(sys, 'argv', ['agent-switch', '--state-dir', str(self.state), '--herdr', str(self.herdr), *args]), redirect_stdout(stdout), redirect_stderr(stderr):
             code = switch.main()
-        output = stdout.getvalue() if code == 0 else stderr.getvalue()
+        output = stdout.getvalue() if code == 0 else stderr.getvalue().removeprefix("lantern: agent start waiting: a CPU reading\n")
         return code, json.loads(output)
 
     def configure_offer(self):
@@ -277,13 +277,37 @@ sys.exit(0 if fixture['available'] else 3)
         self.assertEqual(code, 0, offer)
         self.assertEqual(offer['alternatives'][0]['quota'], 'unavailable')
 
-    def test_catalog_change_requires_a_new_explicit_model_selection(self):
+    def check_waiting_route(self, change, error):
         offer = self.configure_offer()
-        self.change(model='different-model')
-        code, value = self.start(offer)
+        before = len(self.commands())
+        settings = machine_limit.settings_path()
+        switch.field.write_json(settings, dict(agents=1, cpu_percent=50))
+
+        def advance(seconds):
+            if change == 'configure':
+                code, result = self.run_cli('configure', 'codex', '--kind', 'codex', '--model', 'another')
+                self.assertEqual(code, 0, result)
+            else:
+                self.change(**change)
+            switch.field.write_json(settings, dict(slots=1, cpu_percent=50))
+
+        with patch.object(machine_limit, 'counters', return_value=(0, 0)), patch.object(machine_limit, 'time') as clock:
+            clock.time.return_value = 0
+            clock.sleep.side_effect = advance
+            code, value = self.start(offer)
         self.assertNotEqual(code, 0, value)
-        self.assertIn('Resolved route changed', value['error'])
-        self.assertFalse(any(row[:2] == ['tab', 'create'] for row in self.commands()))
+        self.assertIn(error, value['error'])
+        self.assertFalse(any(row[:2] == ['tab', 'create'] for row in self.commands()[before:]))
+        self.change(model='test-model', available=True)
+        self.assertEqual(self.run_cli('configure', 'codex', '--kind', 'codex', '--model', 'test-model')[0], 0)
+        self.assertEqual(self.start(offer)[0], 0)
+
+    def test_catalog_change_requires_a_new_explicit_model_selection(self):
+        for change, error in [('configure', 'unchanged'), ({'model': 'different-model'}, 'Resolved route changed'),
+                              ({'available': False}, 'Provider limit')]:
+            with self.subTest(change=change):
+                self.change(model='test-model', available=True)
+                self.check_waiting_route(change, error)
 
     def test_concurrent_start_does_not_create_another_tab(self):
         offer = self.configure_offer()

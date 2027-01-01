@@ -143,8 +143,6 @@ def main() -> int:
         if not lock.acquire():
             raise ValueError("Another provider switch command is active; retry after it completes")
         config_path = state / "switch-routes.json"
-        config = field.read_json(config_path, {"routes": {}})
-        routes = config["routes"]
         if args.action == "configure":
             if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", args.name):
                 raise ValueError("Route name must contain letters, digits, underscores or hyphens")
@@ -152,7 +150,8 @@ def main() -> int:
             resolved, availability = resolve(route)
             if not availability.get("available"):
                 raise ValueError(availability.get("reason", "Route is unavailable"))
-            routes[args.name] = route
+            config = field.read_json(config_path, {"routes": {}})
+            config["routes"][args.name] = route
             field.write_json(config_path, config)
             print(json.dumps({"route": args.name, "model": resolved["model"]}))
             return 0
@@ -161,6 +160,7 @@ def main() -> int:
         source = identity(agent, tab, workspace)
         offer_path = state / ("switch-" + hashlib.sha256(args.pane.encode()).hexdigest() + ".json")
         if args.action == "offer":
+            routes = field.read_json(config_path, {"routes": {}})["routes"]
             alternatives = []
             for name, route in routes.items():
                 entry = {"route": name, **route, "quota": "unknown"}
@@ -189,19 +189,9 @@ def main() -> int:
             return offered
 
         offered = read_offer()
-        route = routes.get(args.route)
-        if not route or offered.get("routes", {}).get(args.route) != route:
-            raise ValueError("Choose an unchanged configured route from this offer")
         context = args.context_file.read_bytes().decode("utf-8")
         if not context.strip() or len(context) > 48000:
             raise ValueError("Task context must contain 1-48000 characters")
-        resolved, availability = resolve(route)
-        if not availability.get("available"):
-            raise ValueError(availability.get("reason", "Selected route is unavailable"))
-        selected = next((item for item in offered.get("alternatives", [])
-                         if item.get("route") == args.route), {})
-        if selected.get("resolved") != resolved:
-            raise ValueError("Resolved route changed; inspect a new offer before selecting a model")
         cwd = source["cwd"]
         if not source["agent_session"] and not (source["terminal_id"] and
                 (source["completion_seq"] is not None or source["state_change_seq"] is not None)):
@@ -215,6 +205,16 @@ def main() -> int:
             while not lock.acquire():
                 time.sleep(0.05)
             offered = read_offer()
+        route = field.read_json(config_path, {"routes": {}})["routes"].get(args.route)
+        if not route or offered.get("routes", {}).get(args.route) != route:
+            raise ValueError("Choose an unchanged configured route from this offer")
+        resolved, availability = resolve(route)
+        if not availability.get("available"):
+            raise ValueError(availability.get("reason", "Selected route is unavailable"))
+        selected = next((item for item in offered.get("alternatives", [])
+                         if item.get("route") == args.route), {})
+        if selected.get("resolved") != resolved:
+            raise ValueError("Resolved route changed; inspect a new offer before selecting a model")
         # The source may have resumed while waiting for a place or loading the catalog.
         if identity(*target(binary, args.pane)) != source:
             raise ValueError("Source session changed; inspect the source limit again")
