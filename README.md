@@ -135,7 +135,20 @@ The checkout must stay available while its desktop sessions run.
 
 Field Status and Plan Usage include the agents whose panes sit in a tab of a
 local space. Plan Usage also counts a sub-agent parked outside any tab under
-its parent's tab; Field Status doesn't show it.
+its parent's tab. On desktop, Field Status and `pending` list helpers under
+their stopped lead using hc parent links. A helper that is working or
+waiting for input holds Complete until it stops. Check helpers with unclear
+status or missing parents before closing the assignment.
+
+Both views flag direct helpers with no recorded finish and show their latest
+activity. Without AgentsView there is no line. If it's installed but
+unreachable, requires sign-in or uses a public address, the line says it
+couldn't check. Complete checks again, but these helpers never hold Complete.
+Cleanup skips a completed lead with a flagged helper, so if that helper
+crashed, close the lead's tab yourself. This covers Claude leads matched by
+process ID, Codex resumed by UUID and bridged Claude or Codex leads with a
+session ID. Fresh Codex sessions and other tools aren't covered. Field Status
+updates this check once a minute.
 
 These tools are part of the legacy plugin workflow and aren't supported for
 native desktop sessions: `hsh` (including `hsh morning` and `hsh evening`),

@@ -107,11 +107,12 @@ def decode_setting(value: bytes) -> str:
         return value.decode(locale.getpreferredencoding(False))
 
 
-def run(argv: list[str], timeout: float = 15, *, config_output=False) -> str:
+def run(argv: list[str], timeout: float = 15, *, config_output=False, **options) -> str:
     protocol = argv[0] in (APP, HC) or argv[1:] == ["api", "snapshot"] or argv[1:3] == ["get", "--json"]
+    protocol = protocol or argv[1:] == ["agents", "--json"] or argv[1:3] == ["session", "get"]
     encoding = "utf-8" if protocol and not config_output else None
     result = subprocess.run(native_command(argv), capture_output=True, text=not config_output, encoding=encoding,
-                            timeout=timeout, check=False)
+                            timeout=timeout, check=False, **options)
     output = (result.stderr or result.stdout) if result.returncode else result.stdout
     if config_output:
         output = "\0".join(map(decode_setting, output.split(b"\0")))
@@ -288,18 +289,6 @@ def read_world(seconds: float = READ_SECONDS) -> World:
     return boundary_errors(read)
 
 
-def sub_agent_parent_tab(address: str, parent: object, terminals: dict[str, dict],
-                         pane_tabs: dict[str, tuple[str, str]]) -> tuple[str, str] | None:
-    visited = {address}
-    while isinstance(parent, str) and parent and "/" not in parent and parent not in visited:
-        if parent in pane_tabs:
-            return pane_tabs[parent]
-        visited.add(parent)
-        terminal = terminals.get(parent)
-        parent = terminal.get("parent") if isinstance(terminal, dict) else None
-    return None
-
-
 def sub_agent_rows(terminals: dict[str, dict], pane_tabs: dict[str, tuple[str, str]]) -> list[dict]:
     rows = []
     for address, terminal in terminals.items():
@@ -317,8 +306,8 @@ def sub_agent_rows(terminals: dict[str, dict], pane_tabs: dict[str, tuple[str, s
         except (AttributeError, KeyError, TypeError, ValueError):
             # Malformed foreground metadata on a parked terminal cannot invalidate pane rows.
             continue
-        parent = terminal.get("parent")
-        attribution = sub_agent_parent_tab(address, parent, terminals, pane_tabs)
+        attribution = next((pane_tabs[parent] for parent in field.ancestors(address, terminals)
+                            if parent in pane_tabs), None)
         if attribution is None:
             continue
         tab_id, workspace_id = attribution
@@ -333,7 +322,7 @@ def sub_agent_rows(terminals: dict[str, dict], pane_tabs: dict[str, tuple[str, s
             "name": terminal.get("name"),
             "state_change_seq": terminal.get("status_ms"),
             "sub_agent": True,
-            "parent": parent,
+            "parent": terminal.get("parent"),
         })
     return rows
 

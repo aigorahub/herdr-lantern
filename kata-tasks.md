@@ -63,13 +63,18 @@ fails, report it and start nothing. A local work key never starts work.
    agent, claim or evidence is a child issue.
 6. For an open PR add `kata label add <ref> needs-review`, set what remains
    to "PR open, awaiting merge" and record incomplete. Keep the turn token
-   for later review. Only Complete closes an assignment issue. After verification run
+   for later review. Only Complete closes an assignment issue.
+   Run `refresh` right before closing. Wait if this assignment has a helper
+   still working or waiting. Check unclear states, links and helpers with
+   no recorded finish. Once verified run
    `kata close <ref> --done -m "<change and verification, 40+ characters>"
    --if-match <revision> --idempotency-key <ref>-done --evidence "<proof>"`.
    Choose one safe string from `commit:<sha>`, `pr:<merged URL>` or
    `test:<command only>`.
    After an uncertain close retry only the identical keyed request or defer.
    Only after Kata accepts, use that exact proof for local `outcome --evidence`.
+   If a helper holds Complete after close, stop nothing, skip the step 7 note
+   and retry Complete when it stops.
    Lantern checks for a done close newer than registration and any previously
    accepted close for this issue on any pane. The issue must still carry
    the lantern-task label. The proof you give Lantern must exactly match one of

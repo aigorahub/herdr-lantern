@@ -34,6 +34,7 @@ RESET = "\x1b[0m"
 ORDER = {"working": 0, "blocked": 1, "error": 1, "done": 2, "idle": 3, "unknown": 4}
 # An agent in one of these states has stopped its turn and awaits review.
 STOPPED = ("done", "idle", "blocked", "error")
+REVIEW_SECTIONS = ("VERIFICATION PENDING", "NOT COMPLETE")
 LOAD_WARN_DEFAULT = 2.0
 DONE_WARN_DEFAULT = 20.0
 AGENT_PROGRAMS = {
@@ -56,6 +57,7 @@ class Field(NamedTuple):
     home_pane_id: str
     home_terminal: str
     world: World | None
+    unlinked: tuple[str, ...] = ()
 
 
 def clean(value: object, limit: int | None = 90) -> str:
@@ -363,9 +365,32 @@ def apply_outcomes(rows: list[dict], data: dict) -> None:
             row["outcome"] = outcome
 
 
+def helper_label(addresses):
+    return f"{len(addresses)} helper{'s' if len(addresses) != 1 else ''}"
+
+
+def helper_text(row):
+    helpers = row.get("helpers", {})
+    parts = []
+    if working := helpers.get("working"):
+        parts.append(f"{helper_label(working)} still working or waiting ({', '.join(working)})")
+    if unclear := helpers.get("unclear"):
+        parts.append(f"Check {helper_label(unclear)}, state unclear ({', '.join(unclear)})")
+    if detail := row.get("tool_helpers"):
+        parts.append(detail)
+    return ". ".join(parts)
+
+
+def unlinked_warning(addresses):
+    verb, pronoun = ("belongs", "it") if len(addresses) == 1 else ("belong", "them")
+    return (f"Can't tell which lead {helper_label(addresses)} {verb} to ({', '.join(addresses)}). "
+            f"Check {pronoun} before closing.")
+
+
 def pending_rows(rows: list[dict], home_pane_id: str = "") -> list[dict]:
     return [{"pane_id": row["pane_id"], "tab_id": row["tab_id"], "task": row.get("task"),
-             "token": row["outcome_token"], "state": row["raw_status"]} for row in rows
+             "token": row["outcome_token"], "state": row["raw_status"],
+             **({"helpers": text} if (text := helper_text(row)) else {})} for row in rows
             if section_for(row, {}, home_pane_id) == "VERIFICATION PENDING"]
 
 
@@ -390,6 +415,9 @@ def record_outcome(row: dict, data: dict, task_id: str, token: str,
         raise ValueError("source cannot identify the stopped turn; keep verification pending")
     if token != outcome_token(row, task):
         raise ValueError("stale outcome token; read pending again")
+    if status == "complete" and row.get("helpers", {}).get("working"):
+        retry = "it stops" if len(row["helpers"]["working"]) == 1 else "they stop"
+        raise ValueError(f"{helper_text(row)}. Complete not recorded; retry when {retry}")
     if not evidence.strip() or not summary.strip():
         raise ValueError("outcome requires evidence and summary")
     previous = data["outcomes"].get(row["pane_id"], {})
@@ -657,8 +685,9 @@ def render(rows: list[dict], note_data: dict, now: datetime, colors: bool = True
             if useful_tab_detail(tab, name):
                 lines.append("  " + fit(tab, width - 2))
             if stopped:
-                lines.extend(textwrap.wrap("  " + done_summary(row, note_data), width=width,
-                                           subsequent_indent="  ", break_long_words=False))
+                for detail in (done_summary(row, note_data), helper_text(row)):
+                    lines.extend(textwrap.wrap("  " + detail, width=width,
+                                               subsequent_indent="  ", break_long_words=False))
         lines.append("")
     return "\n".join(lines) + "\n"
 
@@ -1072,12 +1101,6 @@ class ScheduleFeed(MinuteFeed):
         super().start()
 
 
-def refresh(state_dir: Path, binary: str, timeout: float, now: datetime, colors: bool,
-            schedules: list[str] | None = None, alerts=(), tasks: bool = False, project=None, inbox=None) -> str:
-    with state_lock(state_dir):
-        return refresh_locked(state_dir, binary, timeout, now, colors, schedules, alerts, tasks, project, inbox)
-
-
 def live_field(state_dir: Path, binary: str, timeout: float, now: datetime) -> Field:
     import desktop
 
@@ -1127,18 +1150,108 @@ def live_field(state_dir: Path, binary: str, timeout: float, now: datetime) -> F
     home_pane_id = clean(read_json(state_dir / "views.json", {}).get("home_pane_id"))
     if previous.get("rows") != rows:
         write_json(path, {"schema": 1, "rows": rows})
-    return Field(rows, agents, home_pane_id, home_terminal, world)
+    unlinked = attach_helpers(rows, world) if world else ()
+    return Field(rows, agents, home_pane_id, home_terminal, world, unlinked)
 
 
-def refresh_locked(state_dir: Path, binary: str, timeout: float, now: datetime, colors: bool,
-                   schedules: list[str] | None = None, alerts=(), tasks: bool = False, project=None, inbox=None) -> str:
-    note_data = notes(state_dir)
-    field = live_field(state_dir, binary, timeout, now)
+class HelperFeed(MinuteFeed):
+    def lookup(self, leads, timeout):
+        if self.worker is None or not self.worker.is_alive():
+            self.leads, self.timeout = leads, timeout
+        return self.poll() or {}
+
+    def update(self):
+        import tool_helpers
+        self.rows = tool_helpers.read(self.leads, self.timeout)
+        self.next_read = self.now() + 60
+
+
+def attach_tool_helpers(field, timeout, feed=None, sections=REVIEW_SECTIONS):
+    if not field.world:
+        return
+    agents = {a.get("terminal_id"): a for a in field.agents if a.get("agent") in ("claude", "codex")}
+    leads = {(address, row["outcome_token"]): (agents[address], field.world.terminals[address])
+             for section in sections for row in field.rows if (address := row["terminal_id"]) in agents
+             and address in field.world.terminals and section_for(row, {}, field.home_pane_id) == section}
+    if not leads:
+        return
+    import tool_helpers
+    details = feed.lookup(leads, timeout) if feed else tool_helpers.read(leads, timeout)
+    for row in field.rows:
+        if detail := details.get((row["terminal_id"], row["outcome_token"])):
+            # Cleanup skips a lead with an unfinished helper, but a failed check is only a hint.
+            if sections == ("DONE",) and detail.startswith("Couldn't check"):
+                row["helper_hint"] = f": {detail}"
+            else:
+                row["tool_helpers"] = detail
+
+
+def refresh(state_dir: Path, binary: str, timeout: float, now: datetime, colors: bool,
+            schedules: list[str] | None = None, alerts=(), tasks: bool = False, project=None, inbox=None, helpers=None) -> str:
+    with state_lock(state_dir):
+        note_data = notes(state_dir)
+        field = live_field(state_dir, binary, timeout, now)
+    attach_tool_helpers(field, timeout, helpers, sections=(*REVIEW_SECTIONS, "DONE"))
     # The viewport clips at the measured width even below render's layout floor.
     columns = shutil.get_terminal_size((88, 24)).columns
+    if field.unlinked and any(section_for(row, note_data, field.home_pane_id) in REVIEW_SECTIONS
+                              for row in field.rows):
+        alerts = [*alerts, unlinked_warning(field.unlinked)]
     return render(field.rows, note_data, now, colors, columns, field.home_pane_id,
                   warning=machine_warning(field.rows, width=columns), schedules=schedules, alerts=alerts, tasks=tasks,
                   project=project, inbox=inbox)
+
+
+def ancestors(address, terminals):
+    visited = {address}
+    parent = terminals[address].get("parent")
+    while (isinstance(parent, str) and parent and parent not in visited
+           and ("/" not in parent or parent in terminals)):
+        yield parent
+        visited.add(parent)
+        terminal = terminals.get(parent)
+        parent = terminal.get("parent") if isinstance(terminal, dict) else None
+
+
+def effective_state(terminal):
+    """hc's word for a terminal: the root status, else a blocked child record."""
+    status, records = terminal.get("status"), terminal.get("records")
+    if isinstance(status, dict):
+        return status.get("state")
+    # A child can block, on a trust dialog say, before the root session reports.
+    blocked = isinstance(records, dict) and any(
+        isinstance(record, dict) and record.get("state") == "blocked" for record in records.values())
+    return "blocked" if blocked else None
+
+
+def attach_helpers(rows, world):
+    agents = {row["terminal_id"]: row for row in rows if row["has_agent"]}
+    programs = set.union(*AGENT_PROGRAMS.values())
+    unlinked = []
+    for address, terminal in world.terminals.items():
+        if terminal.get("state") != "live" or agents.get(address, {}).get("task"):
+            continue
+        state = effective_state(terminal)
+        if not state:
+            foreground = terminal.get("foreground")
+            if not isinstance(foreground, dict) or not (
+                    identities(foreground) & programs or is_codex_launcher(foreground.get("argv"))):
+                continue
+        if state in ("idle", "done"):
+            continue
+        kind = "working" if state in ("working", "blocked") else "unclear"
+        linked = False
+        for parent in ancestors(address, world.terminals):
+            if parent not in world.terminals:
+                if not linked and address not in agents:
+                    unlinked.append(clean(address))
+                break
+            if lead := agents.get(parent):
+                linked = True
+                lead.setdefault("helpers", {}).setdefault(kind, []).append(clean(address))
+                if lead.get("task"):
+                    break
+    return tuple(unlinked)
 
 
 def running_children(terminals: dict[str, dict]) -> dict[str, str]:
@@ -1146,12 +1259,9 @@ def running_children(terminals: dict[str, dict]) -> dict[str, str]:
     for address, terminal in terminals.items():
         if "/" in address or terminal.get("state") != "live":
             continue
-        visited = {address}
-        parent = terminal.get("parent")
-        while isinstance(parent, str) and "/" not in parent and parent in terminals and parent not in visited:
-            children.setdefault(parent, address)
-            visited.add(parent)
-            parent = terminals[parent].get("parent")
+        for parent in ancestors(address, terminals):
+            if parent in terminals:
+                children.setdefault(parent, address)
     return children
 
 
@@ -1207,12 +1317,16 @@ def identities(process: dict) -> set[str]:
             if isinstance(value, str) and value}
 
 
+def is_codex_launcher(argv) -> bool:
+    return (isinstance(argv, list) and len(argv) >= 2 and all(isinstance(arg, str) for arg in argv)
+            and executable(argv[0]) == "node" and os.path.normcase(Path(argv[1]).name) in {"codex", "codex.js"})
+
+
 def codex_launcher_matches(process: dict, processes: list[dict], desktop_pane: bool) -> bool:
     import desktop
 
     argv = process.get("argv")
-    if (not isinstance(argv, list) or len(argv) < 2 or not all(isinstance(arg, str) for arg in argv)
-            or executable(argv[0]) != "node" or os.path.normcase(Path(argv[1]).name) not in {"codex", "codex.js"}):
+    if not is_codex_launcher(argv):
         return False
 
     def native_codex(args: list[str]) -> bool:
@@ -1359,6 +1473,8 @@ def reap(state_dir: Path, binary: str, timeout: float, panes: list[str], yes: bo
     with state_lock(state_dir):
         field = live_field(state_dir, binary, timeout, datetime.now(timezone.utc))
         plan = reap_plan(field, notes(state_dir)["keep"])
+    candidates = [row for row, verdict, _ in plan if verdict == "close"]
+    attach_tool_helpers(field._replace(rows=candidates), timeout, sections=("DONE",))
     warning = machine_warning(field.rows)
     if warning:
         print(warning)
@@ -1373,25 +1489,26 @@ def reap(state_dir: Path, binary: str, timeout: float, panes: list[str], yes: bo
         pane = row["pane_id"]
         listed_panes.add(pane)
         label = f'{pane} {row["agent"]}'
-        if verdict == "skip":
+        if verdict == "skip" or (reason := row.get("tool_helpers")):
             print(f"skipped {pane if pane in requested else label}: {reason}")
         elif not yes or (requested and pane not in requested):
-            hint = checkout_hint(row["cwd"], timeout, hints)
-            print(f"would close {label}{hint}")
+            print(f"would close {label}{row.get('helper_hint', '')}{checkout_hint(row['cwd'], timeout, hints)}")
         else:
+            row.pop("helper_hint", None)  # Drop the first read's hint, which the recheck below replaces.
+            attach_tool_helpers(field._replace(rows=[row]), timeout, sections=("DONE",))
             with state_lock(state_dir):
                 try:
-                    reason = reap_candidate(state_dir, binary, timeout, row)
+                    reason = row.get("tool_helpers") or reap_candidate(state_dir, binary, timeout, row)
                 except (RuntimeError, OSError, ValueError, KeyError, TypeError, IndexError,
                         subprocess.SubprocessError) as exc:
                     print(f"failed {label}: {exc}")
                     failed = True
                 else:
-                    print(f"skipped {label}: {reason}" if reason else f"closed {label}")
+                    print(f"skipped {label}: {reason}" if reason else f"closed {label}{row.get('helper_hint', '')}")
     for pane in requested:
         if pane not in listed_panes:
             print(f"skipped {pane}: not found")
-    if not any(verdict == "close" for _, verdict, _ in plan):
+    if all(row.get("tool_helpers") for row in candidates):
         print("nothing to close")
     return int(failed)
 
@@ -1490,11 +1607,28 @@ def main() -> int:
 
             def current():
                 live = live_field(state_dir, binary, args.timeout, datetime.now(timezone.utc))
-                return live.rows, acceptance_state(state_dir)
+                return live, acceptance_state(state_dir)
 
             def review(rows, data):
                 record_outcome(find_agent(rows, args.pane), data, args.task, args.token,
                                args.status, args.evidence, args.summary)
+
+            completing = args.command == "outcome" and args.status == "complete"
+            if args.command == "pending" or completing:
+                with state_lock(state_dir):
+                    live = live_field(state_dir, binary, args.timeout, datetime.now(timezone.utc))
+            if args.command == "pending":
+                attach_tool_helpers(live, args.timeout, sections=("VERIFICATION PENDING",))
+                pending = pending_rows(live.rows, live.home_pane_id)
+                if pending and live.unlinked:
+                    print(unlinked_warning(live.unlinked), file=sys.stderr)
+                print(json.dumps(pending, sort_keys=True))
+                return 3 if pending else 0
+            if completing:
+                row = find_agent(live.rows, args.pane)
+                attach_tool_helpers(live._replace(rows=[row]), args.timeout)
+                if detail := row.get("tool_helpers"):
+                    print(detail, file=sys.stderr)
 
             path = state_dir / "field-status-outcomes.json"
             project = ""
@@ -1507,12 +1641,8 @@ def main() -> int:
                     task["project"] = bound
                     claim = kata_runtime.register(state_dir, task)
             with state_lock(state_dir):
-                rows, data = current()
-                if args.command == "pending":
-                    home = clean(read_json(state_dir / "views.json", {}).get("home_pane_id"))
-                    pending = pending_rows(rows, home)
-                    print(json.dumps(pending, sort_keys=True))
-                    return 3 if pending else 0
+                live, data = current()
+                rows = live.rows
                 if args.command == "task":
                     find_agent(rows, args.pane)
                     if bound != kata_runtime.task_project(state_dir, binary, task):
@@ -1537,7 +1667,8 @@ def main() -> int:
             proof = data["outcomes"][args.pane]["evidence"]
             closed = kata_runtime.closed_done(project, task, proof, (previous or {}).get("closed_at"))
             with state_lock(state_dir):
-                rows, data = current()
+                live, data = current()
+                rows = live.rows
                 if (project != kata_runtime.task_project(state_dir, binary, task)
                         or previous != data["outcomes"].get(args.pane)):
                     raise ValueError("Project or review changed; verify the task again")
@@ -1558,6 +1689,7 @@ def main() -> int:
             from lantern_views import record_watcher
             record_watcher(state_dir, "field")
             feed = ScheduleFeed(lambda: kata_schedules(state_dir, binary, args.timeout, feed))
+            helpers = HelperFeed(time.monotonic)
             person = None
             if desktop.reads(binary):
                 import decisions
@@ -1581,7 +1713,7 @@ def main() -> int:
                         else:
                             output = refresh(state_dir, binary, args.timeout, now, colors, feed.poll(), feed.alerts,
                                              tasks=feed.runtime, project=feed.projects.poll() if feed.projects else None,
-                                             inbox=feed.inbox.poll() if feed.inbox else None)
+                                             inbox=feed.inbox.poll() if feed.inbox else None, helpers=helpers)
                     except (RuntimeError, ValueError, OSError) as exc:
                         output = f"FIELD STATUS unavailable: {exc}\n"
                     if rendered_decisions:

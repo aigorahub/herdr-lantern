@@ -53,6 +53,44 @@ def done_rows(n):
     return [{"raw_status": "done"} for _ in range(n)]
 
 
+def local_agentsview(test, children):
+    import desktop
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            parent = self.path.split("/")[-2]
+            if self.path != f"/api/v1/sessions/{parent}/children":
+                return self.send_error(404)
+            result = children(parent)
+            if result is None:
+                return self.send_error(503)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps(result).encode())
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, args=(0.01,))
+    thread.start()
+    test.addCleanup(server.server_close)
+    test.addCleanup(thread.join)
+    test.addCleanup(server.shutdown)
+
+    def command(argv):
+        parent = argv[3]
+        test.assertEqual(argv, ["fake-agentsview", "session", "get", parent, "--local", "--json"])
+        url = f"http://127.0.0.1:{server.server_port}/sessions/{parent}"
+        return [sys.executable, "-c", f"print({json.dumps(dict(id=parent, web_url=url))!r})"]
+
+    for mock in (patch.object(desktop, "tool", return_value="fake-agentsview"),
+                 patch.object(desktop, "native_command", side_effect=command)):
+        mock.start()
+        test.addCleanup(mock.stop)
+
+
 class FieldStatusTests(unittest.TestCase):
 
     def test_many_open_finished_agents_warn_at_default_limit(self):
@@ -554,6 +592,281 @@ class FieldStatusTests(unittest.TestCase):
         with patch.object(desktop, "read_world", return_value=world):
             rows = status.rows_for(*status.snapshot(str(desktop.READER), 2))
         self.assertEqual([(row["terminal_id"], row["agent"]) for row in rows], [("t1", "claude")])
+
+    def helper_review(self, helpers, *, claude=False, tasked=True):
+        import desktop
+
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        state = Path(root.name)
+        tabs = [dict(id="tab" + n, name="Agent " + n, terminals=[dict(pane="p" + n, terminal="t" + n)])
+                for n in ("1", "3", "4")]
+        inventory = dict(spaces=[dict(id="w1", name="Local", tabs=tabs)])
+        terminals = {"t" + n: dict(state="live", cwd=str(state), status_ms=1,
+                                   status=dict(app="codex", state="done" if n == "1" else "working"))
+                     for n in ("1", "3", "4")}
+        terminals["t4"]["parent"] = "t1"
+        for address, helper in helpers.items():
+            if address in terminals:
+                terminals[address].update(helper)
+            else:
+                terminals[address] = helper
+        if claude:
+            terminals["t1"]["status"]["app"] = "claude-code"
+            terminals["t1"]["foreground"] = dict(pid=42, name="claude")
+        else:
+            missing = patch.object(desktop, "tool", side_effect=lambda name: name)
+            missing.start()
+            self.addCleanup(missing.stop)
+        tasks = {"p4": dict(id="other")}
+        if tasked:
+            tasks["p1"] = dict(id="lead")
+        status.write_json(state / "field-status-outcomes.json", dict(tasks=tasks, outcomes={}))
+
+        def run(*args, code=0):
+            view = desktop.snapshot(inventory, terminals, {})
+            argv = ["field", "--state-dir", str(state), "--herdr", str(desktop.READER), "--plain", *args]
+            with patch.dict(os.environ, LANTERN_CONFIG_DIR=str(state)), patch.object(sys, "argv", argv), \
+                    patch.object(desktop, "read_world", return_value=desktop.World({}, view, terminals)), \
+                    redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(status.main(), code, err.getvalue())
+            return out.getvalue(), err.getvalue()
+
+        return run
+
+    def inside_review(self, children, stalled=None, disconnects=None, *, profile=None):
+        import desktop
+        import socket
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path != "/mount/api/v1/sessions/parent/children":
+                    return self.send_error(404)
+                if stalled:
+                    stalled.set()
+                    self.connection.settimeout(3)
+                    try:
+                        disconnects.put(self.connection.recv(1))
+                    except socket.timeout:
+                        disconnects.put("server timeout")
+                    return
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps(children).encode())
+
+            def log_message(self, *args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, args=(0.01,))
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}/mount/sessions/parent"
+
+        def command(argv):
+            if argv == ["fake-claude", "agents", "--json"]:
+                sessions = json.dumps([dict(pid=42, sessionId="parent")])
+                if profile:
+                    return [sys.executable, "-c", "import os, sys\n"
+                            f"if os.getenv('CLAUDE_CONFIG_DIR') == {profile!r}: print({sessions!r})\n"
+                            "else: sys.exit(1) if os.getenv('FAKE_LISTING_FAILS') else print('[]')"]
+                return [sys.executable, "-c", f"print({sessions!r})"]
+            self.assertEqual(argv, ["fake-agentsview", "session", "get", "parent", "--local", "--json"])
+            return [sys.executable, "-c", "import os; assert os.environ['AGENTSVIEW_NO_DAEMON']=='1'; "
+                    f"print({json.dumps(dict(id='parent', web_url=url))!r})"]
+
+        for mock in (patch.object(desktop, "tool", side_effect=lambda name: "fake-" + name),
+                     patch.object(desktop, "native_command", side_effect=command)):
+            mock.start()
+            self.addCleanup(mock.stop)
+        return self.helper_review({}, claude=True)
+
+    def test_unfinished_child_warns_without_changing_review(self):
+        child = dict(relationship_type="subagent", termination_status="clean", ended_at="2025-06-01T18:02:00Z")
+        run = self.inside_review([child, dict(child, termination_status="awaiting_user"),
+                                  dict(child, relationship_type="fork")])
+        item, = json.loads(run("pending", code=3)[0])
+        warning = "Check 1 helper inside Claude: no finish recorded, last active Jun 01 14:02 ET"
+        untasked = self.helper_review({}, claude=True, tasked=False)
+        with patch("desktop.tool", side_effect=lambda name: name), patch("desktop.run", side_effect=AssertionError):
+            self.assertNotIn("helpers", json.loads(run("pending", code=3)[0])[0])
+        self.assertEqual(json.loads(untasked("pending", code=3)[0])[0].get("helpers"), warning)
+        self.assertIn(warning, " ".join(untasked("refresh", code=3)[0].split()))
+        self.assertEqual(item.get("helpers"), warning)
+        self.assertIn(warning, " ".join(run("refresh", code=3)[0].split()))
+        child["termination_status"] = "awaiting_user"
+        item.pop("helpers")
+        self.assertEqual(json.loads(run("pending", code=3)[0]), [item])
+        child["termination_status"] = "clean"
+        run("outcome", "p1", "--task", "lead", "--token", item["token"], "--summary", "Waiting",
+            "--evidence", "PR open", "--status", "incomplete")
+        refreshed = run("refresh")[0]
+        self.assertIn("NOT COMPLETE", refreshed)
+        self.assertIn(warning, " ".join(refreshed.split()))
+        with self.subTest("pending skips incomplete leads"), patch("desktop.run", side_effect=AssertionError):
+            run("pending")
+        _, err = run("outcome", "p1", "--task", "lead", "--token", item["token"], "--summary", "Reviewed",
+                     "--evidence", "Tests passed", "--status", "complete")
+        self.assertIn(warning, err)
+        for result, expected in ((child.copy(), warning), ({}, "Couldn't check for helpers inside Claude")):
+            with self.subTest(done=expected):
+                child.clear()
+                child.update(result)
+                refreshed = run("refresh")[0]
+                self.assertIn("DONE", refreshed)
+                self.assertIn(expected, " ".join(refreshed.partition("DONE")[2].split()))
+
+    def test_claude_lead_with_own_config_dir_lists_helper(self):
+        import tool_helpers
+        profile = str(Path.home() / "other-profile")
+        run = self.inside_review([dict(relationship_type="subagent")], profile=profile)
+        with patch("usage_runtime.process_environment", side_effect=lambda pid: {
+                42: {"CLAUDE_CONFIG_DIR": profile}}[pid]):
+            for fails in ("", "1"):
+                with self.subTest(own_listing_fails=fails), patch.dict(os.environ, {"FAKE_LISTING_FAILS": fails}):
+                    item, = json.loads(run("pending", code=3)[0])
+                    self.assertIn("Check 1 helper inside Claude", item.get("helpers", ""))
+        terminal = dict(cwd=str(Path.cwd()), foreground=dict(pid=42))
+        with patch("desktop.run") as program:
+            results = tool_helpers.read({"late": (dict(agent="claude"), terminal)}, 0)
+        program.assert_not_called()
+        self.assertIn("Couldn't check", results["late"])
+
+    def test_lead_children_requests_overlap(self):
+        import tool_helpers
+
+        barrier = threading.Barrier(2, timeout=2)
+
+        def children(parent):
+            try:
+                barrier.wait()
+            except threading.BrokenBarrierError:
+                return None
+            return [dict(relationship_type="subagent")]
+
+        local_agentsview(self, children)
+        leads = {key: (dict(agent="claude", legacy_binary="bridge",
+                            agent_session=dict(kind="id", value=key)), {}) for key in ("first", "second")}
+        results = tool_helpers.read(leads, 5)
+        for key in leads:
+            self.assertIn("Check 1 helper inside Claude", results[key])
+
+    def test_parent_session_requires_exact_pid_bridge_or_resume_id(self):
+        import tool_helpers
+        ident = "12345678-1234-1234-1234-123456789abc"
+        claude = dict(agent="claude")
+        codex = dict(agent="codex")
+        for agent, process, expected in (
+            (claude, dict(pid=42), ident),
+            (claude, dict(pid=43), KeyError),
+            (dict(codex, legacy_binary="bridge", agent_session=dict(kind="id", value=ident)), {}, ident),
+            (dict(claude, legacy_binary="bridge", agent_session=dict(kind="path", value=ident)), {}, None),
+            (codex, dict(argv=["codex", "--dangerously-bypass-approvals-and-sandbox", "resume", ident]), ident),
+            (codex, dict(argv=["codex", "resume", "--cd", "work", ident, "0" * 8 + ident[8:]]), ident),
+            (codex, dict(argv=["codex", "resume", "--last"]), None),
+            (codex, dict(argv=["codex", "please resume " + ident]), None),
+        ):
+            terminal = dict(cwd=str(Path.cwd()), foreground=process)
+            with self.subTest(agent=agent, process=process), ExitStack() as stack:
+                if expected is KeyError:
+                    stack.enter_context(self.assertRaises(KeyError))
+                actual = tool_helpers.parent_session(agent, terminal,
+                         lambda pid: [dict(sessionId="offline"), dict(pid=42, sessionId=ident)])
+                self.assertEqual(actual, expected)
+
+    def test_stalled_children_time_out_without_holding_watch(self):
+        import time
+        from queue import Queue
+        stalled = threading.Event()
+        disconnects = Queue()
+        run = self.inside_review([], stalled, disconnects)
+        self.assertIn("Couldn't check", run("--timeout", "2", "pending", code=3)[0])
+        self.assertEqual(disconnects.get(timeout=5), b"")
+        stalled.clear()
+        feed = status.HelperFeed(time.monotonic)
+        with patch.object(status, "Readout") as readout, patch.object(status, "HelperFeed", return_value=feed), \
+                patch.object(status.ScheduleFeed, "poll", return_value=None), \
+                patch.object(status.ProjectFeed, "poll", return_value=None), \
+                patch.object(status.InboxFeed, "poll", return_value=None):
+            screen = readout.return_value.__enter__.return_value
+            screen.stop.is_set.side_effect = [False, False, True]
+            screen.wait.side_effect = lambda _: stalled.wait(5)
+            run("--timeout", "2", "watch")
+            self.assertTrue(stalled.is_set())
+            self.assertTrue(feed.worker.is_alive())
+            feed.worker.join(5)
+            self.assertFalse(feed.worker.is_alive())
+            stalled.clear()
+            feed.lookup({("t1", "next"): (dict(agent="claude"), dict(cwd=str(Path.cwd()), foreground=dict(pid=42)))}, 1)
+            feed.worker.join(5)
+            self.assertFalse(feed.worker.is_alive())
+            self.assertFalse(stalled.is_set())
+
+    def test_working_helper_holds_complete(self):
+        warning = "1 helper still working or waiting (t2)"
+        working = dict(app="codex", state="working")
+        for reported in (working, dict(state="working"), dict(app="codex", state="blocked"), None):
+            with self.subTest(status=reported):
+                reviewer = dict(state="live", parent="t1", status=reported)
+                if reported is None:  # A child record blocks before the root session first reports.
+                    reviewer.update(records=dict(bad="x", trust=dict(state="blocked")), foreground=dict(name="codex"))
+                run = self.helper_review({"t2": reviewer})
+                item, = json.loads(run("pending", code=3)[0])
+                args = ("outcome", "p1", "--task", "lead", "--token", item["token"],
+                        "--summary", "Reviewed", "--evidence", "Tests passed", "--status")
+                self.assertIn(warning, run(*args, "complete", code=1)[1])
+                self.assertEqual(item.get("helpers"), warning)
+                self.assertIn("  " + warning, run("refresh", code=3)[0])
+                reviewer["status"] = dict(reported or {}, state="idle")
+                pending, = json.loads(run("pending", code=3)[0])
+                self.assertNotIn("helpers", pending)
+                run(*args, "complete")
+                self.assertEqual(json.loads(run("pending")[0]), [])
+
+                if reported == working:
+                    reviewer["status"] = working
+                    run(*args, "incomplete")
+
+        run = self.helper_review({
+            "box/t2": dict(state="live", parent="box/t5", status=working),
+            "box/t5": dict(state="live", parent="t1", status=dict(state="idle")),
+        })
+        item, = json.loads(run("pending", code=3)[0])
+        _, err = run("outcome", "p1", "--task", "lead", "--token", item["token"], "--summary", "Reviewed",
+                     "--evidence", "Tests passed", "--status", "complete", code=1)
+        self.assertIn("1 helper still working or waiting (box/t2)", err)
+
+    def test_unclear_helpers_warn_without_holding_complete(self):
+        for address, helper, warning in (
+            ("t3", dict(parent="gone", status=dict(state="working")),
+             "Can't tell which lead 1 helper belongs to (t3)"),
+            ("t2", dict(parent="gone", foreground=dict(name="codex")),
+             "Can't tell which lead 1 helper belongs to (t2)"),
+            ("t2", dict(parent="t1", foreground=dict(name="node", argv=["node", "/bin/codex.js"])),
+             "Check 1 helper, state unclear (t2)"),
+            ("t2", dict(parent="gone", status=dict(app="codex", state="working")),
+             "Can't tell which lead 1 helper belongs to (t2)"),
+        ):
+            with self.subTest(address=address, helper=helper):
+                run = self.helper_review({address: dict(helper, state="live")})
+                output, err = run("pending", code=3)
+                item, = json.loads(output)
+                if helper["parent"] == "gone":
+                    self.assertNotIn("helpers", item)
+                    self.assertIn(warning, err)
+                else:
+                    self.assertEqual(item["helpers"], warning)
+                self.assertIn(warning, run("refresh", code=3)[0])
+                args = ("outcome", "p1", "--task", "lead", "--token", item["token"],
+                        "--summary", "Checked helper", "--evidence", "Tests passed", "--status")
+                run(*args, "incomplete")
+                self.assertIn(warning, run("refresh")[0])
+                run(*args, "complete")
+                if helper["parent"] == "gone":
+                    self.assertNotIn(warning, run("refresh")[0])
 
     def test_refresh_keeps_notes_and_removes_closed_agent(self):
         with tempfile.TemporaryDirectory() as root:
@@ -2008,7 +2321,7 @@ class MonitorTests(unittest.TestCase):
         def run(*args, code=0):
             argv = ["field", "--state-dir", str(self.state), "--herdr", str(self.desktop.READER), *args]
             with patch.object(sys, "argv", argv), patch.object(self.desktop, "read_world", return_value=world), \
-                    redirect_stderr(io.StringIO()) as err:
+                    patch.object(self.desktop, "tool", side_effect=lambda name: name), redirect_stderr(io.StringIO()) as err:
                 self.assertEqual(status.main(), code, err.getvalue())
                 self.assertNotIn("SECRET", err.getvalue())
 
@@ -2026,6 +2339,9 @@ class MonitorTests(unittest.TestCase):
                 calls.append(argv)
             if reply == "timeout":
                 raise subprocess.TimeoutExpired(argv, 10)
+            if reply == "helper":
+                world.terminals["term3"] = dict(state="live", status=dict(app="codex", state="done"))
+                world.terminals["t5"] = dict(state="live", parent="term3", status=dict(app="codex", state="working"))
             if reply == "replace":
                 register(pane, "k3x9")
             if reply == "review":
@@ -2079,6 +2395,11 @@ class MonitorTests(unittest.TestCase):
             reply = "replace"
             outcome("k3x9")
             self.assertFalse(status.acceptance_state(self.state)["outcomes"])
+            before = status.acceptance_state(self.state)
+            reply = "helper"
+            outcome("k3x9")
+            self.assertEqual(status.acceptance_state(self.state), before)
+            world.terminals["t5"]["status"]["state"] = "idle"
             reply = issue
             outcome("k3x9", code=0)
             self.assertEqual(status.acceptance_state(self.state)["outcomes"][pane]["status"], "complete")
@@ -4147,6 +4468,16 @@ class ReapTests(unittest.TestCase):
         self.assertIn("skipped w1:p1 Sol Reviewer: changed since listing", reply.stdout)
         self.assertEqual(closed.read_text(encoding="utf-8"), "")
 
+    def test_reap_clear_retry_drops_failed_check_hint(self):
+        replies = [None, []]
+        local_agentsview(self, lambda parent: replies.pop(0))
+        reply, closes = self.desktop_reap("retry", ("reap", "--yes"))
+        self.assertEqual(reply.returncode, 0, reply.stderr)
+        self.assertEqual(closes, ["target"])
+        self.assertIn("closed target codex", reply.stdout)
+        self.assertEqual(replies, [])
+        self.assertNotIn("Couldn't check", reply.stdout)
+
     def desktop_reap(self, scenario, command, checkouts=None):
         import desktop
 
@@ -4194,8 +4525,14 @@ class ReapTests(unittest.TestCase):
             closes = []
             inventory_reads = 0
 
-            def external(argv, timeout=15):
+            run_program = desktop.run
+
+            def external(argv, timeout=15, env=None):
                 nonlocal inventory_reads
+                if scenario == "retry" and argv[0] == "fake-agentsview":
+                    return run_program(argv, timeout, env=env)
+                if argv[0] == "fake-agentsview":
+                    return json.dumps(dict(id=argv[3], web_url="http://localhost/sessions/test"))
                 if argv == [desktop.APP, "ls"]:
                     layout = inventory()
                     inventory_reads += 1
@@ -4226,6 +4563,7 @@ class ReapTests(unittest.TestCase):
                 return self.run_cli(argv)
 
             with patch.object(desktop, "reads", return_value=True), patch.object(desktop, "read_world", snapshot), \
+                    patch.object(desktop, "tool", side_effect=lambda name: name) as tool, \
                     patch.object(desktop, "run", external), ExitStack() as processes:
                 if scenario == "wrapper" or scenario.startswith("npm"):
                     child = {"wrapper": "codex", "npm-other": "worker"}.get(scenario, "/opt/vendor/codex")
@@ -4240,6 +4578,15 @@ class ReapTests(unittest.TestCase):
                         desktop, "process_argv", side_effect=lambda pid: child_args if pid == 200 else None))
                 for pane in panes:
                     self.reviewed(run, state, pane, "complete")
+                if scenario == "retry" or scenario.startswith("inside"):
+                    tool.side_effect = lambda name: "fake-" + name
+                    terminals["t1"]["foreground"]["argv"] += ["resume", "12345678-1234-1234-1234-123456789abc"]
+                if scenario.startswith("inside"):
+                    from usage_sources import SourceError
+                    child = [dict(relationship_type="subagent")]
+                    replies = {"inside": [child], "inside-late": [[], child],
+                               "inside-down": [SourceError("Last update failed") for _ in range(2)]}
+                    processes.enter_context(patch("tool_helpers.quota_read", side_effect=replies[scenario]))
                 if scenario == "pending":
                     with patch.object(status.time, "monotonic", side_effect=count(step=0.25)), \
                             patch.object(status.time, "sleep"):
@@ -4293,6 +4640,9 @@ class ReapTests(unittest.TestCase):
     def test_reap_desktop_closes_with_pane_close_and_protects_home_children_and_bridges(self):
         cases = (
             ("direct", 0, ["target"], "closed target "),
+            ("inside", 0, [], "skipped target codex: Check 1 helper inside Codex"),
+            ("inside-late", 0, [], "skipped target codex: Check 1 helper inside Codex"),
+            ("inside-down", 0, ["target"], "closed target codex: Couldn't check for helpers inside Codex"),
             ("wrapper", 0, ["target"], "closed target "),
             ("npm", 0, ["target"], "closed target "),
             ("npm-alone", 0, [], "foreground is not the agent"),
@@ -4308,10 +4658,13 @@ class ReapTests(unittest.TestCase):
         )
         for scenario, code, expected_closes, phrase in cases:
             with self.subTest(scenario=scenario):
-                reply, closes = self.desktop_reap(scenario, ("reap", "--yes"))
+                reply, closes = self.desktop_reap(scenario, ("reap",) if scenario == "inside" else ("reap", "--yes"))
                 self.assertEqual(reply.returncode, code, reply.stderr)
                 self.assertEqual(closes, expected_closes)
                 self.assertIn(phrase, reply.stdout)
+                if scenario == "inside-down":
+                    preview, _ = self.desktop_reap(scenario, ("reap",))
+                    self.assertIn("would close target codex: Couldn't check for helpers inside Codex", preview.stdout)
                 for pane, reason in (("parent", "running child t6"), ("bridge", "bridged legacy pane"),
                                      ("home", "Lantern home"), ("other-home", "Lantern home")):
                     self.assertTrue(any(line.startswith(f"skipped {pane} ") and line.endswith(f": {reason}")
