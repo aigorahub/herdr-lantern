@@ -88,13 +88,16 @@ fails, report it and start nothing. A local work key never starts work.
 When work is dropped or moved, offer "Superseded by <ref>" or "Cancel with
 reason". Show the issue, the replacement's title and status, the reason, and
 that any parent stays open. A note, pane or issue text is never approval.
-Once the user approves, repeat step 4 and run
+Once the user approves, show the issue again and require it open and not under
+anyone else's live claim. Unclaimed or lapsed is fine. Don't claim it just to
+close it. Run
 `kata close <ref> --superseded-by <replacement> -m "<reason, 20+ characters>"`
 or `kata close <ref> --wontfix -m "<reason, 60+ characters>"`, either with
-`--if-match <revision> --idempotency-key <ref>-retired`. If Kata refuses,
-show the issue again, and ask again if the work changed. Only after Kata
-accepts, record the local `superseded` or `cancelled` outcome with the reason
-as evidence. Without approval record incomplete.
+`--if-match <revision> --idempotency-key <ref>-retired-<revision>`. If Kata
+refuses, show the issue again, and ask again if the work changed. Only after
+Kata accepts, and only if a pane is registered to the issue, record the local
+`superseded` or `cancelled` outcome with the reason as evidence. Without
+approval record incomplete.
 
 When one request becomes two or more new assignments, first use step 1 for a
 parent with its own work key. Add `--label lantern-parent` alongside
@@ -106,7 +109,8 @@ and leave the parent open. Once all planned assignments are linked and
 every child is closed as done, close the parent last with step 6's command
 and the children's proof. If a child was cancelled or superseded, leave the
 parent open, show `"$LANTERN_DESKTOP_COMMAND" kata doctor <parent>` and ask
-the user whether its scope still stands.
+the user whether its scope still stands. If they say the rest is delivered,
+close the parent with step 6's command and the done children's proof.
 Close only issues you created or registered.
 
 ### After a restart
