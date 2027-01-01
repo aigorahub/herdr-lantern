@@ -6,6 +6,9 @@ All notable changes to Lantern, by Elves are documented here.
 
 ### Added
 
+- Set `agents` in `limits.json` to queue local agent starts and resumes by
+  working agent count and CPU use. Field Status shows why a start is waiting.
+
 - `lantern-app run -- <command>` can queue one user account's builds, tests and
   linters by the slot count and CPU limit in `limits.json`. Off by default.
 

@@ -1765,11 +1765,23 @@ fi
 
 unset LANTERN_LAUNCH_GUARD LANTERN_LOAD_WARN
 fake_start=$(mktemp -d)
+(
+export HOME="$fake_start" USERPROFILE="$(helper_native_path "$fake_start")"
+unset LANTERN_START_PLACE LANTERN_DESKTOP_STATE_DIR HC_TERMINAL_ID HERDR_PANE_ID
 cat >"$fake_start/herdr" <<'EOF'
 #!/bin/sh
 case "$1 $2" in
+"tab list") printf '%s\n' '{"result":{"tabs":[{"tab_id":"t"}]}}'; exit 0 ;;
+"agent list")
+    if [ -f "$HOME/polled" ]; then
+        printf '%s\n' '{"result":{"agents":[{"tab_id":"t","pane_id":"caller","agent_status":"working"}]}}'
+    else
+        touch "$HOME/polled"
+        printf '%s\n' '{"result":{"agents":[{"tab_id":"t","pane_id":"busy","agent_status":"working"}]}}'
+    fi
+    exit 0 ;;
 "agent start")
-    printf '<%s>\n' "$@" >"${FAKE_START_LOG:-/dev/null}"
+    printf '<%s>\n' "$@" >>"${FAKE_START_LOG:-/dev/null}"
     if [ "${FAKE_START_OK:-}" = 1 ]; then
         printf 'agent start %s\n' "$3"
         exit 0
@@ -1802,6 +1814,30 @@ export HERDR_HELPER_OK=1
 # per line so a glued string cannot fake the unattended-flag position.
 export FAKE_START_OK=1
 export FAKE_START_LOG="$fake_start/start.log"
+(
+    config=$HOME/.config/herdr/plugins/config/aigora.lantern
+    mkdir -p "$config"
+    export PYTHONPATH="$USERPROFILE" LANTERN_HC_BIN="$HOME/missing-hc" LANTERN_APP_BIN="$HOME/missing-app"
+    cat >"$HOME/sitecustomize.py" <<'PYSITE'
+import sys, types
+from pathlib import Path
+sys.path.insert(0, str(Path.cwd() / "bin"))
+import machine_limit
+machine_limit.account_home = lambda: Path(__file__).parent
+ticks = iter(range(0, 20, 2))
+machine_limit.time = types.SimpleNamespace(time=lambda: next(ticks), sleep=lambda n: None)
+machine_limit.counters = iter([(0, 0), (100, 100), (200, 200)]).__next__
+PYSITE
+    printf '%s\n' '{"agents":1,"cpu_percent":50}' >"$config/limits.json"
+    export HERDR_PANE_ID=caller FAKE_START_LOG="$HOME/limited.log"
+    code=0
+    FAKE_START_OK=0 FAKE_START_EXIT=7 sh "$root/bin/herdr" agent start test --kind pi --pane p 2>"$HOME/log" || code=$?
+    [ "$code" = 7 ] && grep -q '1 of 1' "$HOME/log" || fail "agent start did not wait or preserve exit"
+    printf '<%s>\n' agent start test --kind pi --pane p | diff - "$FAKE_START_LOG" || fail "start argv"
+    printf '{' >"$config/limits.json"
+    LANTERN_START_PLACE=1 sh "$root/bin/herdr" agent start test --kind pi || fail "switch waited"
+    mv "$config/limits.json" "$HOME/disabled"
+)
 codex_start_head='<agent>
 <start>
 <reviewer>
@@ -2154,6 +2190,7 @@ PY
     fi
 )
 printf 'ok: opt-in launch guard\n'
+)
 
 unset FAKE_START_ERR
 unset FAKE_START_OK

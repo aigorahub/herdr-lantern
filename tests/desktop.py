@@ -196,7 +196,8 @@ else:
     import pwd
     pwd.getpwuid = lambda uid: types.SimpleNamespace(pw_dir=home)
 """, encoding="utf-8")
-        self.env.update(HOME=tmp.name, USERPROFILE=tmp.name,
+        self.env.update(HOME=tmp.name, USERPROFILE=tmp.name, LANTERN_HC_BIN=str(self.home / "hc"),
+                        LANTERN_APP_BIN=str(self.home / "app"),
                         PYTHONPATH=os.pathsep.join((tmp.name, str(desktop.ROOT / "bin"))))
         self.launch = [str(desktop.launcher("lantern-app")), "run", "--"]
         self.make_driver()
@@ -216,6 +217,89 @@ sys.exit(desktop.main())
 
     def enable(self):
         self.settings.write_text('{"slots": 1, "cpu_percent": 75}')
+
+    @unittest.skipIf(os.name == "nt", "POSIX exec and shell fixture")
+    def test_two_starts_share_the_last_place_until_working(self):
+        self.settings.write_text('{"agents":2,"cpu_percent":75}')
+        hc = self.home / "hc"
+        hc.write_text('#!/bin/sh\nread -r request\ncommand cat "$HOME/reply"\n')
+        hc.chmod(0o700)
+
+        def working(*addresses):
+            rows = [dict(address=a, state="live", status=dict(app="pi", state="working")) for a in addresses]
+            (self.home / "next").write_text(json.dumps(dict(id=1, result=dict(terminals=rows))))
+            (self.home / "next").replace(self.home / "reply")
+
+        working("busy")
+        task = "two words\nnext line"
+        script = 'import pathlib,sys,os; pathlib.Path(os.environ["HC_TERMINAL_ID"]).write_text(sys.argv[1])'
+        processes = []
+        for address in ("first", "second"):
+            proc = subprocess.Popen(self.driver[:2] + ["start", "--", sys.executable, "-c", script, task],
+                                    cwd=self.home, env=dict(self.env, HC_TERMINAL_ID=address))
+            processes.append(proc)
+            self.addCleanup(proc.wait, 3)
+            self.addCleanup(proc.kill)
+
+        def one_started():
+            for _ in range(100):
+                started = [a for a in ("first", "second") if (self.home / a).exists()]
+                waiting = desktop.field.read_json(self.queue, {}).get("starts", [])
+                if started and waiting and "2 of 2" in waiting[0]["reason"]:
+                    self.assertEqual(len(started), 1)
+                    return started[0]
+                time.sleep(.03)
+            self.fail("expected one agent running and one waiting for capacity")
+
+        first = one_started()
+        working("busy", first)
+        time.sleep(.3)
+        self.assertEqual(one_started(), first)
+        working(first)
+        for proc in processes:
+            self.assertEqual(proc.wait(3), 0)
+        for name in ("first", "second"):
+            self.assertEqual((self.home / name).read_text(), task)
+
+    def test_start_waits_for_inventory_cpu_and_expiry(self):
+        limit = desktop.machine_limit
+        self.settings.write_text('{"agents":3,"cpu_percent":50}')
+        subprocess.run(self.driver + [sys.executable, "-V"], env=self.env, check=True, timeout=3)
+        self.assertFalse(self.queue.exists())
+        binary = str(self.home / "legacy" / "herdr")
+        bridge = {"argv": [str(self.home / "herdr"), "terminal", "attach", "pane"]}
+        helper = dict(address="helper", state="live", status=dict(app="pi", state="working"))
+        terminals = [helper, dict(helper, address="remote", machine="other"), dict(helper, address="caller"),
+                     dict(helper, address="bridge", foreground=bridge)]
+        (self.home / "home.json").touch()
+        now = [0]
+        reasons = []
+
+        def advance(seconds):
+            reasons.append(limit.start_status())
+            now[0] = next(ticks)
+
+        ticks = iter([2, 4, 63, 64, 66])
+        clock = SimpleNamespace(time=lambda: now[0], sleep=advance)
+
+        def inventory(server, item, timeout):
+            if server == os.path.realpath(binary):
+                return []
+            return [{"tab_id": "t", "agent_status": "working"}] if item == "tab" else [{"tab_id": "t"}]
+
+        with patch.object(limit, "account_home", return_value=self.home), patch.object(limit, "time", clock), \
+                patch.dict(os.environ, HC_TERMINAL_ID="caller", LANTERN_DESKTOP_STATE_DIR=str(self.home)), \
+                patch.object(desktop, "core", side_effect=[RuntimeError(), *[dict(terminals=terminals)] * 6]), \
+                patch.object(limit, "herdr_list", side_effect=inventory), \
+                patch.object(limit, "counters", side_effect=[(0, 0), (50, 100), (150, 200), (250, 300),
+                                                            (350, 400), (450, 500)]):
+            for pane in ("a", "b"):
+                limit.run(["--herdr", binary, "--pane", pane], "start")
+        self.assertEqual(now[0], 66)
+        self.assertIn("can't count", reasons[0])
+        self.assertTrue(any("50%" in reason for reason in reasons))
+        self.assertIn("3 of 3", reasons[-2])
+        self.assertIn("CPU reading", reasons[-1])
 
     def test_streams_path_exit_and_nested_command(self):
         if sys.platform == "darwin":
@@ -1252,6 +1336,7 @@ class DesktopTests(unittest.TestCase):
                     desktop.chat()
                     prompt = execute.call_args.args[1][1]
                     self.assertEqual(f"'{desktop.launcher('lantern-app')}' run --" in prompt, bool(project))
+                    self.assertEqual(json.dumps(desktop.desktop_launch("start", "--")) in prompt, bool(project))
                     self.assertNotIn(tasks, prompt)
                     for step in ("--if-unowned --ttl 2h", "--parent <parent>"):
                         self.assertNotIn(step, prompt)
@@ -1879,6 +1964,8 @@ class DesktopTests(unittest.TestCase):
                 result = desktop.native_process({"foreground": fg, "cwd": str(Path.cwd())})
                 self.assertEqual((result["pid"], result["argv"]), (child, command[4:]))
                 self.assertEqual(fg["argv"], command)
+                fg["argv"] = command[:4] + desktop.desktop_launch("start", "--") + command[4:]
+                self.assertEqual(desktop.native_process({"foreground": fg, "cwd": str(Path.cwd())})["pid"], child)
 
     def test_desktop_app_aliases_and_omp_reap_match_the_agent(self):
         cwd = str(Path.cwd())

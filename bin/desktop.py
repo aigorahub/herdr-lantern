@@ -390,7 +390,9 @@ def wrapped_argv(argv: object) -> list[str] | None:
     if (isinstance(argv, list) and len(argv) >= 5 and all(isinstance(arg, str) for arg in argv)
             and argv[0] == argv[3] and Path(argv[0]).name in {"sh", "bash", "zsh"}
             and argv[1:3] in (["-ic", '"$@"; exec "$0" -i'], ["-lic", '"$@"; exec "$0" -li'])):
-        return argv[4:]
+        inner = argv[4:]
+        prefix = desktop_launch("start", "--")
+        return inner[len(prefix):] if inner[:len(prefix)] == prefix else inner
     return None
 
 
@@ -894,6 +896,10 @@ def chat() -> int | None:
     if machine_limit.settings_path().exists():
         path = str(launcher("lantern-app"))
         command = cmd_command_line([path]) if os.name == "nt" else shlex.quote(path)
+        prompt += ("Start or resume every local agent by putting "
+                   f"{json.dumps(desktop_launch('start', '--'))} before its argv in tab.new, space.new or hc run. "
+                   "Tell leads the same. A terminal showing `lantern: agent start waiting` starts by itself. "
+                   "Do not retry or message it.\n")
         prompt += ("Tell every agent you brief to run builds, tests and linters as "
                    f"`{command} run -- <command>` with a long timeout because they may wait. "
                    "Do not use it for servers or watchers.\n")
@@ -1480,9 +1486,9 @@ def watch_readout(argv: list[str]) -> None:
 def main() -> int:
     try:
         command, *args = sys.argv[1:] or ["open"]
-        if command == "run":
+        if command in ("run", "start"):
             try:
-                return machine_limit.run(args)
+                return machine_limit.run(args, command)
             except KeyboardInterrupt:
                 return 130
         if command == "read-model":
@@ -1519,7 +1525,7 @@ def main() -> int:
                 os.environ["HERDR_PANE_ID"] = record["pane"]
             watch_readout(watcher_args(command, state, sys.executable))
         else:
-            raise RuntimeError("Usage: lantern-app [open|install|run|tab-copy|snapshot|chat|kata|kata-schedule|kata-report|field|system|usage|read-model]")
+            raise RuntimeError("Usage: lantern-app [open|install|run|start|tab-copy|snapshot|chat|kata|kata-schedule|kata-report|field|system|usage|read-model]")
         return 0
     except (RuntimeError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         print("lantern-app: " + field.clean(exc, 400), file=sys.stderr)

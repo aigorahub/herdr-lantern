@@ -70,6 +70,8 @@ def invoke(binary: str, args: list[str], *, mutate: bool = False) -> str:
     env = field.herdr_environment(binary)
     if mutate:
         env["HERDR_HELPER_OK"] = "1"
+    if args[:2] == ["agent", "start"]:
+        env["LANTERN_START_PLACE"] = "1"
     if args[:2] == ["agent", "prompt"]:
         env["LANTERN_SWITCH_PROMPT"] = "1"
     proc = subprocess.run(field.herdr_command(binary, args), capture_output=True, text=True,

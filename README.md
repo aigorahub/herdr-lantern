@@ -537,6 +537,23 @@ full path to your launcher:
 
 > Run builds, tests and linters as `lantern-app run -- <command>` with a long timeout because they may wait. Do not use it for servers or watchers.
 
+**Limit agent starts.** Add `"agents": 20` to the same file. Set either
+`agents` or `slots`, or both, to positive whole numbers. Keep `cpu_percent`
+between 1 and 100. A new desktop chat tells leads to prefix local starts and
+resumes with `lantern-app start --`. The tab opens immediately and waits
+until fewer than 20 agents are working or starting and CPU is below the
+limit. Field Status shows why and how many heavy slots are busy. Close a
+waiting tab to cancel. The legacy wrapper waits inside the start call.
+
+Each start holds a place for 60 seconds, even if it fails. A working agent
+counts once, including helpers without tabs and agents on bridged or calling
+legacy servers. The caller is excluded, so a legacy start can exceed the
+limit by one. Switches bypass both checks and can also go one over.
+
+Desktop starts without the prefix, work sent to open agents, remote starts
+and automatic restores do not wait. Headless Codex jobs neither wait nor
+count. On Windows, usage and `reap` cannot identify agents behind the prefix.
+
 Register each new assignment with `field-status task <pane-id> <task-id>`. Run
 `field-status pending` to get JSON with the current task and token. Inspect the
 output and record the review:

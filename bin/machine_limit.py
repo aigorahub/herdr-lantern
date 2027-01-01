@@ -1,4 +1,4 @@
-"""Share heavy command slots and one CPU sample across this user's workspaces."""
+"""Share agent starts, heavy command slots and one CPU sample across this user's workspaces."""
 from __future__ import annotations
 
 import ctypes
@@ -14,7 +14,7 @@ from contextlib import closing, suppress
 from pathlib import Path
 
 import usage_runtime as runtime
-from field_status import read_json, write_json
+from field_status import herdr_list, read_json, rows_for, write_json
 from lantern_session import process_state
 from win_cmd import windows_command
 
@@ -30,6 +30,10 @@ def settings_path() -> Path:
     return account_home() / ".config/herdr/plugins/config/aigora.lantern/limits.json"
 
 
+def queue_path() -> Path:
+    return account_home() / ".local/state/herdr/plugins/aigora.lantern/limit/queue.json"
+
+
 def settings() -> dict:
     path = settings_path()
     try:
@@ -38,9 +42,10 @@ def settings() -> dict:
         raise ValueError(f"Invalid JSON in {path}") from exc
     if data is None:
         return {}
-    slots, cpu = data.get("slots"), data.get("cpu_percent")
-    if type(slots) is not int or slots < 1 or type(cpu) is not int or not 1 <= cpu <= 100:
-        raise ValueError(f"{path} needs whole numbers: slots 1 or more, cpu_percent 1 to 100")
+    cpu = data.get("cpu_percent")
+    counts = [data[k] for k in ("slots", "agents") if k in data]
+    if not counts or any(type(n) is not int or n < 1 for n in counts) or type(cpu) is not int or not 1 <= cpu <= 100:
+        raise ValueError(f"{path} needs whole numbers: slots or agents 1 or more, cpu_percent 1 to 100")
     return data
 
 
@@ -109,28 +114,72 @@ def live(entry: dict) -> bool:
     return not start or not expected or expected == start
 
 
-def admit(queue: dict, entry: dict, limits: dict) -> str:
-    waiting, running = queue["waiting"], queue["running"]
+def working_agents(binary: str) -> set[str]:
+    import desktop
+
+    working = set()
+    binaries = {binary} if binary else set()
+    # Connecting to a missing core would start it for legacy-only users.
+    if not binary or (desktop.state_path() / "home.json").exists():
+        terminals = desktop.core("terminal.list")["terminals"]
+        if not isinstance(terminals, list):
+            raise ValueError("Invalid terminal list")
+        for terminal in terminals:
+            if terminal["state"] != "live" or terminal.get("machine"):
+                continue
+            status = terminal.get("status") or {}
+            if bridge := desktop.bridge(terminal):
+                binaries.add(os.path.realpath(bridge[0]))
+            elif status.get("app") and status.get("state") == "working":
+                working.add(desktop.inventory_id(terminal, "address"))
+    working.discard(os.getenv("HC_TERMINAL_ID"))
+    for server in binaries:
+        tabs, agents = (herdr_list(server, item, 5) for item in ("tab", "agent"))
+        for row in rows_for(tabs, agents, []):
+            if row["raw_status"] == "working":
+                working.add(server + ":" + (row["pane_id"] or row["tab_id"]))
+    if binary and (caller := os.getenv("HERDR_PANE_ID")):
+        working.discard(binary + ":" + caller)
+    return working
+
+
+def admit(queue: dict, entry: dict, limits: dict, line="waiting", observed=None) -> str:
+    waiting = queue[line]
     if entry not in waiting:
         waiting.append(entry)
-    cpu, busy = cpu_percent(queue), len({item["id"] for item in running})
-    slots, level = limits["slots"], limits["cpu_percent"]
-    if waiting[0] != entry or busy >= slots:
-        return f"a turn ({busy} of {slots} slots busy, {waiting.index(entry)} ahead)"
+    cpu, level = cpu_percent(queue), limits["cpu_percent"]
+    if line == "starts":
+        if waiting[0] != entry:
+            return f"a turn ({waiting.index(entry)} ahead)"
+        if observed is None:
+            return "can't count working agents"
+        busy = len(observed.union(item["key"] for item in queue["held"]))
+        if busy >= limits["agents"]:
+            return f"{busy} of {limits['agents']} working or starting"
+    else:
+        busy = len({item["id"] for item in queue["running"]})
+        if waiting[0] != entry or busy >= limits["slots"]:
+            return f"a turn ({busy} of {limits['slots']} slots busy, {waiting.index(entry)} ahead)"
     if cpu is None:
         return "a CPU reading"
     if cpu >= level:
+        if line == "starts":
+            return f"CPU {cpu:.0f}%, needs below {level}%"
         return f"CPU use to fall below {level}% (now {cpu:.0f}%)"
     waiting.pop(0)
-    running.append(entry)
+    if line == "starts":
+        queue["held"].append({"key": entry["key"], "until": time.time() + 60})
+    else:
+        queue["running"].append(entry)
     return ""
 
 
 def live_queue(path: Path) -> dict:
     try:
         queue = read_json(path, {})
-        for key in ("waiting", "running"):
+        for key in ("waiting", "running", "starts"):
             queue[key] = [item for item in queue.get(key, []) if live(item)]
+        queue["held"] = [item for item in queue.get("held", []) if item["until"] > time.time()]
     except (ValueError, KeyError, TypeError) as exc:
         raise ValueError(
             f"{path} is damaged. If no command started with `lantern-app run` "
@@ -139,49 +188,96 @@ def live_queue(path: Path) -> dict:
     return queue
 
 
-def wait_for_slot(argv: list[str] | str, limits: dict) -> subprocess.Popen | None:
-    path = account_home() / ".local/state/herdr/plugins/aigora.lantern/limit/queue.json"
+def start_status() -> str:
+    try:
+        limits = settings()
+        if "agents" in limits and (queue := live_queue(queue_path()))["starts"]:
+            first, *rest = queue["starts"]
+            behind = f" ({len(rest)} behind)" if rest else ""
+            text = f"Agent start waiting: {first['reason']}{behind}."
+            if "slots" in limits:
+                busy = len({item["id"] for item in queue["running"]})
+                text += f" Heavy commands {busy} of {limits['slots']}."
+            return text
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return ""
+
+
+def wait_for_slot(argv: list[str] | str, limits: dict, limit="slots", binary="", pane="") -> subprocess.Popen | None:
+    path = queue_path()
+    starting = limit == "agents"
+    line = "starts" if starting else "waiting"
     entry = {"id": uuid.uuid4().hex, "pid": os.getpid(), "start": runtime.process_start(os.getpid())}
-    inherited = os.getenv("LANTERN_LIMIT_SLOT")
+    if starting:
+        destination = binary + ":" + (pane or entry["id"]) if binary else os.getenv("HC_TERMINAL_ID")
+        entry.update(key=destination or entry["id"], reason="checking working agents")
+    inherited = None if starting else os.getenv("LANTERN_LIMIT_SLOT")
+    held = None
     last = ""
     while True:
+        observed = None
+        if held is not None:
+            with suppress(RuntimeError, OSError, ValueError, KeyError, TypeError, AttributeError, subprocess.SubprocessError):
+                observed = held | working_agents(binary)
         with closing(runtime.FileLock(path.with_suffix(".lock"))) as lock:
             while not lock.acquire():
                 time.sleep(0.05)
             with suppress(ValueError):  # Keep the last valid limits during an edit.
                 limits = settings()
             queue = live_queue(path)
-            if not limits:
+            if limit not in limits:
                 # After exec the PID stays live, so it must leave the waiting line first.
-                if entry in queue["waiting"]:
-                    queue["waiting"].remove(entry)
+                if entry in queue[line]:
+                    queue[line].remove(entry)
                     write_json(path, queue)
                 return None
-            if any(item["id"] == inherited for item in queue["running"]):
+            if inherited and any(item["id"] == inherited for item in queue["running"]):
                 entry["id"] = inherited
                 queue["running"].append(entry)
                 write_json(path, queue)
                 return None
             child = None
-            reason = admit(queue, entry, limits)
-            if not reason:
+            waiting = queue[line]
+            if starting and held is None and (not waiting or waiting[0] == entry):
+                if not waiting:
+                    waiting.append(entry)
+                    write_json(path, queue)
+                # Keep reservations that expire while the inventory is read outside the lock.
+                held = {item["key"] for item in queue["held"]}
+                continue
+            reason = admit(queue, entry, limits, line, observed)
+            if starting and reason:
+                entry = waiting[waiting.index(entry)]
+                entry["reason"] = reason
+            if not starting and not reason:
                 os.environ["LANTERN_LIMIT_SLOT"] = entry["id"]
                 if os.name == "nt":
                     write_json(path, queue)
                     child = subprocess.Popen(argv)
                     entry.update(pid=child.pid, start=runtime.process_start(child.pid))
             write_json(path, queue)
+        held = None
         if not reason:
             return child
-        if (kind := reason.split(" (")[0]) != last:
-            print(f"lantern: waiting for {reason}", file=sys.stderr, flush=True)
+        kind = "capacity" if reason[0].isdigit() else reason.split(" (")[0]
+        if reason.startswith("CPU "):
+            kind = "CPU"
+        if kind != last:
+            prefix = "agent start waiting:" if starting else "waiting for"
+            print(f"lantern: {prefix} {reason}", file=sys.stderr, flush=True)
             last = kind
         time.sleep(1)
 
 
-def run(args: list[str]) -> int:
+def run(args: list[str], command="run") -> int:
+    limit = "agents" if command == "start" else "slots"
+    if command == "start" and len(args) == 4 and args[::2] == ["--herdr", "--pane"]:
+        if limit in (limits := settings()):
+            wait_for_slot([], limits, limit, os.path.realpath(args[1]), args[3])
+        return 0
     if len(args) < 2 or args[0] != "--":
-        raise ValueError("Usage: lantern-app run -- COMMAND [ARG...]")
+        raise ValueError(f"Usage: lantern-app {command} -- COMMAND [ARG...]")
     argv = args[1:]
     if not (program := shutil.which(argv[0])):
         print(f"lantern-app: command not found: {argv[0]}", file=sys.stderr)
@@ -189,7 +285,7 @@ def run(args: list[str]) -> int:
     if os.name == "nt":
         argv[0] = program
         argv = windows_command(argv, os.environ.get("COMSPEC", "cmd.exe"))
-    child = wait_for_slot(argv, limits) if (limits := settings()) else None
+    child = wait_for_slot(argv, limits, limit) if limit in (limits := settings()) else None
     if os.name == "nt":
         child = child or subprocess.Popen(argv)
         signal.signal(signal.SIGINT, signal.SIG_IGN)

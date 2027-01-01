@@ -53,6 +53,15 @@ def done_rows(n):
     return [{"raw_status": "done"} for _ in range(n)]
 
 
+def setUpModule():
+    import machine_limit
+    tmp = tempfile.TemporaryDirectory()
+    unittest.addModuleCleanup(tmp.cleanup)
+    home = patch.object(machine_limit, "account_home", return_value=Path(tmp.name))
+    home.start()
+    unittest.addModuleCleanup(home.stop)
+
+
 class FieldStatusTests(unittest.TestCase):
 
     def test_many_open_finished_agents_warn_at_default_limit(self):
@@ -125,6 +134,15 @@ class FieldStatusTests(unittest.TestCase):
             self.assertTrue(lines[1].startswith("Machine busy"))
             self.assertIn("free memory", lines[1])
             self.assertEqual(lines[2], "")
+
+            import machine_limit as limit
+            with patch.object(limit, "account_home", return_value=state_dir):
+                status.write_json(limit.settings_path(), dict(agents=2, slots=4, cpu_percent=50))
+                entry = dict(pid=os.getpid(), start="", id="one", reason="2 of 2 working or starting")
+                queue = state_dir / ".local/state/herdr/plugins/aigora.lantern/limit/queue.json"
+                status.write_json(queue, dict(starts=[entry, entry], running=[entry, entry]))
+                lines = status.refresh(state_dir, "herdr", 1, NOW, False).splitlines()
+                self.assertIn("2 of 2 working or starting (1 behind). Heavy commands 1 of 4", lines[2])
 
             os.environ["LANTERN_DONE_WARN"] = "0"
             lines = status.refresh(state_dir, "herdr", 1, NOW, False).splitlines()
