@@ -1501,12 +1501,13 @@ class MonitorTests(unittest.TestCase):
             feed.poll()
             feed.worker.join(3)
             output = status.refresh(self.state, reader, 5, NOW, False, schedules=[], project=feed.poll())
-        prefix = ["kata", "--project=sample"]
-        self.assertEqual(calls, [prefix + ["list", "--status", "open", "--sort", "created", "--limit", "100",
-                                           "--include-total", "--json"],
-                                 prefix + ["ready", "--sort", "priority", "--limit", "16", "--json"],
-                                 prefix + ["list", "--status", "open", "--meta", "work.attention=needs-human", "--limit", "8", "--json"],
-                                 prefix + ["list", "--status", "open", "--meta", "work.attention=stuck", "--limit", "8", "--json"]])
+        with self.subTest("attention query limits"):
+            prefix = ["kata", "--project=sample"]
+            self.assertEqual(calls, [prefix + ["list", "--status", "open", "--sort", "created", "--limit", "100",
+                                               "--include-total", "--json"],
+                                     prefix + ["ready", "--sort", "priority", "--limit", "16", "--json"],
+                                     prefix + ["list", "--status", "open", "--meta", "work.attention=needs-human", "--limit", "100", "--json"],
+                                     prefix + ["list", "--status", "open", "--meta", "work.attention=stuck", "--limit", "100", "--json"]])
         self.assertLess(output.index("SCHEDULES"), output.index("PROJECT"))
         self.assertLess(output.index("PROJECT"), output.index("IN MOTION"))
         header, *rows = output[output.index("PROJECT"):].split("\n\n")[0].splitlines()
@@ -1549,6 +1550,12 @@ class MonitorTests(unittest.TestCase):
             with self.subTest("stuck with inactive link"):
                 self.assertIn("        blocked: confirm tax", entries)
             self.assertIn("        PR state: open", entries)
+        with self.subTest("fix request after eight stuck issues"), patch.object(subprocess, "run", run):
+            stuck = [{"uid": f"s{i}", "short_id": f"fix{i}", "title": "Repair", "metadata": {"work.attention": "stuck"}}
+                     for i in range(9)]
+            stuck[-1]["metadata"]["work.attention_msg"] = "Fix requested"
+            page[:] = stuck
+            self.assertIn("        blocked: Fix requested", feed.read(("sample", "p")))
         schedules = status.ScheduleFeed(None)
         schedules.projects = feed
         self.after_insert = lambda _: self.config.write_bytes(b'HELPER_KATA_PROJECT="new"\n')
@@ -1789,7 +1796,9 @@ class MonitorTests(unittest.TestCase):
 
         live = field()
         live[1][1]["terminal_id"] = "term2"
-        world = self.desktop.World({}, dict(zip(("tabs", "agents", "workspaces"), live)), {})
+        terminals = {name: dict(self.home, address=name) for name in ("term2", "term3")}
+        world = self.desktop.World({}, dict(zip(("tabs", "agents", "workspaces"), live)), terminals)
+        replace_at = None
 
         def run(argv, **kwargs):
             if argv[:3] == ["hc", "get", "--json"]:
@@ -1798,6 +1807,10 @@ class MonitorTests(unittest.TestCase):
                 ref = argv[3]
                 data = dict(kata_api_version=1, issue=self.claimed(ref, uid=ref + "-uid"))
             elif argv[2] == "status":
+                if replace_at and next(replace_at):
+                    replacement = os.getpid() + 1
+                    self.home["foreground"] = {"name": "codex", "pid": replacement}
+                    start.side_effect = lambda pid: "replacement" if pid == replacement else None
                 return self.claim_status(argv)
             else:
                 return self.command(argv, **kwargs)
@@ -1834,6 +1847,15 @@ class MonitorTests(unittest.TestCase):
             check("original, in term2.")
             register("w2:p1", "ab12")
             check("replaced or gone. Send nothing.")
+            with self.subTest("moved terminal takes another issue"):
+                register("w3:p1", "k3x9")
+                live[1][2]["pane_id"] = "w3:p2"
+                register("w3:p2", "ab12")
+                check("replaced or gone. Send nothing.")
+            with self.subTest("replacement during claim recheck"):
+                replace_at = iter((False, True))
+                register("w3:p2", "k3x9")
+                check("cannot verify. Send nothing.")
 
     def test_registration_requires_an_open_issue_under_a_live_timed_claim(self):
         live = field("working")

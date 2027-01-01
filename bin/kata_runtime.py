@@ -81,13 +81,14 @@ def bind(state: Path, project: str, expected_uid=None) -> dict:
     return dict(project=project, project_uid=project_uid, target=target, created_ms=terminal["created_ms"])
 
 
-def agent(terminal):
+def agent(terminal, term=None):
     from codex_resets import seat_identity
 
     if not terminal or "/" in terminal or terminal.startswith("-"):
         return None
     try:
-        term = json.loads(desktop.run([executable("hc"), "get", "--json", terminal], timeout=2))
+        if term is None:
+            term = json.loads(desktop.run([executable("hc"), "get", "--json", terminal], timeout=2))
         if (term["address"] == terminal and term["state"] == "live" and term["created_ms"]
                 and not desktop.bridge(term)):
             return [terminal, *seat_identity(term)]
@@ -543,7 +544,7 @@ def project_rows(project, timeout, uid=None):
     # Old requests can be outside both the recent list and the priority page.
     if open_partial:
         for signal in ("needs-human", "stuck"):
-            requests = kata.read("list", "--status", "open", "--meta", "work.attention=" + signal, "--limit", "8")
+            requests = kata.read("list", "--status", "open", "--meta", "work.attention=" + signal, "--limit", "100")
             opened.update(issues_by_uid(requests, kata))
     uids = opened.keys() | ready.keys()
     minimum = max(len(uids), ready_total if ready_known else 0)
@@ -601,7 +602,8 @@ def project_rows(project, timeout, uid=None):
               f"{blocked}{plus} blocked · {attention}{plus} needs you")
     if ready_partial:
         header += " · partial ready list"
-    return [header, *(line for row in sorted(rows)[:8] for line in row[-1])]
+    shown = [row for i, row in enumerate(sorted(rows)) if i < 8 or row[0] < 2]
+    return [header, *(line for row in shown for line in row[-1])]
 
 
 def recover(conf, state):
