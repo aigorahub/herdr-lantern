@@ -258,6 +258,17 @@ def issue_checks(kata, ref, state):
     outcomes = field.acceptance_state(state)
     tasks = [(pane, task) for pane, task in outcomes["tasks"].items()
              if task.get("id") == ref and task.get("project") == kata.project]
+    if issue["status"] == "open":
+        latest = outcomes.get("kata_latest", {}).get(kata.project_uid, {}).get(issue.get("uid"))
+        current = next((task for _, task in tasks if latest and task.get("generation") == latest), None)
+        saved = current and current.get("agent")
+        live = saved and runtime.agent(saved[0])
+        if live and live == saved:
+            print(f"agent: original, in {live[0]}.")
+        elif live or (latest and not current):
+            print("agent: replaced or gone. Send nothing.")
+        elif tasks:
+            print("agent: cannot verify. Send nothing.")
     if not tasks:
         print("Complete: no local registration. Check the task ID.")
     elif issue.get("status") != "closed" or issue.get("closed_reason") != "done":

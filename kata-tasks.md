@@ -131,3 +131,32 @@ in `re`, inspect `kata show REF --thread C`. To reply, run
 To clear without replying, use `kata notify REF --to A --clear --if-from
 SENDER --json` with the exact `from` actor. The guard can still match a
 new request from that actor. If `changed` is false, refresh and report it.
+
+## Send a finished PR back for a fix
+
+Without the user's reason for a fix, ask and write nothing. Before any write or send here,
+require this chat's live claim, or claim an unowned or expired issue as in step 2. If you
+can't, write and send nothing and say so. Expiry alone is not step 4's lost claim: don't
+stop the agent. After each PR review run `kata comment <ref> -m "Reviewed commit <full
+SHA>: <result>"`. Never edit an old one. Until a fix clears, this overrides steps 5 and 6:
+don't merge or close, and keep the `Fix requested` note and `stuck`.
+- Request: run `gh pr view <PR> --json url,state,headRefName,headRefOid,isDraft` and
+  `kata list --status open --meta work.pr_url=<url> --limit 0 --json`. Require an open PR
+  and exactly one issue. Never create one. Set `work.attention` to `stuck` first, then
+  `work.attention_msg` to `Fix requested <7-character SHA>, not sent: <reason>`. Keep any
+  other blocker after it. Repeating a request changes nothing. Only a different reason is
+  added and resets `send tried` to `not sent`. With no saved review the SHA is `unreviewed`;
+  comment `Unreviewed head <full SHA>`. If not draft, ask before `gh pr ready <url> --undo`.
+- Send only when asked and the note says `not sent`. On `send tried`, say so and resend only
+  if the terminal shows it never arrived and the user confirms. Set `send tried`. Run
+  `"$LANTERN_DESKTOP_COMMAND" kata doctor <ref>`, `hc get --json <terminal>`, then doctor
+  again. If both doctors say `agent: original, in <terminal>.` and hc idle or done, at once
+  run `hc send --json <terminal> "<reasons and PR URL>"` once. If a check fails or hc says
+  `blocked`/`not_found`/`finished`, restore `not sent`. On other errors read the terminal.
+- If not original, show branch and commit from `gh` and `workspace.path` from `kwt pr list
+  --project github.com/<owner>/<repo> --state all --json` only where `url` is this PR, or
+  say no checkout found. Call sessions just naming the PR "possible history". Start nothing.
+- Once the agent stops, `pending` lists its turn. If its pane moved and has no task, run
+  `task <pane> <ref>` and read `pending` again. Review the PR head. Clear only if it is
+  newer than the saved commit, not a reset to an older one, and fixes every reason. Then
+  keep any other blocker, or set "PR open, awaiting merge" and `ok`.

@@ -1505,8 +1505,8 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(calls, [prefix + ["list", "--status", "open", "--sort", "created", "--limit", "100",
                                            "--include-total", "--json"],
                                  prefix + ["ready", "--sort", "priority", "--limit", "16", "--json"],
-                                 prefix + ["list", "--status", "open", "--meta", "work.attention=needs-human", "--limit", "8", "--json"],
-                                 prefix + ["list", "--status", "open", "--meta", "work.attention=stuck", "--limit", "8", "--json"]])
+                                 prefix + ["list", "--status", "open", "--meta", "work.attention=needs-human", "--limit", "0", "--json"],
+                                 prefix + ["list", "--status", "open", "--meta", "work.attention=stuck", "--limit", "0", "--json"]])
         self.assertLess(output.index("SCHEDULES"), output.index("PROJECT"))
         self.assertLess(output.index("PROJECT"), output.index("IN MOTION"))
         header, *rows = output[output.index("PROJECT"):].split("\n\n")[0].splitlines()
@@ -1549,6 +1549,15 @@ class MonitorTests(unittest.TestCase):
             with self.subTest("stuck with inactive link"):
                 self.assertIn("        blocked: confirm tax", entries)
             self.assertIn("        PR state: open", entries)
+        with self.subTest("fix request after eight stuck issues"), patch.object(subprocess, "run", run):
+            stuck = [{"uid": f"s{i}", "short_id": f"fix{i}", "title": "Repair", "metadata": {"work.attention": "stuck"}}
+                     for i in range(10)]
+            stuck[-1]["metadata"]["work.attention_msg"] = "Fix requested 0123abc, not sent: retry"
+            page[:] = stuck
+            rows = feed.read(("sample", "p"))
+            self.assertIn("        blocked: Fix requested 0123abc, not sent: retry", rows)
+            self.assertIn("  fix7  Repair · blocked", rows)
+            self.assertNotIn("  fix8  Repair · blocked", rows)
         schedules = status.ScheduleFeed(None)
         schedules.projects = feed
         self.after_insert = lambda _: self.config.write_bytes(b'HELPER_KATA_PROJECT="new"\n')
@@ -1782,6 +1791,72 @@ class MonitorTests(unittest.TestCase):
         data = dict(kata_api_version=1, actor="bot", hold="assigned", issue=argv[3], project="sample", issue_status="open",
                     owner="bot", revision=4, assignment_expires_on=issue["assignment_expires_on"])
         return subprocess.CompletedProcess(argv, 0, json.dumps(dict(data, **changes)))
+
+    def test_doctor_verifies_only_the_latest_registration_and_original_process(self):
+        import kata_doctor
+        import kata_runtime
+
+        live = field()
+        live[1][1]["terminal_id"] = "term2"
+        terminals = {name: dict(self.home, address=name) for name in ("term2", "term3")}
+        world = self.desktop.World({}, dict(zip(("tabs", "agents", "workspaces"), live)), terminals)
+        replace_at = None
+
+        def run(argv, **kwargs):
+            if argv[:3] == ["hc", "get", "--json"]:
+                data = dict(self.home, address=argv[3])
+            elif argv[:3] == ["kata", "--project=sample", "show"]:
+                ref = argv[3]
+                data = dict(kata_api_version=1, issue=self.claimed(ref, uid=ref + "-uid"))
+            elif argv[2] == "status":
+                if replace_at and next(replace_at):
+                    replacement = os.getpid() + 1
+                    self.home["foreground"] = {"name": "codex", "pid": replacement}
+                    start.side_effect = lambda pid: "replacement" if pid == replacement else None
+                return self.claim_status(argv)
+            else:
+                return self.command(argv, **kwargs)
+            return subprocess.CompletedProcess(argv, 0, json.dumps(data))
+
+        def register(pane, ref):
+            argv = ["field", "--state-dir", str(self.state), "--herdr", str(self.desktop.READER), "task", pane, ref]
+            with patch.object(sys, "argv", argv):
+                self.assertEqual(status.main(), 0)
+
+        def check(expected):
+            with redirect_stdout(io.StringIO()) as out:
+                kata_doctor.issue_checks(kata_runtime.Kata.local("sample", 5, "p"), "k3x9", self.state)
+            self.assertEqual([line for line in out.getvalue().splitlines() if line.startswith("agent: ")],
+                             ["agent: " + expected])
+
+        with patch.object(subprocess, "run", run), patch.object(self.desktop, "read_world", return_value=world), \
+                patch.object(self.desktop.runtime, "process_start", return_value="first") as start:
+            register("w3:p1", "k3x9")
+            check("original, in term3.")
+            start.return_value = "second"
+            check("replaced or gone. Send nothing.")
+            start.return_value = "first"
+            with patch.dict(self.home, state="finished"):
+                check("cannot verify. Send nothing.")
+            saved = status.acceptance_state(self.state)
+            del saved["tasks"]["w3:p1"]["agent"]
+            del saved["kata_latest"]
+            status.write_json(self.state / "field-status-outcomes.json", saved)
+            check("cannot verify. Send nothing.")
+            register("w3:p1", "k3x9")
+            register("w2:p1", "k3x9")
+            check("original, in term2.")
+            register("w2:p1", "ab12")
+            check("replaced or gone. Send nothing.")
+            with self.subTest("moved terminal takes another issue"):
+                register("w3:p1", "k3x9")
+                live[1][2]["pane_id"] = "w3:p2"
+                register("w3:p2", "ab12")
+                check("replaced or gone. Send nothing.")
+            with self.subTest("replacement during claim recheck"):
+                replace_at = iter((False, True))
+                register("w3:p2", "k3x9")
+                check("cannot verify. Send nothing.")
 
     def test_registration_requires_an_open_issue_under_a_live_timed_claim(self):
         live = field("working")

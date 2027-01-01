@@ -1490,7 +1490,7 @@ def main() -> int:
 
             def current():
                 live = live_field(state_dir, binary, args.timeout, datetime.now(timezone.utc))
-                return live.rows, acceptance_state(state_dir)
+                return live, acceptance_state(state_dir)
 
             def review(rows, data):
                 record_outcome(find_agent(rows, args.pane), data, args.task, args.token,
@@ -1507,25 +1507,31 @@ def main() -> int:
                     task["project"] = bound
                     claim = kata_runtime.register(state_dir, task)
             with state_lock(state_dir):
-                rows, data = current()
+                live, data = current()
                 if args.command == "pending":
                     home = clean(read_json(state_dir / "views.json", {}).get("home_pane_id"))
-                    pending = pending_rows(rows, home)
+                    pending = pending_rows(live.rows, home)
                     print(json.dumps(pending, sort_keys=True))
                     return 3 if pending else 0
                 if args.command == "task":
-                    find_agent(rows, args.pane)
+                    terminal = find_agent(live.rows, args.pane)["terminal_id"]
                     if bound != kata_runtime.task_project(state_dir, binary, task):
                         raise ValueError("Project changed. Register the task again.")
                     if bound:
                         # A handoff can leave the original expiry in the future.
                         kata_runtime.register(state_dir, task, expected=claim)
+                        term = live.world.terminals.get(terminal) if live.world else None
+                        task["agent"] = kata_runtime.agent(terminal, term) if term else None
+                        latest = data.setdefault("kata_latest", {}).setdefault(task["project_uid"], {})
+                        latest[task["issue_uid"]] = task["generation"]
                         task["registered_at"] = kata_runtime.stamp()
+                    data["tasks"] = {pane: old for pane, old in data["tasks"].items()
+                                     if (old.get("agent") or [None])[0] != terminal}
                     data["tasks"][args.pane] = task
                     data["outcomes"].pop(args.pane, None)
                 else:
                     previous = data["outcomes"].get(args.pane)
-                    review(rows, data)
+                    review(live.rows, data)
                     if args.status == "complete":
                         task = data["tasks"][args.pane]
                         project = kata_runtime.task_project(state_dir, binary, task)
@@ -1537,11 +1543,11 @@ def main() -> int:
             proof = data["outcomes"][args.pane]["evidence"]
             closed = kata_runtime.closed_done(project, task, proof, (previous or {}).get("closed_at"))
             with state_lock(state_dir):
-                rows, data = current()
+                live, data = current()
                 if (project != kata_runtime.task_project(state_dir, binary, task)
                         or previous != data["outcomes"].get(args.pane)):
                     raise ValueError("Project or review changed; verify the task again")
-                review(rows, data)
+                review(live.rows, data)
                 # A reassignment can move the same issue to another pane during the read.
                 closes = data.setdefault("kata_closes", {}).setdefault(task["project_uid"], {})
                 last = closes.get(task["issue_uid"])
