@@ -3873,6 +3873,7 @@ class MonitorTests(unittest.TestCase):
                 if select.select([master], [], [], 0)[0]:
                     self.assertFalse(busy)
                     self.assertEqual(os.read(master, 1024), b"\x1b]7501;state=idle:app=claude-code\x07")
+                    self.assertEqual(self.home["foreground"]["name"], "claude")
                     self.home["status"]["state"] = "idle"
                 if argv[1] == "send" and self.home["status"]["state"] != "idle":
                     return subprocess.CompletedProcess(argv, 1, stderr=b'{"error":{"kind":"status_mismatch"}}')
@@ -3883,6 +3884,14 @@ class MonitorTests(unittest.TestCase):
 
         with patch.object(subprocess, "run", command):
             busy = False
+            self.assertIn("reports done", self.read()[0])
+            self.assertFalse(select.select([master], [], [], 0)[0])
+            self.assertFalse(self.runs)
+            self.assertFalse(self.sent)
+
+            home = self.state / "home.json"
+            status.write_json(home, dict(status.read_json(home, {}), helper_binary="/opt/bin/claude"))
+            self.home["foreground"]["name"] = "claude"
             self.read()
             self.assertEqual(len(self.sent), 1)
             self.runs.clear()

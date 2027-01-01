@@ -1342,14 +1342,14 @@ def idle(state, start, kata, settle=False):
     if terminal.get("reported") is not True:
         return "helper must report idle (no status)"
     reported = terminal["status"]["state"]
-    if reported == "done" and terminal["status"].get("app") == "claude-code" and os.name != "nt":
+    if reported == "done" and os.name != "nt" and Path(binary).name == "claude":
         if not settle:
             return ""
         # Claude's done can replace the Stop hook's idle, and hc can only send conditionally on idle.
         path = agent_status.terminal_path(start["pid"])
         terminal = json.loads(desktop.run(get, timeout=kata.remaining()))
         reported = terminal["status"]["state"]
-        if reported == "done" and path and terminal["status"].get("app") == "claude-code":
+        if reported == "done" and path:
             agent_status.report(path, "idle")
             return ""
     if reported == "done":
