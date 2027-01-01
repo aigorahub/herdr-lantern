@@ -272,6 +272,17 @@ sys.exit(0 if fixture['available'] else 3)
         self.assertEqual(code, 0, offer)
         self.assertEqual(offer['alternatives'][0]['quota'], 'unavailable')
 
+    def test_route_changed_before_start_rejected_without_waiting(self):
+        offer = self.configure_offer()
+        self.assertEqual(self.run_cli('configure', 'codex', '--kind', 'codex', '--model', 'another')[0], 0)
+        switch.field.write_json(machine_limit.settings_path(), dict(agents=1, cpu_percent=50))
+        with patch.object(machine_limit, 'counters', return_value=(0, 0)), patch.object(machine_limit, 'time') as clock:
+            clock.time.return_value = 0
+            clock.sleep.side_effect = AssertionError('invalid route waited for a place')
+            code, result = self.start(offer)
+        self.assertNotEqual(code, 0)
+        self.assertIn('unchanged', result['error'])
+
     def check_waiting_route(self, change, error):
         offer = self.configure_offer()
         before = len(self.commands())

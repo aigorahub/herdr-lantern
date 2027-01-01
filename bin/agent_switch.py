@@ -115,6 +115,13 @@ def verify_destination(binary: str, pane: str, slug: str, kind: str) -> None:
         raise ValueError("Replacement changed during startup")
 
 
+def validate_offer(offered: dict, token: str, source: dict) -> None:
+    if offered.get("token") != token or offered.get("source") != source:
+        raise ValueError("Offer is stale; inspect the source limit again")
+    if offered.get("started"):
+        raise ValueError("This offer already started a replacement agent")
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--state-dir", default=os.environ.get("LANTERN_HERD_STATE_DIR"))
@@ -182,13 +189,13 @@ def main() -> int:
 
         def read_offer():
             offered = field.read_json(offer_path, {})
-            if offered.get("token") != args.token or offered.get("source") != source:
-                raise ValueError("Offer is stale; inspect the source limit again")
-            if offered.get("started"):
-                raise ValueError("This offer already started a replacement agent")
-            return offered
+            validate_offer(offered, args.token, source)
+            route = field.read_json(config_path, {"routes": {}})["routes"].get(args.route)
+            if not route or offered.get("routes", {}).get(args.route) != route:
+                raise ValueError("Choose an unchanged configured route from this offer")
+            return offered, route
 
-        offered = read_offer()
+        offered, route = read_offer()
         context = args.context_file.read_bytes().decode("utf-8")
         if not context.strip() or len(context) > 48000:
             raise ValueError("Task context must contain 1-48000 characters")
@@ -204,10 +211,7 @@ def main() -> int:
             lock = runtime.FileLock(state / "switch.lock")
             while not lock.acquire():
                 time.sleep(0.05)
-            offered = read_offer()
-        route = field.read_json(config_path, {"routes": {}})["routes"].get(args.route)
-        if not route or offered.get("routes", {}).get(args.route) != route:
-            raise ValueError("Choose an unchanged configured route from this offer")
+            offered, route = read_offer()
         resolved, availability = resolve(route)
         if not availability.get("available"):
             raise ValueError(availability.get("reason", "Selected route is unavailable"))
