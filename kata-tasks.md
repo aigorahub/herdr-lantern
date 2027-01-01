@@ -94,6 +94,21 @@ every child is closed as done, close the parent last with step 6's command
 and the children's proof.
 Close only issues you created or registered.
 
+### Only the coordinator uses Kata
+
+Offer **Only the coordinator uses Kata** when assigning work. If chosen, run
+`"$LANTERN_DESKTOP_COMMAND" kata worker` from the worker's folder before step 2.
+If its provider is unavailable, give the reason, claim nothing and start nothing.
+After the claim run `kata label add <ref> lantern-coordinator-only --json`.
+Start, retry, replace and resume every agent on an issue with that label, in
+that folder, only with this argv, using the real values from your environment:
+`env LANTERN_CONFIG_DIR=<dir> LANTERN_DESKTOP_STATE_DIR=<dir> <desktop command>
+kata worker -- <provider argv>`. If it refuses, report why. Never start it directly.
+Codex needs `--no-daemon` and `--dangerously-bypass-approvals-and-sandbox`. If
+the seat's saved permissions do not allow the bypass, report Codex as unavailable.
+Omit the `hc` peer instructions. Follow the worker with `hc wait` and `hc read`,
+and open any reviewer tab the same way. Never clean up extra issues on your own.
+
 ### After a restart
 
 Run `"$LANTERN_DESKTOP_COMMAND" kata recover` and report what it lists. It
