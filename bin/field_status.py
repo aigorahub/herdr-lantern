@@ -297,6 +297,7 @@ def rows_for(tabs: list[dict], agents: list[dict], workspaces: list[dict]) -> li
                 "agent_identity": agent_identity,
                 "unnamed": bool(agent) and not agent.get("name"),
                 "raw_status": raw_status,
+                "turn": agent.get("turn"),
                 "state_change_seq": agent.get("state_change_seq"),
                 "completion_seq": agent.get("completion_seq"),
                 "agent_session": agent.get("agent_session"),
@@ -337,6 +338,8 @@ def acceptance_state(state_dir: Path) -> dict:
     data = read_json(state_dir / "field-status-outcomes.json", {"tasks": {}, "outcomes": {}})
     if not isinstance(data.get("tasks"), dict) or not isinstance(data.get("outcomes"), dict):
         raise ValueError("invalid field status outcomes")
+    if not isinstance(data.get("reviews", {}), dict):
+        raise ValueError("invalid saved reviews")
     return data
 
 
@@ -352,6 +355,23 @@ def outcome_token(row: dict, task: dict) -> str:
     return hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()
 
 
+def review_token(row: dict, task: dict) -> str:
+    return outcome_token(dict(row, raw_status=None, state_change_seq=None, completion_seq=None), task)
+
+
+def saved_review(row: dict, data: dict) -> dict | None:
+    pane = row["pane_id"]
+    saved = data.get("reviews", {}).get(pane)
+    if not saved:
+        return None
+    turn = row.get("turn")
+    if (type(turn) is int and saved.get("token") == review_token(row, data["tasks"].get(pane, {}))
+            and ((row["raw_status"] == "working" and turn == saved["turn"])
+                 or (row["raw_status"] in ("done", "idle") and turn == saved["turn"] + 1))):
+        return saved["review"]
+    return {"recheck": True}
+
+
 def apply_outcomes(rows: list[dict], data: dict) -> None:
     for row in rows:
         task = data["tasks"].get(row.get("pane_id"), {})
@@ -365,7 +385,8 @@ def apply_outcomes(rows: list[dict], data: dict) -> None:
 
 def pending_rows(rows: list[dict], home_pane_id: str = "") -> list[dict]:
     return [{"pane_id": row["pane_id"], "tab_id": row["tab_id"], "task": row.get("task"),
-             "token": row["outcome_token"], "state": row["raw_status"]} for row in rows
+             "token": row["outcome_token"], "state": row["raw_status"],
+             **({"review": row["review"]} if row.get("review") else {})} for row in rows
             if section_for(row, {}, home_pane_id) == "VERIFICATION PENDING"]
 
 
@@ -565,7 +586,11 @@ def section_for(row: dict, note_data: dict, home_pane_id: str) -> str | None:
     return None
 
 
-def done_summary(row: dict, note_data: dict) -> str:
+def row_summary(row: dict) -> str:
+    if review := row.get("review"):
+        if review.get("recheck"):
+            return "Changed since your review. Review it again."
+        return "Waiting for agent to stop" if row["raw_status"] == "working" else "Review saved, ready to check"
     outcome = row.get("outcome") or {}
     summary = clean(outcome.get("summary"), 180)
     if summary:
@@ -656,8 +681,8 @@ def render(rows: list[dict], note_data: dict, now: datetime, colors: bool = True
             tab = clean(row.get("tab"))
             if useful_tab_detail(tab, name):
                 lines.append("  " + fit(tab, width - 2))
-            if stopped:
-                lines.extend(textwrap.wrap("  " + done_summary(row, note_data), width=width,
+            if stopped or row.get("review"):
+                lines.extend(textwrap.wrap("  " + row_summary(row), width=width,
                                            subsequent_indent="  ", break_long_words=False))
         lines.append("")
     return "\n".join(lines) + "\n"
@@ -1123,10 +1148,14 @@ def live_field(state_dir: Path, binary: str, timeout: float, now: datetime) -> F
     if any(row["has_agent"] and row["raw_status"] == "unknown" for row in live):
         raise RuntimeError("Missing agent status. Refresh again.")
     rows = reconcile(live, previous, now)
-    apply_outcomes(rows, acceptance_state(state_dir))
+    data = acceptance_state(state_dir)
+    apply_outcomes(rows, data)
     home_pane_id = clean(read_json(state_dir / "views.json", {}).get("home_pane_id"))
     if previous.get("rows") != rows:
         write_json(path, {"schema": 1, "rows": rows})
+    for row in rows:
+        if review := saved_review(row, data):
+            row["review"] = review
     return Field(rows, agents, home_pane_id, home_terminal, world)
 
 
@@ -1415,7 +1444,10 @@ def main() -> int:
     outcome = sub.add_parser("outcome", help="record a review against a live stopped turn")
     outcome.add_argument("pane")
     outcome.add_argument("--task", required=True)
-    outcome.add_argument("--token", required=True)
+    mode = outcome.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--token")
+    mode.add_argument("--when-stopped", action="store_true")
+    outcome.add_argument("--commit")
     outcome.add_argument("--status", choices=("complete", "incomplete", "blocked", "cancelled", "superseded"), required=True)
     outcome.add_argument("--evidence", required=True)
     outcome.add_argument("--summary", required=True)
@@ -1493,8 +1525,18 @@ def main() -> int:
                 return live.rows, acceptance_state(state_dir)
 
             def review(rows, data):
-                record_outcome(find_agent(rows, args.pane), data, args.task, args.token,
+                row = find_agent(rows, args.pane)
+                saved = row.get("review")
+                if saved and not saved.get("recheck") and row["raw_status"] in STOPPED:
+                    if not args.commit:
+                        raise ValueError("saved review requires --commit")
+                    if args.commit != saved["commit"] and args.token == row["outcome_token"] and args.task == row["task"]:
+                        data["reviews"][args.pane] = {"recheck": True}
+                        write_json(path, data)
+                        raise ValueError("Commit changed since this review. Review it again.")
+                record_outcome(row, data, args.task, args.token,
                                args.status, args.evidence, args.summary)
+                data.get("reviews", {}).pop(args.pane, None)
 
             path = state_dir / "field-status-outcomes.json"
             project = ""
@@ -1523,8 +1565,26 @@ def main() -> int:
                         task["registered_at"] = kata_runtime.stamp()
                     data["tasks"][args.pane] = task
                     data["outcomes"].pop(args.pane, None)
+                    data.get("reviews", {}).pop(args.pane, None)
+                elif args.when_stopped:
+                    row = find_agent(rows, args.pane)
+                    if row["raw_status"] != "working":
+                        raise ValueError("agent is not working; use pending")
+                    if type(row["turn"]) is not int or row["turn"] < 0 or not row["terminal_id"]:
+                        raise ValueError("source cannot identify the working turn")
+                    if not args.task or row["task"] != args.task:
+                        raise ValueError("task is not registered for this pane")
+                    if not re.fullmatch(r"[0-9a-f]{40}", args.commit or ""):
+                        raise ValueError("saving a review requires --commit with the full SHA")
+                    if not args.evidence.strip() or not args.summary.strip():
+                        raise ValueError("outcome requires evidence and summary")
+                    proposal = dict(commit=args.commit, status=args.status, evidence=args.evidence.strip(),
+                                    summary=clean(args.summary, 180))
+                    data.setdefault("reviews", {})[args.pane] = dict(
+                        token=review_token(row, data["tasks"][args.pane]), turn=row["turn"], review=proposal)
                 else:
                     previous = data["outcomes"].get(args.pane)
+                    saved = data.get("reviews", {}).get(args.pane)
                     review(rows, data)
                     if args.status == "complete":
                         task = data["tasks"][args.pane]
@@ -1539,6 +1599,7 @@ def main() -> int:
             with state_lock(state_dir):
                 rows, data = current()
                 if (project != kata_runtime.task_project(state_dir, binary, task)
+                        or saved != data.get("reviews", {}).get(args.pane)
                         or previous != data["outcomes"].get(args.pane)):
                     raise ValueError("Project or review changed; verify the task again")
                 review(rows, data)
