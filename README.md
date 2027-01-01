@@ -288,7 +288,8 @@ between turns. Lantern installs a
 Stop hook for Claude Code on macOS and Linux in Kata record mode.
 Native Windows Claude and other helpers need their own integration to
 report `idle`. Wakes stay blocked without that report.
-A `done` status cannot trigger a wake.
+On macOS and Linux, a `done` status from Claude Code also counts as ready.
+A `done` status from any other helper cannot trigger a wake.
 
 For unfinished recurring work the chat creates one every-minute job. Field Status
 records the run in Kata before typing a fixed wake into its own idle,
