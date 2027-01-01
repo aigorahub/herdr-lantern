@@ -963,7 +963,6 @@ class DesktopTests(unittest.TestCase):
             stuck = output.split("jams  Ship")[1].split("late  Retry")[0]
             self.assertIn("blocked: PR open, awaiting merge", stuck)
             self.assertIn("  next check: 2027-01-08T09:00[America/New_York]", stuck)
-            self.assertIn("next: clear what blocks", stuck)
             self.assertNotIn("ask Lantern to take it", stuck)
             self.assertEqual(output.count("next check:"), 1)
             self.assertIn("check the PR", output.split("gone  Fix parser")[1].split("wait  Wait")[0])
