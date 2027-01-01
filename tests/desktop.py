@@ -543,7 +543,9 @@ else:
                     self.assertIn("local", self.kata("worker", "--", "claude", code=1))
                     self.assertIn("claude: unavailable", self.kata("worker"))
                     with self.subTest("missing provider"), patch.dict(os.environ, PATH=tmp):
-                        self.assertIn("claude: unavailable, not installed", self.kata("worker"))
+                        support = self.kata("worker")
+                        self.assertIn("claude: unavailable, not installed", support)
+                        self.assertIn("grok: unavailable, Lantern has not verified it", support)
                     with self.subTest("inactive runtime"), patch.dict(config, HELPER_KATA_RUNTIME="off"):
                         self.assertIn("HELPER_KATA_RUNTIME", self.kata("worker", "--", "claude", code=1))
                     address = "unix://" + tmp + "/daemon"
@@ -554,11 +556,24 @@ else:
                     with self.subTest("lsof error"), patch.object(subprocess, "run", side_effect=[
                             reply, reply, reply, subprocess.CompletedProcess([], 1, "", "failed")]):
                         self.assertIn("lsof", self.kata("worker", "--", "claude", code=1))
+                    with self.subTest("sandbox rejects profile"), patch.object(shutil, "which", return_value="claude"), \
+                            patch.object(subprocess, "run", side_effect=[
+                                reply, reply, reply, subprocess.CompletedProcess([], 1, "", ""),
+                                subprocess.CompletedProcess([], 1)]) as run:
+                        self.assertIn("claude: unavailable, sandbox", self.kata("worker"))
+                        self.assertEqual(run.call_args.args[0][-1], "/usr/bin/true")
                     if os.name != "nt":
                         with self.subTest("shared launcher"), patch.dict(os.environ, PATH=tmp):
                             (Path(tmp) / "hc").symlink_to(sys.executable)
                             self.assertIn("hc", self.kata("worker", "--", "claude", code=1))
-            execute.assert_not_called()
+                    execute.assert_not_called()
+                    with self.subTest("TCP endpoint missing from lsof"):
+                        health["selected"]["endpoint"] = health["daemons"][0]["address"] = "127.0.0.1:4321"
+                        reply.stdout = json.dumps(health)
+                        with patch.object(subprocess, "run", side_effect=[
+                                reply, reply, reply, subprocess.CompletedProcess([], 1, "", "")]):
+                            self.kata("worker", "--", "claude")
+                        self.assertIn('(deny network-outbound (remote ip "localhost:4321"))', execute.call_args.args[1][-2])
 
     def kata(self, *args, code=0):
         output = io.StringIO()

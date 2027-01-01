@@ -42,6 +42,7 @@ def profile():
         raise ValueError("Kata database is outside its home")
 
     params = []
+    # macOS refuses setuid programs in a sandbox, and status hooks need ps.
     rules = ["(version 1)", "(allow default)", '(allow process-exec (literal "/bin/ps") (with no-sandbox))']
 
     def parameter(path):
@@ -75,6 +76,8 @@ def profile():
         sockets.append(url.path)
     elif not url.port:
         raise ValueError("Cannot identify the Kata listener")
+    else:
+        rules.append(f'(deny network-outbound (remote ip "localhost:{url.port}"))')
     pid = daemon.get("pid")
     if type(pid) is not int or pid <= 0:
         raise ValueError("Cannot identify the Kata daemon PID")
@@ -97,11 +100,12 @@ def launch(argv):
         reason = unsupported("claude")
         if not reason:
             try:
-                profile()
+                if subprocess.run(profile() + ["/usr/bin/true"], capture_output=True, timeout=3).returncode:
+                    reason = "sandbox probe failed"
             except (OSError, ValueError, KeyError, RuntimeError, subprocess.SubprocessError) as exc:
                 reason = desktop.field.clean(exc, 400)
         for name in desktop.HELPERS:
-            problem = (unsupported(name) or reason) if shutil.which(name) else "not installed"
+            problem = unsupported(name) or (reason if shutil.which(name) else "not installed")
             print(f"{name}: " + (f"unavailable, {problem}" if problem else "supported"))
         return
 
