@@ -134,28 +134,29 @@ new request from that actor. If `changed` is false, refresh and report it.
 
 ## Send a finished PR back for a fix
 
-Before any write or send here, require this chat's live claim, or claim an unowned or
-expired issue as in step 2. Expiry alone is not step 4's lost claim: don't stop the
-agent. If the claim fails or someone else holds it, write and send nothing and say so.
-After each PR review run `kata comment <ref> -m "Reviewed commit <full SHA>: <result>"`.
-Never edit an old one. Until a fix clears, this overrides steps 5 and 6: don't merge
-or close, and keep the `Fix requested` note and `stuck`.
-- Request: run `gh pr view <PR> --json url,state,headRefName,headRefOid,isDraft`
-  and `kata list --status open --meta work.pr_url=<url> --limit 0 --json`. Require
-  an open PR and exactly one issue. Never create one. Set `work.attention_msg` to
-  `Fix requested, not sent, reviewed <7-character SHA>: <reason>`, then `work.attention`
-  to `stuck`. Keep any other blocker after it. Repeating the same request changes
-  nothing. Only a different reason is added and sets `send tried` back to `not sent`.
-  With no saved review write `unreviewed` and comment `Unreviewed head <full SHA>`.
-  If not a draft, ask before `gh pr ready <url> --undo`.
-- Send only when the user says so. Change `not sent` to `send tried`, then run
-  `"$LANTERN_DESKTOP_COMMAND" kata doctor <ref>`. Only on `agent: original, in <terminal>.`
-  and `hc get --json <terminal>` showing idle or done, run `hc send --json <terminal>
-  "<reasons and PR URL>"` once. If a check fails or hc says `blocked`, `not_found` or
-  `finished`, restore `not sent`. On other failures read the terminal. Never resend unasked.
-- If not original, show branch and commit from `gh` and the checkout from `kwt list -g
-  --json`. Call sessions that only mention the PR "possible history". Start nothing.
+Without the user's reason for a fix, ask and write nothing. Before any write or send here,
+require this chat's live claim, or claim an unowned or expired issue as in step 2. If you
+can't, write and send nothing and say so. Expiry alone is not step 4's lost claim: don't
+stop the agent. After each PR review run `kata comment <ref> -m "Reviewed commit <full
+SHA>: <result>"`. Never edit an old one. Until a fix clears, this overrides steps 5 and 6:
+don't merge or close, and keep the `Fix requested` note and `stuck`.
+- Request: run `gh pr view <PR> --json url,state,headRefName,headRefOid,isDraft` and
+  `kata list --status open --meta work.pr_url=<url> --limit 0 --json`. Require an open PR
+  and exactly one issue. Never create one. Set `work.attention_msg` to `Fix requested, not
+  sent, reviewed <7-character SHA>: <reason>`, then `work.attention` to `stuck`. Keep any
+  other blocker after it. Repeating a request changes nothing. Only a different reason is
+  added and resets `send tried` to `not sent`. With no saved review write `unreviewed` and
+  comment `Unreviewed head <full SHA>`. If not draft, ask before `gh pr ready <url> --undo`.
+- Send only when asked and the note says `not sent`. On `send tried`, say so and resend only
+  if the terminal shows it never arrived and the user confirms. Set `send tried`. Run
+  `"$LANTERN_DESKTOP_COMMAND" kata doctor <ref>`, `hc get --json <terminal>`, then doctor
+  again. If both doctors say `agent: original, in <terminal>.` and hc idle or done, at once
+  run `hc send --json <terminal> "<reasons and PR URL>"` once. If a check fails or hc says
+  `blocked`/`not_found`/`finished`, restore `not sent`. On other errors read the terminal.
+- If not original, show branch and commit from `gh` and `workspace.path` from `kwt pr list
+  --project github.com/<owner>/<repo> --state all --json` only where `url` is this PR, or
+  say no checkout found. Call sessions just naming the PR "possible history". Start nothing.
 - Once the agent stops, `pending` lists its turn. If its pane moved and has no task, run
   `task <pane> <ref>` and read `pending` again. Review the PR head. Clear only if it is
-  not the saved commit and fixes every reason. Then keep any other blocker, or set "PR
-  open, awaiting merge" and `ok`.
+  newer than the saved commit, not a reset to an older one, and fixes every reason. Then
+  keep any other blocker, or set "PR open, awaiting merge" and `ok`.
