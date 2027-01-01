@@ -1874,7 +1874,7 @@ class MonitorTests(unittest.TestCase):
         self.assertIn("no agent, kept for the next brief", self.correction("--send", "--to", "kid2"))
         self.assertFalse(self.sent)
         self.seat("kid0")
-        preview = self.select_correction("kid0", "kid1")
+        preview = self.select_correction("kid0", "--to", "kid1")
         for text in ("kid0", "kid1", "8 left alone", "Use seconds"):
             self.assertIn(text, preview)
         self.assertFalse(self.sent)

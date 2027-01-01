@@ -123,7 +123,7 @@ def parse_args(args):
     parser.add_argument("--revision")
     action = parser.add_mutually_exclusive_group()
     action.add_argument("--file", type=Path)
-    parser.add_argument("--to", nargs="+", default=[])
+    parser.add_argument("--to", action="extend", nargs="+", default=[])
     parser.add_argument("--all", action="store_true")
     parser.add_argument("--again", action="store_true")
     action.add_argument("--send", action="store_true")
