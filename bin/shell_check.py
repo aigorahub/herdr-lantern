@@ -1,6 +1,7 @@
 """Check file command resolution without invoking the commands."""
 import os
 import re
+import shlex
 import signal
 import subprocess
 import tempfile
@@ -12,16 +13,16 @@ PLUGIN = Path(__file__).resolve().parents[1] / "claude-plain-files"
 
 
 def probe(shell, claude):
-    name = Path(shell).name
-    if name not in ("bash", "zsh"):
+    if (name := Path(shell).name) not in ("bash", "zsh"):
         return None
     script = ""
     if claude:
-        script = f'if [ -f "$HOME/.{name}rc" ]; then . "$HOME/.{name}rc"; fi\n'
+        rc = shlex.quote(str(Path.home() / f".{name}rc"))
+        script = f'if [ -f {rc} ]; then . {rc}; fi\n'
         if name == "bash":
             script += "shopt -s expand_aliases\n"
     for cmd in NAMES:
-        script += f"\\builtin printf '\\n__lantern_{cmd}__\\n'; \\typeset -f '{cmd}' >/dev/null && \\unalias '{cmd}' 2>/dev/null || :; \\command -v '{cmd}' || \\exit 1\n"
+        script += f"\\builtin printf '\\n__lantern_{cmd}__\\n'; \\builtin typeset -f '{cmd}' >/dev/null && \\builtin unalias '{cmd}' 2>/dev/null || :; \\builtin command -v '{cmd}' || \\exit 1\n"
     # A background job from a startup file can keep a pipe open after the shell exits.
     with tempfile.TemporaryFile() as output, subprocess.Popen(
             [shell, "-lc", script], start_new_session=True,

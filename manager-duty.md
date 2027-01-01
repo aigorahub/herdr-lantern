@@ -53,7 +53,7 @@ this run”. Only if accepted, add both `plain` arguments before the task on
 every local Claude launch, resume and replacement, and give local leads both
 and the checker's absolute path for their agents. `agent-switch` can't pass
 them, so report its Claude replacements. Have each lead and worker first run
-`command -v \cat \ls \head \tail` and report it. Read it before calling
+`\builtin command -v \cat \ls \head \tail` and report it. Read it before calling
 setup ready. With the option on, Claude must show four paths. Otherwise report
 any shortcut but an `ls` alias that only adds flags. Never stop a process for
 low CPU or repeat an edit because of a shortcut.

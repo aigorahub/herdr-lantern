@@ -188,21 +188,26 @@ class ShellCheckTests(unittest.TestCase):
                 continue
             with self.subTest(shell=shell):
                 os.environ["SHELL"] = shutil.which(shell)
+                profile = ".bash_profile" if shell == "bash" else ".zprofile"
+                (self.home / profile).write_text(f'export HOME="{self.home}/other"\n')
+                ran = self.home / f"{shell}-ran"
                 rc = self.home / f".{shell}rc"
-                rc.write_text("""echo starting
+                rc.write_text(f"""echo starting
 alias tail='tail -f'
-alias command='touch "$HOME/ran"; command'
-alias cat='touch "$HOME/ran"; read answer'
-ls() { touch "$HOME/ran"; read answer; }
-go() { echo wrapped; }
-[ -f "$HOME/missing" ] && . "$HOME/missing"
+command() {{ touch "{ran}"; builtin command "$@"; }}
+alias unalias='touch "{ran}"; builtin unalias'
+alias command='touch "{ran}"; command'
+alias cat='touch "{ran}"; read answer'
+ls() {{ touch "{ran}"; read answer; }}
+go() {{ echo wrapped; }}
+[ -f "{self.home}/missing" ] && . "{self.home}/missing"
 """)
                 before = rc.read_bytes()
                 result = self.check()
                 self.assertIn("cat (alias)", result["message"])
                 self.assertIn("tail (alias)", result["message"])
                 self.assertIn("ls (function)", result["message"])
-                self.assertFalse((self.home / "ran").exists())
+                self.assertFalse(ran.exists())
 
                 flag, plugin = result["plain"]
                 self.assertEqual(flag, "--plugin-dir")
@@ -227,6 +232,7 @@ go() { echo wrapped; }
                         child.kill()
                     out.seek(0)
                     self.assertEqual(out.read().splitlines(), [b"starting", b"inherited", b"contents", b"sample", b"wrapped"])
+                self.assertFalse(ran.exists())
                 self.assertEqual(rc.read_bytes(), before)
                 rc.write_text("alias ls='ls -G --color=auto'\n")
                 self.assertEqual(self.check(), {"message": "", "plain": []})
@@ -237,10 +243,10 @@ go() { echo wrapped; }
         (self.home / ".bashrc").write_text(f"""exec "{sys.executable}" -c '
 import os, subprocess, time
 job = subprocess.Popen(["sleep", "60"], start_new_session=True)
-with open(os.environ["HOME"] + "/jobs", "w") as out:
+with open("{self.home}/jobs", "w") as out:
     print(os.getpid(), job.pid, file=out)
 time.sleep(10)
-open(os.environ["HOME"] + "/finished", "w").close()'
+open("{self.home}/finished", "w").close()'
 """)
         jobs = self.home / "jobs"
 

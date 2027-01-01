@@ -3,7 +3,7 @@
     "SessionStart": [{
       "hooks": [{
         "type": "command",
-        "command": "if [ -n \"$CLAUDE_ENV_FILE\" ]; then printf '\\n%s\\n' 'unalias \\cat \\ls \\head \\tail 2>/dev/null || :; unset -f \\cat \\ls \\head \\tail 2>/dev/null || :' >> \"$CLAUDE_ENV_FILE\"; fi"
+        "command": "if [ -n \"$CLAUDE_ENV_FILE\" ]; then printf '\\n%s\\n' '\\builtin unalias \\cat \\ls \\head \\tail 2>/dev/null || :; \\builtin unset -f \\cat \\ls \\head \\tail 2>/dev/null || :' >> \"$CLAUDE_ENV_FILE\"; fi"
       }]
     }]
   }
