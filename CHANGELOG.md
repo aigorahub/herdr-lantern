@@ -4,6 +4,12 @@ All notable changes to Lantern, by Elves are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- In record mode, `lantern-app kata-correction` previews plan changes for
+  selected assignments, checks each agent before sending and tracks replies.
+  Missed corrections stay local for the next brief.
+
 ## [0.24.0] - 2026-12-30
 
 ### Added

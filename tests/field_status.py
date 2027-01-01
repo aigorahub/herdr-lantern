@@ -1783,13 +1783,137 @@ class MonitorTests(unittest.TestCase):
                     owner="bot", revision=4, assignment_expires_on=issue["assignment_expires_on"])
         return subprocess.CompletedProcess(argv, 0, json.dumps(dict(data, **changes)))
 
+    def correction_group(self):
+        self.children = {f"kid{i}": self.claimed(f"kid{i}", uid=f"uid{i}", title=f"Part {i}") for i in range(10)}
+        self.pids = {"term2": 42, "term3": 43}
+        live = field()
+        live[1][1]["terminal_id"] = "term2"
+        world = self.desktop.World({}, dict(zip(("tabs", "agents", "workspaces"), live)), {})
+        self.section = self.state / "section"
+        self.section.write_text("Use seconds", encoding="utf-8")
+
+        def run(argv, **kwargs):
+            if argv[:2] == ["hc", "get"]:
+                data = dict(self.home, address=argv[3], foreground={"pid": self.pids[argv[3]]})
+            elif argv[:2] == ["hc", "send"]:
+                self.assertEqual(argv[2:-1], ["--json", "term2"])
+                self.assertEqual(kwargs["timeout"], 75)
+                with status.state_lock(self.state):
+                    saved = status.read_json(self.state / "kata-corrections.json", {})
+                    self.assertEqual(saved["uid0"]["r1"]["state"], "uncertain")
+                self.sent.append(argv[-1])
+                if self.send_error == "blocked":
+                    return subprocess.CompletedProcess(argv, 1, "", '{"error":{"kind":"blocked"}}')
+                if self.send_error:
+                    raise self.send_error
+                data = {"turn": 2}
+            elif argv[0] == "kata" and argv[2] == "show" and argv[1] == "--project=sample":
+                if argv[3] == "root":
+                    data = {"kata_api_version": 1, "issue": {"uid": "parent", "short_id": "root"},
+                            "children": list(self.children.values())}
+                else:
+                    data = {"kata_api_version": 1, "issue": self.children[argv[3]], "children": []}
+            elif argv[0] == "kata" and argv[2] == "status":
+                return self.claim_status(argv)
+            else:
+                return self.command(argv, **kwargs)
+            return subprocess.CompletedProcess(argv, 0, json.dumps(data))
+
+        for mock in (patch.object(subprocess, "run", run), patch.object(self.desktop, "read_world", return_value=world),
+                     patch.object(self.desktop.runtime, "process_start", return_value="start")):
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def seat(self, ref, pane=2):
+        argv = ["field", "--state-dir", str(self.state), "--herdr", str(self.desktop.READER), "task", f"w{pane}:p1", ref]
+        with patch.object(sys, "argv", argv):
+            self.assertEqual(status.main(), 0)
+
+    def correction(self, *args, ref="root", code=0):
+        argv = ["lantern-app", "kata-correction", ref, *(["--revision", "r1"] if args else []), *args]
+        with patch.object(sys, "argv", argv), redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
+            self.assertEqual(self.desktop.main(), code, err.getvalue())
+        return out.getvalue()
+
+    def select_correction(self, *refs):
+        return self.correction("--file", str(self.section), "--to", *refs)
+
+    def test_correction_targets_only_previewed_original_agents(self):
+        self.correction_group()
+        self.select_correction("kid2")
+        listed = self.correction(ref="kid2")
+        self.assertIn("previewed, not approved", listed)
+        self.assertNotIn("Not sent", listed)
+        self.correction("--file", str(self.section), "--to", "else", code=1)
+        self.section.write_text("Use\x1bseconds", encoding="utf-8")
+        self.correction("--file", str(self.section), "--all", code=1)
+        self.section.write_text("Use seconds", encoding="utf-8")
+        self.seat("kid2")
+        self.seat("kid2", 3)
+        self.seat("kid1", 3)
+        self.select_correction("kid2")
+        self.assertIn("no agent", self.correction("--send"))
+        self.assertFalse(self.sent)
+        self.seat("kid0")
+        preview = self.select_correction("kid0", "kid1")
+        for text in ("kid0", "kid1", "8 left alone", "Use seconds"):
+            self.assertIn(text, preview)
+        self.assertFalse(self.sent)
+        self.pids["term3"] += 1
+        self.assertIn("agent replaced", self.correction("--send"))
+        self.assertEqual(len(self.sent), 1)
+        self.assertIn("Plan correction r1 for kid0", self.sent[0])
+        self.assertIn(self.sent[0], preview)
+        self.assertIn("Awaiting reply", self.correction(ref="kid0"))
+        self.assertIn("Not sent", self.correction(ref="kid1"))
+        self.assertIn("Use seconds", self.correction(ref="kid1"))
+        self.correction("--reply", "covered", "--to", "kid0")
+        self.assertIn("Already covered", self.correction())
+        self.seat("kid1", 3)
+        self.select_correction("kid0", "kid1", "--again")
+        self.pids["term3"] += 1
+        self.seat("kid1", 3)
+        self.assertIn("agent replaced", self.correction("--send"))
+        self.assertEqual(len(self.sent), 1)
+        self.correction("--reply", "awaiting", "--to", "kid1")
+        self.assertIn("Awaiting reply", self.correction(ref="kid1"))
+        self.correction("--reply", "changing", "--to", "kid1")
+        self.assertIn("Changing code", self.correction(ref="kid1"))
+        self.pids["term3"] += 1
+        self.assertIn("Not sent", self.correction(ref="kid1"))
+        self.section.write_text("Use minutes", encoding="utf-8")
+        self.correction("--file", str(self.section), "--all", code=1)
+
+    def test_uncertain_correction_requires_explicit_retry(self):
+        self.correction_group()
+        self.seat("kid0")
+        self.select_correction("kid0")
+        self.send_error = subprocess.TimeoutExpired("hc", 75)
+        self.assertIn("delivery uncertain", self.correction("--send"))
+        self.seat("kid0")
+        self.select_correction("kid0")
+        self.correction("--send")
+        self.assertEqual(len(self.sent), 1)
+        self.select_correction("kid0", "--again")
+        self.select_correction("kid1")
+        self.assertIn("delivery uncertain", self.correction(ref="kid0"))
+        self.send_error = "blocked"
+        self.select_correction("kid0", "--again")
+        self.assertIn("blocked", self.correction("--send"))
+        self.assertIn("Not sent", self.correction())
+        self.assertEqual(len(self.sent), 2)
+        self.select_correction("kid0")
+        self.children["kid0"]["assignment_expires_on"] = None
+        self.assertIn("claim lapsed", self.correction("--send"))
+        self.assertEqual(len(self.sent), 2)
+
     def test_registration_requires_an_open_issue_under_a_live_timed_claim(self):
         live = field("working")
         world = self.desktop.World({}, dict(zip(("tabs", "agents", "workspaces"), live)), {})
         names = {}
 
         def run(argv, **kwargs):
-            if argv[0] == "sh" or argv[1] in ("health", "projects"):
+            if argv[0] in ("sh", "hc") or argv[1] in ("health", "projects"):
                 return self.command(argv, **kwargs)
             if argv[2] == "status":
                 return self.claim_status(argv, **names)
@@ -1880,7 +2004,7 @@ class MonitorTests(unittest.TestCase):
         def show(argv, **kwargs):
             if reader and reader in argv and argv[-1] == "list":
                 return subprocess.CompletedProcess(argv, 0, json.dumps(dict(result=world.view)))
-            if argv[0] == "sh" or argv[1] in ("health", "projects"):
+            if argv[0] in ("sh", "hc") or argv[1] in ("health", "projects"):
                 return self.command(argv, **kwargs)
             if argv[2] == "status":
                 return self.claim_status(argv)

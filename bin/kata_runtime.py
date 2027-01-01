@@ -1387,6 +1387,9 @@ def tick(kata, state, data, target, feed):
         lock.close()
 
 
+SEND_REFUSALS = ("status_mismatch", "blocked", "not_found", "finished")
+
+
 def deliver(kata, state, data, target, feed):
     project_uid, paused = kata.authority()
     kata.project_uid = project_uid
@@ -1492,7 +1495,7 @@ def deliver(kata, state, data, target, feed):
         not_delivered()
         return block
     if result.returncode:
-        if json.loads(result.stderr)["error"]["kind"] not in ("status_mismatch", "blocked", "not_found", "finished"):
+        if json.loads(result.stderr)["error"]["kind"] not in SEND_REFUSALS:
             raise ValueError("Uncertain wake")
         not_delivered()
         return "not delivered"
