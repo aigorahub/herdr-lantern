@@ -1522,6 +1522,30 @@ print(data)
             self.assertIn("Helper missing or invalid", usage.render(self.collect()))
         self.assertFalse((self.root / "called").exists())
 
+        gui.replace(self.helper)
+        field.write_json(self.prefs, {"vibepulse_export": str(self.helper)})
+        field.write_json(self.root / "limits", self.limits)
+        removed, checked = threading.Event(), threading.Event()
+        read = sources.vibepulse_read
+
+        def remove_during_limits(path, kind, cancel, owner_fd):
+            if kind == "limits":
+                limits = read(path, kind, cancel, owner_fd)
+                self.helper.unlink()
+                removed.set()
+                self.assertTrue(checked.wait(5))
+                return limits
+            self.assertTrue(removed.wait(5))
+            try:
+                return read(path, kind, cancel, owner_fd)
+            finally:
+                checked.set()
+
+        with patch.object(sources, "vibepulse_read", remove_during_limits):
+            snapshot = self.collect()
+        self.assertEqual(snapshot["vibepulse_limits"], self.limits)
+        self.assertEqual(snapshot["vibepulse_error"], "Helper missing or invalid.")
+
     def test_failed_herdr_scan_still_collects_exports(self):
         self.tabs.side_effect = RuntimeError("scan timed out")
         field.write_json(self.root / "limits", self.limits)

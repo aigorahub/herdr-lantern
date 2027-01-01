@@ -616,6 +616,11 @@ echo "$(swift build -c release --show-bin-path)/vibepulse-export"
 Quit any released version of VibePulse. Run `swift run VibePulse` from the
 same checkout. Refresh the app to save the results for the helper.
 
+This build refreshes on startup and shares the released app's saved history
+but uses its own settings. If you use an AgentsView server, this build shows
+and saves local usage until you set up the server again. Changing the
+source clears stored history and today's chart points before the next fetch.
+
 Add the helper's absolute path to `usage-preferences.json`, next to any
 settings already there:
 
