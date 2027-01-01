@@ -56,6 +56,7 @@ class Field(NamedTuple):
     home_pane_id: str
     home_terminal: str
     world: World | None
+    unlinked: tuple[str, ...] = ()
 
 
 def clean(value: object, limit: int | None = 90) -> str:
@@ -363,9 +364,30 @@ def apply_outcomes(rows: list[dict], data: dict) -> None:
             row["outcome"] = outcome
 
 
+def helper_label(addresses):
+    return f"{len(addresses)} helper{'s' if len(addresses) != 1 else ''}"
+
+
+def helper_text(row):
+    helpers = row.get("helpers", {})
+    parts = []
+    if working := helpers.get("working"):
+        parts.append(f"{helper_label(working)} still working ({', '.join(working)})")
+    if unclear := helpers.get("unclear"):
+        parts.append(f"Check {helper_label(unclear)}, state unclear ({', '.join(unclear)})")
+    return ". ".join(parts)
+
+
+def unlinked_warning(addresses):
+    verb, pronoun = ("belongs", "it") if len(addresses) == 1 else ("belong", "them")
+    return (f"Can't tell which lead {helper_label(addresses)} {verb} to ({', '.join(addresses)}). "
+            f"Check {pronoun} before closing.")
+
+
 def pending_rows(rows: list[dict], home_pane_id: str = "") -> list[dict]:
     return [{"pane_id": row["pane_id"], "tab_id": row["tab_id"], "task": row.get("task"),
-             "token": row["outcome_token"], "state": row["raw_status"]} for row in rows
+             "token": row["outcome_token"], "state": row["raw_status"],
+             **({"helpers": text} if (text := helper_text(row)) else {})} for row in rows
             if section_for(row, {}, home_pane_id) == "VERIFICATION PENDING"]
 
 
@@ -390,6 +412,9 @@ def record_outcome(row: dict, data: dict, task_id: str, token: str,
         raise ValueError("source cannot identify the stopped turn; keep verification pending")
     if token != outcome_token(row, task):
         raise ValueError("stale outcome token; read pending again")
+    if status == "complete" and row.get("helpers", {}).get("working"):
+        retry = "it stops" if len(row["helpers"]["working"]) == 1 else "they stop"
+        raise ValueError(f"{helper_text(row)}. Complete not recorded; retry when {retry}")
     if not evidence.strip() or not summary.strip():
         raise ValueError("outcome requires evidence and summary")
     previous = data["outcomes"].get(row["pane_id"], {})
@@ -657,8 +682,9 @@ def render(rows: list[dict], note_data: dict, now: datetime, colors: bool = True
             if useful_tab_detail(tab, name):
                 lines.append("  " + fit(tab, width - 2))
             if stopped:
-                lines.extend(textwrap.wrap("  " + done_summary(row, note_data), width=width,
-                                           subsequent_indent="  ", break_long_words=False))
+                for detail in (done_summary(row, note_data), helper_text(row)):
+                    lines.extend(textwrap.wrap("  " + detail, width=width,
+                                               subsequent_indent="  ", break_long_words=False))
         lines.append("")
     return "\n".join(lines) + "\n"
 
@@ -1127,7 +1153,8 @@ def live_field(state_dir: Path, binary: str, timeout: float, now: datetime) -> F
     home_pane_id = clean(read_json(state_dir / "views.json", {}).get("home_pane_id"))
     if previous.get("rows") != rows:
         write_json(path, {"schema": 1, "rows": rows})
-    return Field(rows, agents, home_pane_id, home_terminal, world)
+    unlinked = attach_helpers(rows, world) if world else ()
+    return Field(rows, agents, home_pane_id, home_terminal, world, unlinked)
 
 
 def refresh_locked(state_dir: Path, binary: str, timeout: float, now: datetime, colors: bool,
@@ -1136,9 +1163,55 @@ def refresh_locked(state_dir: Path, binary: str, timeout: float, now: datetime, 
     field = live_field(state_dir, binary, timeout, now)
     # The viewport clips at the measured width even below render's layout floor.
     columns = shutil.get_terminal_size((88, 24)).columns
+    if field.unlinked and pending_rows(field.rows, field.home_pane_id):
+        alerts = [*alerts, unlinked_warning(field.unlinked)]
     return render(field.rows, note_data, now, colors, columns, field.home_pane_id,
                   warning=machine_warning(field.rows, width=columns), schedules=schedules, alerts=alerts, tasks=tasks,
                   project=project, inbox=inbox)
+
+
+def ancestors(address, terminals):
+    visited = {address}
+    parent = terminals[address].get("parent")
+    while isinstance(parent, str) and parent and "/" not in parent and parent not in visited:
+        yield parent
+        if parent not in terminals:
+            break
+        visited.add(parent)
+        parent = terminals[parent].get("parent")
+
+
+def attach_helpers(rows, world):
+    agents = {row["terminal_id"]: row for row in rows if row["has_agent"]}
+    panes = {pane.get("terminal_id") for pane in world.view.get("panes", [])}
+    programs = set.union(*AGENT_PROGRAMS.values())
+    unlinked = []
+    for address, terminal in world.terminals.items():
+        if "/" in address or terminal.get("state") != "live" or agents.get(address, {}).get("task"):
+            continue
+        status = terminal.get("status")
+        status = status if isinstance(status, dict) else {}
+        app = status.get("app")
+        if not isinstance(app, str) or not app:
+            foreground = terminal.get("foreground")
+            if not isinstance(foreground, dict) or not identities(foreground) & programs:
+                continue
+        state = status.get("state")
+        if state in ("idle", "done"):
+            continue
+        kind = "working" if state == "working" else "unclear"
+        linked = False
+        for parent in ancestors(address, world.terminals):
+            if parent not in world.terminals:
+                if not linked and address not in panes and kind == "working":
+                    unlinked.append(clean(address))
+                break
+            if lead := agents.get(parent):
+                linked = True
+                lead.setdefault("helpers", {}).setdefault(kind, []).append(clean(address))
+                if lead.get("task"):
+                    break
+    return tuple(unlinked)
 
 
 def running_children(terminals: dict[str, dict]) -> dict[str, str]:
@@ -1146,12 +1219,9 @@ def running_children(terminals: dict[str, dict]) -> dict[str, str]:
     for address, terminal in terminals.items():
         if "/" in address or terminal.get("state") != "live":
             continue
-        visited = {address}
-        parent = terminal.get("parent")
-        while isinstance(parent, str) and "/" not in parent and parent in terminals and parent not in visited:
-            children.setdefault(parent, address)
-            visited.add(parent)
-            parent = terminals[parent].get("parent")
+        for parent in ancestors(address, terminals):
+            if parent in terminals:
+                children.setdefault(parent, address)
     return children
 
 
@@ -1490,7 +1560,7 @@ def main() -> int:
 
             def current():
                 live = live_field(state_dir, binary, args.timeout, datetime.now(timezone.utc))
-                return live.rows, acceptance_state(state_dir)
+                return live, acceptance_state(state_dir)
 
             def review(rows, data):
                 record_outcome(find_agent(rows, args.pane), data, args.task, args.token,
@@ -1507,10 +1577,12 @@ def main() -> int:
                     task["project"] = bound
                     claim = kata_runtime.register(state_dir, task)
             with state_lock(state_dir):
-                rows, data = current()
+                live, data = current()
+                rows = live.rows
                 if args.command == "pending":
-                    home = clean(read_json(state_dir / "views.json", {}).get("home_pane_id"))
-                    pending = pending_rows(rows, home)
+                    pending = pending_rows(rows, live.home_pane_id)
+                    if pending and live.unlinked:
+                        print(unlinked_warning(live.unlinked), file=sys.stderr)
                     print(json.dumps(pending, sort_keys=True))
                     return 3 if pending else 0
                 if args.command == "task":
@@ -1537,7 +1609,8 @@ def main() -> int:
             proof = data["outcomes"][args.pane]["evidence"]
             closed = kata_runtime.closed_done(project, task, proof, (previous or {}).get("closed_at"))
             with state_lock(state_dir):
-                rows, data = current()
+                live, data = current()
+                rows = live.rows
                 if (project != kata_runtime.task_project(state_dir, binary, task)
                         or previous != data["outcomes"].get(args.pane)):
                     raise ValueError("Project or review changed; verify the task again")

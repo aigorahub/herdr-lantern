@@ -63,7 +63,9 @@ fails, report it and start nothing. A local work key never starts work.
    agent, claim or evidence is a child issue.
 6. For an open PR add `kata label add <ref> needs-review`, set what remains
    to "PR open, awaiting merge" and record incomplete. Keep the turn token
-   for later review. Only Complete closes an assignment issue. After verification run
+   for later review. Only Complete closes an assignment issue.
+   Run `pending` right before closing. If `helpers` says one is still working,
+   wait. Check any it calls unclear. After verification run
    `kata close <ref> --done -m "<change and verification, 40+ characters>"
    --if-match <revision> --idempotency-key <ref>-done --evidence "<proof>"`.
    Choose one safe string from `commit:<sha>`, `pr:<merged URL>` or

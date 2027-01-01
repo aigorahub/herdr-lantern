@@ -555,6 +555,78 @@ class FieldStatusTests(unittest.TestCase):
             rows = status.rows_for(*status.snapshot(str(desktop.READER), 2))
         self.assertEqual([(row["terminal_id"], row["agent"]) for row in rows], [("t1", "claude")])
 
+    def helper_review(self, helper):
+        import desktop
+
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        state = Path(root.name)
+        tabs = [dict(id="tab" + n, name="Agent " + n, terminals=[dict(pane="p" + n, terminal="t" + n)])
+                for n in ("1", "3", "4")]
+        inventory = dict(spaces=[dict(id="w1", name="Local", tabs=tabs)])
+        terminals = {"t" + n: dict(state="live", cwd=str(state), status_ms=1,
+                                   status=dict(app="codex", state="done" if n == "1" else "working"))
+                     for n in ("1", "3", "4")}
+        terminals["t4"]["parent"] = "t1"
+        terminals["t2"] = helper
+        status.write_json(state / "field-status-outcomes.json",
+                          dict(tasks={"p1": dict(id="lead"), "p4": dict(id="other")}, outcomes={}))
+
+        def run(*args, code=0):
+            view = desktop.snapshot(inventory, terminals, {})
+            argv = ["field", "--state-dir", str(state), "--herdr", str(desktop.READER), "--plain", *args]
+            with patch.object(sys, "argv", argv), patch.object(desktop, "read_world",
+                    return_value=desktop.World({}, view, terminals)), redirect_stdout(io.StringIO()) as out, \
+                    redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(status.main(), code, err.getvalue())
+            return out.getvalue(), err.getvalue()
+
+        return run
+
+    def test_working_helper_holds_complete(self):
+        reviewer = dict(state="live", parent="t1", status=dict(app="codex", state="working"))
+        run = self.helper_review(reviewer)
+        item, = json.loads(run("pending", code=3)[0])
+        warning = "1 helper still working (t2)"
+        self.assertEqual(item.get("helpers"), warning)
+        self.assertIn("  " + warning, run("refresh", code=3)[0])
+        args = ("outcome", "p1", "--task", "lead", "--token", item["token"],
+                "--summary", "Reviewed", "--evidence", "Tests passed", "--status")
+        self.assertIn(warning, run(*args, "complete", code=1)[1])
+        reviewer["status"]["state"] = "idle"
+        pending, = json.loads(run("pending", code=3)[0])
+        self.assertNotIn("helpers", pending)
+        run(*args, "complete")
+        self.assertEqual(json.loads(run("pending")[0]), [])
+
+        reviewer["status"]["state"] = "working"
+        run = self.helper_review(reviewer)
+        item, = json.loads(run("pending", code=3)[0])
+        run("outcome", "p1", "--task", "lead", "--token", item["token"], "--status", "incomplete",
+            "--summary", "Still reviewing", "--evidence", "Reviewer active")
+
+    def test_unclear_helpers_warn_without_holding_complete(self):
+        for helper, warning in (
+            (dict(parent="t1", status=dict(app="codex", state="blocked")), "Check 1 helper, state unclear (t2)"),
+            (dict(parent="t1", foreground=dict(name="codex")), "Check 1 helper, state unclear (t2)"),
+            (dict(parent="gone", status=dict(app="codex", state="working")),
+             "Can't tell which lead 1 helper belongs to (t2)"),
+        ):
+            with self.subTest(helper=helper):
+                run = self.helper_review(dict(helper, state="live"))
+                output, err = run("pending", code=3)
+                item, = json.loads(output)
+                if helper["parent"] == "gone":
+                    self.assertNotIn("helpers", item)
+                    self.assertIn(warning, err)
+                else:
+                    self.assertEqual(item["helpers"], warning)
+                self.assertIn(warning, run("refresh", code=3)[0])
+                run("outcome", "p1", "--task", "lead", "--token", item["token"], "--status", "complete",
+                    "--summary", "Checked helper", "--evidence", "Tests passed")
+                if helper["parent"] == "gone":
+                    self.assertNotIn(warning, run("refresh")[0])
+
     def test_refresh_keeps_notes_and_removes_closed_agent(self):
         with tempfile.TemporaryDirectory() as root:
             state_dir = Path(root)
@@ -2017,6 +2089,7 @@ class MonitorTests(unittest.TestCase):
             token = status.outcome_token(row, status.acceptance_state(self.state)["tasks"][pane])
             run("outcome", pane, "--task", ref, "--token", token, "--status", result,
                 "--summary", "Reviewed", "--evidence", evidence, code=code)
+            return token
 
         def show(argv, **kwargs):
             if argv[0] == "sh" or argv[1] in ("health", "projects"):
@@ -2026,6 +2099,9 @@ class MonitorTests(unittest.TestCase):
                 calls.append(argv)
             if reply == "timeout":
                 raise subprocess.TimeoutExpired(argv, 10)
+            if reply == "helper":
+                world.terminals["term3"] = dict(state="live", status=dict(app="codex", state="done"))
+                world.terminals["t5"] = dict(state="live", parent="term3", status=dict(app="codex", state="working"))
             if reply == "replace":
                 register(pane, "k3x9")
             if reply == "review":
@@ -2079,8 +2155,13 @@ class MonitorTests(unittest.TestCase):
             reply = "replace"
             outcome("k3x9")
             self.assertFalse(status.acceptance_state(self.state)["outcomes"])
+            before = status.acceptance_state(self.state)
+            reply = "helper"
+            token = outcome("k3x9")
+            self.assertEqual(status.acceptance_state(self.state), before)
+            world.terminals["t5"]["status"]["state"] = "idle"
             reply = issue
-            outcome("k3x9", code=0)
+            self.assertEqual(outcome("k3x9", code=0), token)
             self.assertEqual(status.acceptance_state(self.state)["outcomes"][pane]["status"], "complete")
             pane = "w2:p1"
             outcome("k3x9")
