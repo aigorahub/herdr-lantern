@@ -1191,7 +1191,7 @@ class DesktopTests(unittest.TestCase):
             self.assertIn("another Kata project", first)
             self.assertCountEqual(lookups, [one, two, three])
 
-            def replace_link():
+            def replace_link_and_update_saved_state():
                 children["jk90"]["metadata"]["work.pr_url"] = one
                 children["gh78"]["revision"] = 7
                 children["gh78"]["metadata"]["work.pr_state"] = "merged"
@@ -1200,10 +1200,11 @@ class DesktopTests(unittest.TestCase):
             prs[one].update(headRefOid="c" * 40, isDraft=False)
             prs[two]["state"] = "OPEN"
             updated = dict(prs[three], headRefOid="b" * 40)
-            prs[three] = replace_link
+            prs[three] = replace_link_and_update_saved_state
             output = self.kata("pr-check", "ab12", "--apply")
             for part in ("cd34, ef56", "new commit, ready for review", "reopened", "skipped: jk90"):
                 self.assertIn(part, output)
+            self.assertIn("Not saved, run again: gh78", output)
             self.assertEqual(children["gh78"]["metadata"]["work.pr_state"], "merged")
             children["jk90"]["metadata"]["work.pr_url"] = three
             prs[three] = updated
@@ -1252,6 +1253,7 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(output.count("not verified"), 4)
             self.assertIn("2 unchanged", output)
             self.assertNotIn(bad, lookups)
+            self.assertNotIn("", lookups)
             self.assertEqual(before, desktop.read_state(cache))
             self.assertIn("Not saved, run again: race", output)
             self.assertIn("Saved to Kata: good merged", output)
