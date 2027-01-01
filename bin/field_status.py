@@ -32,6 +32,7 @@ CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 ANSI = {"yellow": "\x1b[33m", "green": "\x1b[32m", "blue": "\x1b[34m", "red": "\x1b[31m", "purple": "\x1b[35m"}
 RESET = "\x1b[0m"
 ORDER = {"working": 0, "blocked": 1, "error": 1, "done": 2, "idle": 3, "unknown": 4}
+FULL_SHA = re.compile(r"[0-9a-f]{40}")
 # An agent in one of these states has stopped its turn and awaits review.
 STOPPED = ("done", "idle", "blocked", "error")
 LOAD_WARN_DEFAULT = 2.0
@@ -298,6 +299,7 @@ def rows_for(tabs: list[dict], agents: list[dict], workspaces: list[dict]) -> li
                 "unnamed": bool(agent) and not agent.get("name"),
                 "raw_status": raw_status,
                 "turn": agent.get("turn"),
+                "agent_pid": agent.get("agent_pid"),
                 "state_change_seq": agent.get("state_change_seq"),
                 "completion_seq": agent.get("completion_seq"),
                 "agent_session": agent.get("agent_session"),
@@ -356,7 +358,8 @@ def outcome_token(row: dict, task: dict) -> str:
 
 
 def review_token(row: dict, task: dict) -> str:
-    return outcome_token(dict(row, raw_status=None, state_change_seq=None, completion_seq=None), task)
+    return outcome_token(dict(row, agent_session=row.get("agent_pid"), raw_status=None,
+                              state_change_seq=None, completion_seq=None), task)
 
 
 def saved_review(row: dict, data: dict) -> dict | None:
@@ -365,7 +368,8 @@ def saved_review(row: dict, data: dict) -> dict | None:
     if not saved:
         return None
     turn = row.get("turn")
-    if (type(turn) is int and saved.get("token") == review_token(row, data["tasks"].get(pane, {}))
+    if (type(turn) is int and row.get("agent_pid")
+            and saved.get("token") == review_token(row, data["tasks"].get(pane, {}))
             and ((row["raw_status"] == "working" and turn == saved["turn"])
                  or (row["raw_status"] in ("done", "idle") and turn == saved["turn"] + 1))):
         return saved["review"]
@@ -1528,8 +1532,8 @@ def main() -> int:
                 row = find_agent(rows, args.pane)
                 saved = row.get("review")
                 if saved and not saved.get("recheck") and row["raw_status"] in STOPPED:
-                    if not args.commit:
-                        raise ValueError("saved review requires --commit")
+                    if not FULL_SHA.fullmatch(args.commit or ""):
+                        raise ValueError("saved review requires --commit with the full SHA")
                     if args.commit != saved["commit"] and args.token == row["outcome_token"] and args.task == row["task"]:
                         data["reviews"][args.pane] = {"recheck": True}
                         write_json(path, data)
@@ -1570,11 +1574,12 @@ def main() -> int:
                     row = find_agent(rows, args.pane)
                     if row["raw_status"] != "working":
                         raise ValueError("agent is not working; use pending")
-                    if type(row["turn"]) is not int or row["turn"] < 0 or not row["terminal_id"]:
+                    if (type(row["turn"]) is not int or row["turn"] < 0 or not row["terminal_id"]
+                            or type(row["agent_pid"]) is not int or row["agent_pid"] <= 0):
                         raise ValueError("source cannot identify the working turn")
                     if not args.task or row["task"] != args.task:
                         raise ValueError("task is not registered for this pane")
-                    if not re.fullmatch(r"[0-9a-f]{40}", args.commit or ""):
+                    if not FULL_SHA.fullmatch(args.commit or ""):
                         raise ValueError("saving a review requires --commit with the full SHA")
                     if not args.evidence.strip() or not args.summary.strip():
                         raise ValueError("outcome requires evidence and summary")

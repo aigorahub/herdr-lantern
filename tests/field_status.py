@@ -2008,7 +2008,8 @@ class MonitorTests(unittest.TestCase):
         pane = dict(pane="w3:p1", terminal="term")
         tab = dict(id="review", name="Storefront", terminals=[pane])
         inventory = dict(spaces=[dict(id="shop", name="Storefront", tabs=[tab])])
-        terminal = dict(state="live", cwd=".", status=dict(app="codex", state="working"), status_ms=1, turn=0)
+        terminal = dict(state="live", cwd=".", status=dict(app="codex", state="working"), status_ms=1, turn=0,
+                        foreground=dict(pid=123))
         proposal = ("outcome", pane["pane"], "--task", "k3x9", "--status", "incomplete",
                     "--evidence", "Tests passed", "--summary", "PR open")
 
@@ -2022,8 +2023,9 @@ class MonitorTests(unittest.TestCase):
                 self.assertEqual(status.main(), code, err.getvalue())
                 return err.getvalue() if code == 1 else out.getvalue()
 
-        def change(state, turn, address="term"):
+        def change(state, turn, address="term", pid=123):
             pane["terminal"] = address
+            terminal["foreground"]["pid"] = pid
             terminal["status"]["state"] = state
             terminal.update(turn=turn, status_ms=terminal["status_ms"] + 1)
 
@@ -2063,6 +2065,11 @@ class MonitorTests(unittest.TestCase):
         change("idle", 1)
         item, = json.loads(run("pending", code=3))
         self.assertIn("--commit", run(*proposal, "--token", item["token"], code=1))
+        for commit in ("a" * 7, "A" * 40):
+            with self.subTest(commit=commit):
+                error = run(*proposal, "--token", item["token"], "--commit", commit, code=1)
+                self.assertEqual(json.loads(run("pending", code=3))[0]["review"], item["review"])
+                self.assertIn("--commit", error)
         error = run(*proposal, "--token", item["token"], "--commit", "b" * 40, code=1)
         self.assertIn("Commit changed since this review. Review it again.", error)
         self.assertFalse(status.acceptance_state(self.state)["outcomes"])
@@ -2070,6 +2077,10 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(json.loads(run("pending", code=3))[0]["review"], {"recheck": True})
 
     def test_changed_run_requires_another_review(self):
+        run, change, _ = self.waiting_review()
+        change("idle", 1, pid=456)
+        self.assertEqual(json.loads(run("pending", code=3))[0]["review"], {"recheck": True})
+
         for state, turn, address in (("working", 1, "term"), ("done", 2, "term"),
                                      ("done", 1, "other"), ("blocked", 1, "term")):
             with self.subTest(state=state, turn=turn, address=address):
@@ -2160,6 +2171,8 @@ class MonitorTests(unittest.TestCase):
             agent.update(agent_status="working", turn=1)
             proposal = ("outcome", pane, "--task", "k3x9", "--status", "complete", "--commit", "a" * 40,
                         "--summary", "Reviewed", "--evidence", "test:make check")
+            run(*proposal, "--when-stopped", code=1)
+            agent["agent_pid"] = 123
             run(*proposal, "--when-stopped")
             agent.update(agent_status="done", turn=2)
             with redirect_stdout(io.StringIO()) as out:
