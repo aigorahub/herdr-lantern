@@ -3883,6 +3883,8 @@ class MonitorTests(unittest.TestCase):
                 if argv[1] == "send" and self.home["status"]["state"] != "idle":
                     return subprocess.CompletedProcess(argv, 1, stderr=b'{"error":{"kind":"status_mismatch"}}')
             result = self.command(argv, **kwargs)
+            if late_done and self.runs and argv[3:5] == ["run", "show"]:
+                report("done")
             if busy_after and argv[:2] == ["hc", "get"]:
                 busy_after -= 1
                 if not busy_after:
@@ -3890,6 +3892,7 @@ class MonitorTests(unittest.TestCase):
             return result
 
         with patch.object(subprocess, "run", command):
+            late_done = False
             busy_after = 0
             self.assertIn("reports done", self.read()[0])
             self.assertFalse(select.select([master], [], [], 0)[0])
@@ -3901,6 +3904,12 @@ class MonitorTests(unittest.TestCase):
             self.home["foreground"]["name"] = "claude"
             self.read()
             self.assertEqual(len(self.sent), 1)
+            self.runs.clear()
+            self.sent.clear()
+            late_done = True
+            self.read()
+            self.assertEqual(len(self.sent), 1)
+            late_done = False
             self.runs.clear()
             self.sent.clear()
             report("done")

@@ -1489,7 +1489,7 @@ def deliver(kata, state, data, target, feed):
                         or type(observed.get("revision")) is not int or observed["revision"] != 1
                         or any(observed.get(k) != run.get(k) for k in IDENTITY)):
                     return "run changed"
-                block = idle(state, start, kata)
+                block = idle(state, start, kata, settle=True) or idle(state, start, kata)
                 if not block and int(time.time() // 60) == due:
                     timeout = kata.remaining()
                     sending = True
