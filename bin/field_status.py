@@ -367,11 +367,9 @@ def saved_review(row: dict, data: dict) -> dict | None:
     saved = data.get("reviews", {}).get(pane)
     if not saved:
         return None
-    turn = row.get("turn")
-    if (type(turn) is int and row.get("agent_pid")
-            and saved.get("token") == review_token(row, data["tasks"].get(pane, {}))
-            and ((row["raw_status"] == "working" and turn == saved["turn"])
-                 or (row["raw_status"] in ("done", "idle") and turn == saved["turn"] + 1))):
+    if (saved.get("token") == review_token(row, data["tasks"].get(pane, {}))
+            and ((row["raw_status"] == "working" and row["turn"] == saved["turn"])
+                 or (row["raw_status"] in ("done", "idle") and row["turn"] == saved["turn"] + 1))):
         return saved["review"]
     return {"recheck": True}
 
@@ -590,7 +588,7 @@ def section_for(row: dict, note_data: dict, home_pane_id: str) -> str | None:
     return None
 
 
-def row_summary(row: dict) -> str:
+def done_summary(row: dict, note_data: dict) -> str:
     if review := row.get("review"):
         if review.get("recheck"):
             return "Changed since your review. Review it again."
@@ -686,7 +684,7 @@ def render(rows: list[dict], note_data: dict, now: datetime, colors: bool = True
             if useful_tab_detail(tab, name):
                 lines.append("  " + fit(tab, width - 2))
             if stopped or row.get("review"):
-                lines.extend(textwrap.wrap("  " + row_summary(row), width=width,
+                lines.extend(textwrap.wrap("  " + done_summary(row, note_data), width=width,
                                            subsequent_indent="  ", break_long_words=False))
         lines.append("")
     return "\n".join(lines) + "\n"
@@ -1173,7 +1171,8 @@ def live_field(state_dir: Path, binary: str, timeout: float, now: datetime) -> F
         if review := saved_review(row, data):
             row["review"] = review
             pane = row["pane_id"]
-            if review.get("recheck") and reviews[pane] != review:
+            # The plugin reader has no turn count, so it cannot judge a desktop review.
+            if world is not None and review.get("recheck") and reviews[pane] != review:
                 reviews[pane] = review
                 changed = True
     if changed:
@@ -1549,7 +1548,7 @@ def main() -> int:
             def review(rows, data):
                 row = find_agent(rows, args.pane)
                 saved = row.get("review")
-                if saved and not saved.get("recheck") and row["raw_status"] in STOPPED:
+                if saved and not saved.get("recheck"):
                     if not FULL_SHA.fullmatch(args.commit or ""):
                         raise ValueError("saved review requires --commit with the full SHA")
                     if args.commit != saved["commit"] and args.token == row["outcome_token"] and args.task == row["task"]:
@@ -1593,10 +1592,9 @@ def main() -> int:
                     row = find_agent(rows, args.pane)
                     if row["raw_status"] != "working":
                         raise ValueError("agent is not working; use pending")
-                    if (type(row["turn"]) is not int or row["turn"] < 0 or not row["terminal_id"]
-                            or type(row["agent_pid"]) is not int or row["agent_pid"] <= 0):
+                    if row["turn"] is None or row["agent_pid"] is None:
                         raise ValueError("source cannot identify the working turn")
-                    if not args.task or row["task"] != args.task:
+                    if row["task"] != args.task:
                         raise ValueError("task is not registered for this pane")
                     if not FULL_SHA.fullmatch(args.commit or ""):
                         raise ValueError("saving a review requires --commit with the full SHA")

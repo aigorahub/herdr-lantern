@@ -2208,10 +2208,16 @@ class MonitorTests(unittest.TestCase):
             run(*proposal, "--when-stopped", code=1)
             agent["agent_pid"] = 123
             run(*proposal, "--when-stopped")
-            agent.update(agent_status="done", turn=2)
+            agent.update(agent_status="done", turn=None)
+            with patch.object(self.desktop, "reads", return_value=False), \
+                    patch.object(status, "snapshot", return_value=live), redirect_stdout(io.StringIO()):
+                run("pending", code=3)
+            agent["turn"] = 2
             with redirect_stdout(io.StringIO()) as out:
                 run("pending", code=3)
-            token = next(item["token"] for item in json.loads(out.getvalue()) if item["pane_id"] == pane)
+            item = next(item for item in json.loads(out.getvalue()) if item["pane_id"] == pane)
+            self.assertEqual(item["review"]["commit"], "a" * 40)
+            token = item["token"]
             reply = "timeout"
             run(*proposal, "--token", token, code=1)
             self.assertIn(pane, status.acceptance_state(self.state)["reviews"])
