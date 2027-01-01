@@ -563,6 +563,12 @@ def kata_command(args):
     from onboard_apply import edit_config
 
     conf = config_dir() / "helper.conf"
+    if args[:1] == ["pr-check"]:
+        from kata_prs import check
+        if len(args) < 2 or not re.fullmatch(r"[a-z0-9]{4,}", args[1]) or args[2:] not in ([], ["--apply"]):
+            raise RuntimeError("Usage: lantern-app kata pr-check REF [--apply]")
+        check(conf, state_path(), args[1], bool(args[2:]))
+        return
     if args[:1] == ["doctor"] and len(args) <= 2:
         from kata_doctor import diagnose
         diagnose(conf, state_path(), args[1] if len(args) == 2 else None)

@@ -278,6 +278,11 @@ its agent and checking ownership. When in doubt, wait for expiry.
 Automatic pickup waits for
 [kenn-io/kata#2638](https://github.com/kenn-io/kata/issues/2638).
 
+With `gh` signed in, ask Lantern to “check the PRs under ab12” or run
+`lantern-app kata pr-check ab12` to see what changed since the last check.
+Designate Lantern as the PR reporter in this chat to save verified states
+to Kata with `--apply`.
+
 #### Wakes and recurring tasks in record mode
 
 Wakes require local execution in `all` mode on an unpaused project.

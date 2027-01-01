@@ -1133,6 +1133,99 @@ class DesktopTests(unittest.TestCase):
                 desktop.chat()
                 self.assertNotIn("target", json.loads((state / "chat-start.json").read_text()))
 
+    @contextmanager
+    def pr_checks(self, links):
+        real_run = subprocess.run
+        children = {ref: {"uid": "id-" + ref, "short_id": ref, "title": ref, "project_uid": "p", "revision": 3,
+                          "metadata": {"work.pr_url": url, "work.pr_state": "open"}}
+                    for ref, url in links.items()}
+        prs = {url: {"url": url, "state": "OPEN", "isDraft": False, "headRefOid": "a" * 40} for url in links.values()}
+        lookups, writes = [], []
+
+        def run(argv, **kwargs):
+            if argv[0] == "sh":
+                return real_run(argv, **kwargs)
+            if argv[0] == "gh":
+                url = argv[3]
+                self.assertEqual(argv[1:], ["pr", "view", url, "--json", "url,state,isDraft,headRefOid"])
+                lookups.append(url)
+                reply = prs[url]
+                if callable(reply):
+                    reply = reply()
+                return subprocess.CompletedProcess(argv, int(reply is None), json.dumps(reply), "offline")
+            self.assertEqual(argv[0], "kata")
+            if argv[1:3] == ["--project=acme", "meta"]:
+                writes.append(argv[2:])
+                child = children[argv[4]]
+                if argv[4] == "race":
+                    return subprocess.CompletedProcess(argv, 1, "", '{"error":{"code":"revision_conflict"}}')
+                child["metadata"]["work.pr_state"] = argv[6]
+                reply = {"issue": child, "changed": True}
+            else:
+                reply = {
+                    "health --json": {"ok": True, "selected": {"kind": "local", "state": "ready"}},
+                    "projects show --json -- acme": {"project": {"name": "acme", "uid": "p", "active": True}},
+                    "--project=acme show ab12 --json": {"issue": {"uid": "parent", "short_id": "ab12"},
+                                                          "children": list(children.values())},
+                }[" ".join(argv[1:])]
+            return subprocess.CompletedProcess(argv, 0, json.dumps(dict(reply, kata_api_version=1)))
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+                "LANTERN_CONFIG_DIR": tmp, "LANTERN_DESKTOP_STATE_DIR": tmp}), patch.object(subprocess, "run", run):
+            (Path(tmp) / "helper.conf").write_text(
+                'HELPER_KATA_PROJECT="acme"\nHELPER_KATA_RUNTIME="lantern"\nHELPER_KATA_PROJECT_UID="p"\n')
+            yield children, prs, lookups, writes, Path(tmp) / "kata-prs.json"
+
+    def test_kata_pr_check_shared_reopened_and_replaced_links(self):
+        one, two, three = [f"https://github.com/acme/app/pull/{n}" for n in range(1, 4)]
+        with self.pr_checks({"cd34": one, "ef56": one, "gh78": two, "jk90": three, "away": one}) as fixture:
+            children, prs, lookups, writes, _ = fixture
+            children["away"]["project_uid"] = "other"
+            children["gh78"]["metadata"]["work.pr_state"] = "closed"
+            prs[two]["state"] = "CLOSED"
+            prs[one]["isDraft"] = True
+            first = self.kata("pr-check", "ab12")
+            self.assertIn("first check: open, draft", first)
+            self.assertIn("another Kata project", first)
+            self.assertCountEqual(lookups, [one, two, three])
+
+            def replace_link():
+                children["jk90"]["metadata"]["work.pr_url"] = one
+                children["gh78"]["revision"] = 7
+                return {"url": three, "state": "MERGED", "isDraft": False, "headRefOid": "b" * 40}
+
+            prs[one].update(headRefOid="c" * 40, isDraft=False)
+            prs[two]["state"] = "OPEN"
+            prs[three] = replace_link
+            output = self.kata("pr-check", "ab12", "--apply")
+            for part in ("cd34, ef56", "new commit, ready for review", "reopened", "skipped: jk90"):
+                self.assertIn(part, output)
+            self.assertIn("2 unchanged", self.kata("pr-check", "ab12", "--apply"))
+            self.assertEqual(writes, [["meta", "set", "gh78", "work.pr_state", "open", "--if-match", "7", "--json"]])
+
+    def test_kata_pr_check_unavailable_and_conflicting_updates(self):
+        fail, wrong, race, good = [f"https://github.com/acme/app/pull/{n}" for n in range(1, 5)]
+        bad = "https://example.org/acme/app/pull/5"
+        with self.pr_checks({"fail": fail, "swap": wrong, "host": bad, "race": race, "good": good}) as fixture:
+            _, prs, lookups, writes, cache = fixture
+            for pr in prs.values():
+                pr["state"] = "MERGED"
+            preview = self.kata("pr-check", "ab12")
+            self.assertIn("4 merged", preview)
+            self.assertFalse(writes)
+            before = desktop.read_state(cache)
+            self.assertEqual(set(before), {fail, wrong, race, good})
+            prs[fail] = None
+            prs[wrong].update(url=good, state="OPEN")
+            output = self.kata("pr-check", "ab12", "--apply")
+            self.assertEqual(output.count("not verified"), 3)
+            self.assertIn("2 unchanged", output)
+            self.assertNotIn(bad, lookups)
+            self.assertEqual(before, desktop.read_state(cache))
+            self.assertIn("Not saved, run again: race", output)
+            self.assertIn("Saved to Kata: good merged", output)
+            self.assertEqual([args[2] for args in writes], ["race", "good"])
+
     def test_replaced_live_home_releases_kata_claim(self):
         with tempfile.TemporaryDirectory() as tmp:
             state, config = Path(tmp) / "state", Path(tmp) / "config"
