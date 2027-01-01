@@ -52,9 +52,8 @@ def executable(name="kata"):
     return desktop.HC if name == "hc" else name
 
 
-def read_settings(path, *, inherit_project=False, require_choice=False):
-    return desktop.read_config(path, inherit_project=inherit_project, shell=executable("sh"),
-                               require_kata_choice=require_choice)
+def read_settings(path, *, inherit_project=False):
+    return desktop.read_config(path, inherit_project=inherit_project, shell=executable("sh"))
 
 
 def installed():
@@ -136,10 +135,10 @@ def task_project(state: Path, binary: str, task: dict) -> str:
         tracked = bool(bound or task.get("project"))
         if not tracked and not configured(path):
             return ""
-        settings = read_settings(path, require_choice=tracked)
+        settings = read_settings(path)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
         raise ValueError("Cannot read Kata settings for this task") from None
-    if tracked and not settings:
+    if tracked and not settings.get("HELPER_KATA_CHOICE"):
         raise ValueError("Kata settings missing. Restore them and retry.")
     mode = settings.get("HELPER_KATA_RUNTIME")
     if not mode:

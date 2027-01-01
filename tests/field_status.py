@@ -2014,7 +2014,9 @@ class MonitorTests(unittest.TestCase):
         plan = {row["pane_id"]: (action, reason) for row, action, reason in status.reap_plan(current, {})}
         self.assertEqual(plan["w3:p1"], ("skip", "outcome incomplete"))
 
-        for name, content in (("empty", b""), ("reseeded", (BIN.parent / "helper.conf.example").read_bytes())):
+        for name, content in (("empty", b""),
+                              ("reseeded", (BIN.parent / "helper.conf.example").read_bytes()),
+                              ("missing runtime", b'HELPER_KATA_PROJECT="sample"\nHELPER_KATA_PROJECT_UID="p"\n')):
             with self.subTest(name):
                 self.config.write_bytes(content)
                 refused()

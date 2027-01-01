@@ -457,29 +457,30 @@ def read_model(args: list[str]) -> None:
         raise RuntimeError("This adapter is read only; use herdr-app and hc for native actions")
 
 
-def read_config(path: Path, *, inherit_project=True, shell="sh", require_kata_choice=False) -> dict[str, str]:
+def read_config(path: Path, *, inherit_project=True, shell="sh") -> dict[str, str]:
     if not path.exists():
         return {}
     keys = ["HELPER_AGENT", "HELPER_MODEL", "HELPER_PROVIDER", "HELPER_EFFORT", "HELPER_CWD",
             "HELPER_SPAWN_KIND", "HELPER_SPAWN_MODEL", "HELPER_SPAWN_EFFORT", "HELPER_PERMISSION", "HELPER_EXTRA_ARGS",
             "HELPER_KATA_PROJECT", "HELPER_KATA_PROJECT_UID", "HELPER_KATA_RUNTIME", "HELPER_KATA_INBOX",
-            "HELPER_DECISIONS_FOR"]
+            "HELPER_DECISIONS_FOR", "HELPER_KATA_CHOICE"]
     # The legacy parser is the configuration contract for both backends.
     # The legacy chat may inherit a project from its launching shell.
     fallback = "$HELPER_KATA_PROJECT" if inherit_project else ""
     # BSD tr rejects ANSI bytes in a UTF-8 locale before we can decode each setting.
     script = (f'project={fallback}; unset HELPER_KATA_RUNTIME HELPER_KATA_PROJECT HELPER_KATA_PROJECT_UID HELPER_KATA_INBOX '
               'HELPER_DECISIONS_FOR; '
-              '. "$1"; helper_parse_conf "$2" || exit 1; ')
-    if require_kata_choice:
-        # An explicit empty assignment opts out. Check before applying the shell fallback.
-        script += '[ -n "${HELPER_KATA_PROJECT+x}${HELPER_KATA_RUNTIME+x}" ] || exit 0; '
-    script += ('[ -n "$HELPER_KATA_RUNTIME" ] || HELPER_KATA_PROJECT=${HELPER_KATA_PROJECT-$project}; '
-               'printf "%s\\0" ' + " ".join('"$' + key + '"' for key in keys))
+              '. "$1"; helper_parse_conf "$2" || exit 1; '
+              # A saved UID means kata on wrote a runtime line too.
+              'HELPER_KATA_CHOICE=${HELPER_KATA_RUNTIME+x}; '
+              'if [ -z "$HELPER_KATA_PROJECT_UID" ] && [ -n "${HELPER_KATA_PROJECT+x}" ]; then '
+              'HELPER_KATA_CHOICE=x; fi; '
+              '[ -n "$HELPER_KATA_RUNTIME" ] || HELPER_KATA_PROJECT=${HELPER_KATA_PROJECT-$project}; '
+              'printf "%s\\0" ' + " ".join('"$' + key + '"' for key in keys))
     if sys.platform != "win32":
         script = "export LC_ALL=C; " + script
-    output = run([shell, "-c", script, "lantern-config", str(ROOT / "lib.sh"), str(path)], config_output=True)
-    return dict(zip(keys, output.split("\0"))) if output else {}
+    values = run([shell, "-c", script, "lantern-config", str(ROOT / "lib.sh"), str(path)], config_output=True).split("\0")
+    return dict(zip(keys, values))
 
 
 def kata_settings(config):
