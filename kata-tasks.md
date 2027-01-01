@@ -59,10 +59,11 @@ fails, report it and start nothing. A local work key never starts work.
    `kata checklist done <ref> <item-id>` if `kata checklist --help` works.
    Otherwise name the next steps in what remains. A step that needs its own
    agent, claim or evidence is a child issue.
-6. When a PR opens, run `"$LANTERN_DESKTOP_COMMAND" kata pr-open <ref> <url>`.
-   Add `--replace` only if the user asks to change the link. Run it again for
-   any step left, after the agent stops if it is still working. Once stopped,
-   first keep the turn token from `pending` for later review. Only Complete closes an assignment issue. After verification run
+6. When a PR opens, first keep a stopped agent's turn token from `pending`,
+   which drops it once reviewed. Then run `"$LANTERN_DESKTOP_COMMAND" kata
+   pr-open <ref> <url>`. Add `--replace` only if the user asks. Repeat both
+   once a working agent stops. Review a blocked or errored one
+   yourself. Only Complete closes an assignment issue. After verification run
    `kata close <ref> --done -m "<change and verification, 40+ characters>"
    --if-match <revision> --idempotency-key <ref>-done --evidence "<proof>"`.
    Choose one safe string from `commit:<sha>`, `pr:<merged URL>` or

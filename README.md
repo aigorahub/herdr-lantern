@@ -267,6 +267,10 @@ needs several new assignments, Lantern groups them under a parent labeled
 showing `3/5` means three of its five children are closed. Lantern closes
 the parent when all are done.
 
+When an assignment's pull request opens, the chat runs
+`lantern-app kata pr-open <ref> <url>` to save the link, mark the issue as
+awaiting merge and, once the agent finishes, record its review as not complete.
+
 After a restart, run `lantern-app kata recover` to list open assignments with
 their claims, what remains, pull requests and the next step for each. It only
 reads, and shows up to 20. To resume an unclaimed one, ask Lantern to take

@@ -460,7 +460,7 @@ PR_WAIT = "PR open, awaiting merge"
 def pr_steps(issue, url, replace):
     meta, signal = work_metadata(issue)
     if signal not in ("", "ok"):
-        raise ValueError("The issue needs attention. Settle that, then run pr-open again.")
+        raise ValueError("Kata marks this issue as needing attention. Settle that and set work.attention to ok, then run pr-open again.")
     old = meta.get("work.pr_url")
     if old == url and meta.get("work.pr_state", "open") != "open":
         raise ValueError("Kata does not mark this PR as open. Check its state before running pr-open again.")
@@ -497,7 +497,7 @@ def pr_open(state, ref, url, *, replace=False):
                 or not task.get("project_uid") or not task.get("issue_uid")
                 or not isinstance(task.get("registered_at"), str) or type(start.get("created_ms")) is not int
                 or field.parse_schedule_time(task["registered_at"]).timestamp() * 1000 < start["created_ms"]):
-            raise ValueError(f"The registration is incomplete or older than this chat. Run lantern-app kata doctor {ref}.")
+            raise ValueError(f"The registration is incomplete, older than this chat or for another project. Run lantern-app kata doctor {ref}.")
         return pane, task
 
     pane, task = registration()
@@ -540,9 +540,9 @@ def pr_open(state, ref, url, *, replace=False):
         try:
             current, title, _ = inspect()
         except errors as exc:
-            raise ValueError(f"Could not check the issue and claim. Step left: {step}. Check both, then run pr-open again.") from exc
+            raise ValueError(f"Could not check the issue and claim. Stopped before: {step}. Check both, then run pr-open again.") from exc
         if current != revision:
-            raise ValueError(f"The issue changed during this run. Step left: {step}. Check it, then run pr-open again.")
+            raise ValueError(f"The issue changed during this run. Stopped before: {step}. Check it, then run pr-open again.")
         if not steps:
             break
         _, args = steps[0]
@@ -560,13 +560,13 @@ def pr_open(state, ref, url, *, replace=False):
             except errors:
                 raise ValueError(f"Could not tell if this step was saved: {step}. Run pr-open again.") from exc
             remaining = left[0][0] if left else "record review"
-            raise ValueError(f"Kata did not confirm a write. Step left: {remaining}. Run pr-open again.") from exc
+            raise ValueError(f"Kata did not confirm a write. Stopped before: {remaining}. Run pr-open again.") from exc
         revision, steps = saved["revision"], steps[1:]
     try:
         if not token or not review(token):
-            print("Agent was working, blocked or in error when checked. Step left: record review.", file=sys.stderr)
+            print("PR saved in Kata, but no review recorded: the agent was working, blocked or in error. If working, run pr-open again once it stops. Otherwise review it yourself.", file=sys.stderr)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
-        raise ValueError("PR saved. Step left: record review. Check the agent's latest turn, then run pr-open again.") from exc
+        raise ValueError("PR saved in Kata, but the agent's review could not be confirmed. Check its latest turn, then run pr-open again.") from exc
     return f"{title} {url}"
 
 

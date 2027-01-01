@@ -7,9 +7,12 @@ All notable changes to Lantern, by Elves are documented here.
 ### Added
 
 - `lantern-app kata pr-open REF URL` records an open GitHub PR on an assignment
-  this chat registered and claimed. It saves the link, the next step, the
-  `needs-review` label and, once the agent stops, an incomplete review. Running
-  it again does only what is left. `--replace` changes an existing link (#225).
+  this chat registered and claimed. In Kata it saves the link, "PR open,
+  awaiting merge" as what remains and the `needs-review` label. In Field Status
+  it marks a finished agent's unreviewed turn as not complete. If the agent is
+  still working, run it again once the agent stops. Agents stopped as blocked
+  or in error are left for the chat to review. Running it again does only what
+  is left. `--replace` changes an existing link (#225).
 
 ## [0.24.0] - 2026-12-30
 
