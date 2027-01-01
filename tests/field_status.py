@@ -555,6 +555,101 @@ class FieldStatusTests(unittest.TestCase):
             rows = status.rows_for(*status.snapshot(str(desktop.READER), 2))
         self.assertEqual([(row["terminal_id"], row["agent"]) for row in rows], [("t1", "claude")])
 
+    def helper_review(self, helpers):
+        import desktop
+
+        root = tempfile.TemporaryDirectory()
+        self.addCleanup(root.cleanup)
+        state = Path(root.name)
+        tabs = [dict(id="tab" + n, name="Agent " + n, terminals=[dict(pane="p" + n, terminal="t" + n)])
+                for n in ("1", "3", "4")]
+        inventory = dict(spaces=[dict(id="w1", name="Local", tabs=tabs)])
+        terminals = {"t" + n: dict(state="live", cwd=str(state), status_ms=1,
+                                   status=dict(app="codex", state="done" if n == "1" else "working"))
+                     for n in ("1", "3", "4")}
+        terminals["t4"]["parent"] = "t1"
+        for address, helper in helpers.items():
+            if address in terminals:
+                terminals[address].update(helper)
+            else:
+                terminals[address] = helper
+        status.write_json(state / "field-status-outcomes.json",
+                          dict(tasks={"p1": dict(id="lead"), "p4": dict(id="other")}, outcomes={}))
+
+        def run(*args, code=0):
+            view = desktop.snapshot(inventory, terminals, {})
+            argv = ["field", "--state-dir", str(state), "--herdr", str(desktop.READER), "--plain", *args]
+            with patch.object(sys, "argv", argv), patch.object(desktop, "read_world",
+                    return_value=desktop.World({}, view, terminals)), redirect_stdout(io.StringIO()) as out, \
+                    redirect_stderr(io.StringIO()) as err:
+                self.assertEqual(status.main(), code, err.getvalue())
+            return out.getvalue(), err.getvalue()
+
+        return run
+
+    def test_working_helper_holds_complete(self):
+        warning = "1 helper still working or waiting (t2)"
+        working = dict(app="codex", state="working")
+        for reported in (working, dict(state="working"), dict(app="codex", state="blocked"), None):
+            with self.subTest(status=reported):
+                reviewer = dict(state="live", parent="t1", status=reported)
+                if reported is None:  # A child record blocks before the root session first reports.
+                    reviewer.update(records=dict(bad="x", trust=dict(state="blocked")), foreground=dict(name="codex"))
+                run = self.helper_review({"t2": reviewer})
+                item, = json.loads(run("pending", code=3)[0])
+                args = ("outcome", "p1", "--task", "lead", "--token", item["token"],
+                        "--summary", "Reviewed", "--evidence", "Tests passed", "--status")
+                self.assertIn(warning, run(*args, "complete", code=1)[1])
+                self.assertEqual(item.get("helpers"), warning)
+                self.assertIn("  " + warning, run("refresh", code=3)[0])
+                reviewer["status"] = dict(reported or {}, state="idle")
+                pending, = json.loads(run("pending", code=3)[0])
+                self.assertNotIn("helpers", pending)
+                run(*args, "complete")
+                self.assertEqual(json.loads(run("pending")[0]), [])
+
+                if reported == working:
+                    reviewer["status"] = working
+                    run(*args, "incomplete")
+
+        run = self.helper_review({
+            "box/t2": dict(state="live", parent="box/t5", status=working),
+            "box/t5": dict(state="live", parent="t1", status=dict(state="idle")),
+        })
+        item, = json.loads(run("pending", code=3)[0])
+        _, err = run("outcome", "p1", "--task", "lead", "--token", item["token"], "--summary", "Reviewed",
+                     "--evidence", "Tests passed", "--status", "complete", code=1)
+        self.assertIn("1 helper still working or waiting (box/t2)", err)
+
+    def test_unclear_helpers_warn_without_holding_complete(self):
+        for address, helper, warning in (
+            ("t3", dict(parent="gone", status=dict(state="working")),
+             "Can't tell which lead 1 helper belongs to (t3)"),
+            ("t2", dict(parent="gone", foreground=dict(name="codex")),
+             "Can't tell which lead 1 helper belongs to (t2)"),
+            ("t2", dict(parent="t1", foreground=dict(name="node", argv=["node", "/bin/codex.js"])),
+             "Check 1 helper, state unclear (t2)"),
+            ("t2", dict(parent="gone", status=dict(app="codex", state="working")),
+             "Can't tell which lead 1 helper belongs to (t2)"),
+        ):
+            with self.subTest(address=address, helper=helper):
+                run = self.helper_review({address: dict(helper, state="live")})
+                output, err = run("pending", code=3)
+                item, = json.loads(output)
+                if helper["parent"] == "gone":
+                    self.assertNotIn("helpers", item)
+                    self.assertIn(warning, err)
+                else:
+                    self.assertEqual(item["helpers"], warning)
+                self.assertIn(warning, run("refresh", code=3)[0])
+                args = ("outcome", "p1", "--task", "lead", "--token", item["token"],
+                        "--summary", "Checked helper", "--evidence", "Tests passed", "--status")
+                run(*args, "incomplete")
+                self.assertIn(warning, run("refresh")[0])
+                run(*args, "complete")
+                if helper["parent"] == "gone":
+                    self.assertNotIn(warning, run("refresh")[0])
+
     def test_refresh_keeps_notes_and_removes_closed_agent(self):
         with tempfile.TemporaryDirectory() as root:
             state_dir = Path(root)
@@ -2026,6 +2121,9 @@ class MonitorTests(unittest.TestCase):
                 calls.append(argv)
             if reply == "timeout":
                 raise subprocess.TimeoutExpired(argv, 10)
+            if reply == "helper":
+                world.terminals["term3"] = dict(state="live", status=dict(app="codex", state="done"))
+                world.terminals["t5"] = dict(state="live", parent="term3", status=dict(app="codex", state="working"))
             if reply == "replace":
                 register(pane, "k3x9")
             if reply == "review":
@@ -2079,6 +2177,11 @@ class MonitorTests(unittest.TestCase):
             reply = "replace"
             outcome("k3x9")
             self.assertFalse(status.acceptance_state(self.state)["outcomes"])
+            before = status.acceptance_state(self.state)
+            reply = "helper"
+            outcome("k3x9")
+            self.assertEqual(status.acceptance_state(self.state), before)
+            world.terminals["t5"]["status"]["state"] = "idle"
             reply = issue
             outcome("k3x9", code=0)
             self.assertEqual(status.acceptance_state(self.state)["outcomes"][pane]["status"], "complete")
