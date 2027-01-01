@@ -1017,22 +1017,20 @@ See the [team rules](herd-workflows.md#teams-on-one-task) and
 ### Shell shortcuts
 
 If your shell replaces `cat`, `ls`, `head` or `tail` with something that waits
-for input, an agent can get stuck on it. Lantern names these shortcuts before
-it starts local agents, or says that it did not check.
+for input, an agent can get stuck on it. Before starting local agents, Lantern
+names shortcuts that could do this, or says that it did not check. It ignores
+an `ls` alias that only adds flags.
 
 For Claude Code on macOS and Linux, you can then choose **Use plain file
 commands for this run**. Local Claude agents, including those that leads open,
-use the real programs for these four commands. Your shell files stay unchanged.
-Codex gets the warning only. If you use zsh, look for the shortcut in `.zshenv`
-or `.zprofile`.
+then use the real programs. Your shell files stay unchanged. The option needs
+Claude hooks enabled, and replacements started by `agent-switch` don't get it.
+Codex gets the warning only; look for the shortcut in your login shell's
+startup files, such as `.zshenv`, `.zprofile` or `.bash_profile`.
 
-Lantern runs `lantern-app shell-check PROVIDER` once per provider for each
-launch setup. It asks the shell what each name means without running the
-command. The option loads a small Claude Code plugin for that session and has
-no effect if hooks are disabled. Each agent reports its command paths first, so
-Lantern can tell you what is still replaced. Agents on other machines are not
-checked and do not get the option.
-Lantern reports `agent-switch` replacements because they can't take the option.
+To check yourself, run `lantern-app shell-check PROVIDER` with `claude` or
+`codex`. It loads your shell startup files but never runs the shortcuts. Agents
+on other machines are not checked and do not get the option.
 
 ### Managerial guidance
 

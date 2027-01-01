@@ -50,13 +50,13 @@ Once per launch setup, run `"$LANTERN_DESKTOP_COMMAND" shell-check PROVIDER`
 for each local provider (`lantern-app shell-check PROVIDER` in plugin chat).
 Show any `message`. If `plain` is not empty, offer “Use plain file commands for
 this run”. Only if accepted, add both `plain` arguments before the task on
-every local Claude launch, resume and replacement. Give local leads the choice,
-both arguments and the checker's absolute path for agents they open.
-Tell every lead and worker to first run `command -v \cat \ls \head \tail` and
-report the output. Read it before reporting setup ready. With the option on,
-Claude must show four paths. Report any still replaced. Never stop a process
-for low CPU or repeat an edit because of a shortcut.
-Report any `agent-switch` replacements because they can't take the option.
+every local Claude launch, resume and replacement, and give local leads both
+and the checker's absolute path for their agents. `agent-switch` can't pass
+them, so report its Claude replacements. Have each lead and worker first run
+`command -v \cat \ls \head \tail` and report it. Read it before calling
+setup ready. With the option on, Claude must show four paths. Otherwise report
+any shortcut but an `ls` alias that only adds flags. Never stop a process for
+low CPU or repeat an edit because of a shortcut.
 
 ### Saved usage fallbacks
 

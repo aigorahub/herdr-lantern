@@ -3,7 +3,6 @@ import os
 import re
 import signal
 import subprocess
-import sys
 import tempfile
 from pathlib import Path
 
@@ -33,8 +32,7 @@ def probe(shell, claude):
         except subprocess.TimeoutExpired:
             os.killpg(child.pid, signal.SIGKILL)
             return None
-        size = os.fstat(output.fileno()).st_size
-        text = os.pread(output.fileno(), 65536, max(0, size - 65536)).decode(errors="replace")
+        text = os.pread(output.fileno(), os.fstat(output.fileno()).st_size, 0).decode(errors="replace")
 
     shortcuts = []
     for cmd in NAMES:
@@ -69,6 +67,5 @@ def check(provider):
         message = "Lantern did not check file commands. A shell shortcut could stall the agent."
     elif shortcuts:
         message = "These shell shortcuts could stall the agent: " + ", ".join(shortcuts)
-    supported = os.name == "posix" and sys.platform in ("darwin", "linux")
-    plain = ["--plugin-dir", str(PLUGIN)] if message and claude and supported else []
+    plain = ["--plugin-dir", str(PLUGIN)] if message and claude and os.name == "posix" else []
     return {"message": message, "plain": plain}

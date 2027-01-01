@@ -8,9 +8,7 @@ All notable changes to Lantern, by Elves are documented here.
 
 - Before starting local agents, Lantern warns when your shell replaces `cat`,
   `ls`, `head` or `tail` in a way that could stall them. For Claude Code on
-  macOS and Linux, you can choose **Use plain file commands for this run**,
-  which needs hooks enabled. Codex gets the warning only. To check yourself,
-  run `lantern-app shell-check PROVIDER` with `claude` or `codex`.
+  macOS and Linux, you can choose **Use plain file commands for this run**.
 
 ## [0.24.0] - 2026-12-30
 

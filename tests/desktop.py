@@ -225,8 +225,7 @@ go() { echo wrapped; }
                     try:
                         self.assertEqual(child.wait(timeout=3), 0)
                     finally:
-                        if child.poll() is None:
-                            child.kill()
+                        child.kill()
                     out.seek(0)
                     self.assertEqual(out.read().splitlines(), [b"starting", b"inherited", b"contents", b"sample", b"wrapped"])
                 self.assertEqual(rc.read_bytes(), before)
