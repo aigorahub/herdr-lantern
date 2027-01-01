@@ -34,11 +34,12 @@ def registration(data, project, uid):
                      (task.get("project_uid"), task.get("issue_uid")) == (project, uid))), ("", None))
 
 
-def effective_state(entry, seat, live):
+def effective_state(entry, pane, seat, live):
     if not entry:
         return "held"
     status = entry["state"]
-    if status in ("awaiting", "uncertain", "changing") and (not seat or seat != entry["agent"] or live and live != seat):
+    if status in ("awaiting", "uncertain", "changing", "review") and (
+            not pane or seat and seat != entry["agent"] or live and live != seat):
         return "held"
     return status
 
@@ -60,7 +61,7 @@ def show(registrations, project, children, records):
             label = "agent present" if live == seat else "agent replaced, not sent"
         kata_print(f'{ref} {field.kata_text(issue["title"])}  {pane + " " if pane else ""}{label}')
         for rev, entry in records.get(uid, {}).items():
-            status = effective_state(entry, seat, live)
+            status = effective_state(entry, pane, seat, live)
             line = f'  {ref} {rev} {entry["reason"]}'.rstrip()
             if status == "held" or not live:
                 line += "\n  " + entry["text"].replace("\n", "\n  ")
@@ -94,6 +95,8 @@ def send(path, project, uid, ref, rev, preview):
             reason = "agent not verified, not sent"
         elif live != seat:
             reason = "agent replaced, not sent"
+        elif not runtime.claim_live(issue):
+            reason = "claim lapsed, not sent"
         entry.update(state="held" if reason else "uncertain", reason=reason)
         if not reason or not old or old["state"] == "held":
             records[rev] = entry
@@ -106,7 +109,7 @@ def send(path, project, uid, ref, rev, preview):
         reason = json.loads(result.stderr)["error"]["kind"] if result.returncode else ""
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
         return kata_print(f"{ref} {GROUPS['uncertain']}")
-    if result.returncode and (reason not in runtime.SEND_REFUSALS or effective_state(old, seat, live) == "uncertain"):
+    if result.returncode and (reason not in runtime.SEND_REFUSALS or effective_state(old, pane, seat, live) == "uncertain"):
         return kata_print(f"{ref} {GROUPS['uncertain']} {field.kata_text(str(reason))}")
     status = "held" if result.returncode else "awaiting"
     with field.state_lock(path.parent):
@@ -198,12 +201,13 @@ def command(state, args):
             pane, seat = registration(registrations, project, uid)
             old = records.get(uid, {}).get(rev)
             live = agent(seat[0]) if opts.file and old and seat else None
-            status = effective_state(old, seat, live)
+            status = effective_state(old, pane, seat, live)
             previews = pending.setdefault(uid, {})
             if opts.reply:
                 brief = opts.reply == "awaiting"
                 sent = old and old["state"] != "held"
-                if not old or (not brief and not sent) or (brief and (not seat or sent and seat == old["agent"])):
+                if (not old or (not brief and not sent)
+                        or brief and (not pane or sent and seat and seat == old["agent"])):
                     raise ValueError("Expected a sent correction or a registered brief")
                 old.update(state=opts.reply, reason="", agent=seat if brief else old["agent"])
                 previews.pop(rev, None)

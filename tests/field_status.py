@@ -1787,6 +1787,7 @@ class MonitorTests(unittest.TestCase):
         self.children = {f"kid{i}": self.claimed(f"kid{i}", uid=f"uid{i}", title=f"Part {i}") for i in range(10)}
         self.group_rows = self.children.values()
         self.pids = {"term2": 42, "term3": 43}
+        self.get_delay = 0
         live = field()
         live[1][1]["terminal_id"] = "term2"
         world = self.desktop.World({}, dict(zip(("tabs", "agents", "workspaces"), live)), {})
@@ -1795,6 +1796,7 @@ class MonitorTests(unittest.TestCase):
 
         def run(argv, **kwargs):
             if argv[:2] == ["hc", "get"]:
+                self.now += self.get_delay
                 data = dict(self.home, address=argv[3], foreground={"pid": self.pids[argv[3]]})
             elif argv[:2] == ["hc", "send"]:
                 self.assertEqual(argv[2:-1], ["--json", "term2"])
@@ -1864,9 +1866,16 @@ class MonitorTests(unittest.TestCase):
         self.assertNotIn("Not sent", listed)
         self.correction("--file", str(self.section), "--to", "else", code=1)
 
+    def check_unverified_brief(self):
+        with self.subTest("brief to an unverified pane"):
+            self.correction("--send", "--to", "kid2")
+            self.correction("--reply", "awaiting", "--to", "kid2")
+            self.assertIn("Awaiting reply", self.correction(ref="kid2"))
+
     def test_correction_targets_only_previewed_original_agents(self):
         self.correction_group()
         self.check_assignment_preview()
+        self.check_unverified_brief()
         self.seat("kid2")
         self.seat("kid2", 3)
         self.seat("kid1", 3)
@@ -1900,12 +1909,19 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(len(self.sent), 1)
         self.correction("--reply", "awaiting", "--to", "kid1", ref="kid1")
         self.assertIn("Awaiting reply", self.correction(ref="kid1"))
-        self.correction("--reply", "changing", "--to", "kid1")
-        self.assertIn("Changing code", self.correction(ref="kid1"))
-        self.pids["term3"] += 1
-        self.assertIn("Not sent", self.correction(ref="kid1"))
+        self.check_replaced_replies()
         self.section.write_text("Use minutes", encoding="utf-8")
         self.correction("--file", str(self.section), "--to", "kid0", code=1)
+
+    def check_replaced_replies(self):
+        for reply, label in (("changing", "Changing code"), ("review", "Needs review")):
+            self.correction("--reply", reply, "--to", "kid1")
+            self.assertIn(label, self.correction(ref="kid1"))
+            self.pids["term3"] += 1
+            listed = self.correction(ref="kid1")
+            self.assertIn("Not sent", listed)
+            self.assertIn("Use seconds", listed)
+            self.pids["term3"] -= 1
 
     def check_uncertain_retry(self):
         self.seat("kid0")
@@ -1933,7 +1949,10 @@ class MonitorTests(unittest.TestCase):
             self.assertIn(text, listed)
         self.assertNotIn("Not sent", listed)
         self.assertIn("not verified", self.correction("--send", "--to", "kid0"))
+        self.seat("kid0")
+        self.assertIn("delivery uncertain", self.correction(ref="kid0"))
         self.pids["term2"] = 42
+        self.seat("kid0")
         self.select_correction("kid0", "--again")
         self.assertIn("delivery uncertain", self.correction(ref="kid0"))
 
@@ -1966,8 +1985,16 @@ class MonitorTests(unittest.TestCase):
         expiry = datetime.fromisoformat(self.children["kid0"]["assignment_expires_on"])
         with patch("time.time", return_value=expiry.timestamp() + 1):
             self.assertIn("claim lapsed", self.correction("--send", "--to", "kid0"))
-        self.assertFalse(self.sent)
+        self.check_expiry_during_lookup(expiry)
         self.check_closed_assignment()
+
+    def check_expiry_during_lookup(self, expiry):
+        self.select_correction("kid0")
+        self.get_delay = expiry.timestamp() - self.now + 1
+        self.assertIn("claim lapsed", self.correction("--send", "--to", "kid0"))
+        self.assertFalse(self.sent)
+        self.now -= self.get_delay
+        self.get_delay = 0
 
     def check_closed_assignment(self):
         self.group_rows = []
