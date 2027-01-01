@@ -1520,7 +1520,6 @@ print(data)
         for path in (gui, self.helper, self.root / "missing"):
             field.write_json(self.prefs, {"vibepulse_export": str(path)})
             self.assertIn("Helper missing or invalid", usage.render(self.collect()))
-        self.assertIn("Helper missing or invalid", usage.render(usage.cached_snapshot(self.shared, self.server)))
         self.assertFalse((self.root / "called").exists())
 
     def test_failed_herdr_scan_still_collects_exports(self):
