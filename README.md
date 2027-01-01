@@ -560,8 +560,8 @@ To turn the limit off, remove `agents`, or delete the file if it has no
 
 Idle agents do not count. Each start holds a place for 60 seconds, even if it
 fails. An agent that takes longer to report working doesn't count until it
-does, so another can start in the meantime. Legacy agents count if they are
-open in the desktop app or on the server making the start.
+does, so another can start in the meantime. Legacy agents count on the
+server making the start; others may not, even those in the app.
 A provider switch waits before it opens its tab, and its replacement may
 count twice for up to 60 seconds.
 
