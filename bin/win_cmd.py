@@ -43,7 +43,7 @@ def windows_start_command(argv: list[str], comspec: str) -> list[str] | str:
     if not script.is_file():
         raise ValueError(f"{argv[0]} is a batch file and cannot take an argument with a line break")
     shell = shutil.which("pwsh") or "powershell.exe"
-    return [shell, "-NoProfile", "-ExecutionPolicy", "RemoteSigned", "-File", str(script), *argv[1:]]
+    return [shell, "-NoProfile", "-File", str(script), *argv[1:]]
 
 
 def windows_command(argv: list[str], comspec: str) -> list[str] | str:

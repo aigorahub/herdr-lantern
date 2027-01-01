@@ -269,7 +269,8 @@ sys.exit(desktop.main())
         if os.name == "nt":
             (self.home / "agent.py").write_text("import json, sys; print(json.dumps(sys.argv[1:]))", encoding="ascii")
             result = subprocess.run(self.driver[:2] + ["start", "--", str(shim), task],
-                                    env=dict(self.env, TEST_PYTHON=sys.executable), capture_output=True,
+                                    env=dict(self.env, TEST_PYTHON=sys.executable,
+                                             PSExecutionPolicyPreference="RemoteSigned"), capture_output=True,
                                     check=True, text=True, timeout=15)
             self.assertEqual(json.loads(result.stdout), [task])
 
@@ -279,8 +280,7 @@ sys.exit(desktop.main())
                 patch.object(limit, "account_home", return_value=self.home), patch.object(limit.signal, "signal"), \
                 patch.object(limit.subprocess, "Popen") as popen:
             limit.run(["--", "agent", task], "start")
-            self.assertEqual(popen.call_args.args[0], ["powershell.exe", "-NoProfile", "-ExecutionPolicy",
-                                                       "RemoteSigned", "-File", str(script), task])
+            self.assertEqual(popen.call_args.args[0], ["powershell.exe", "-NoProfile", "-File", str(script), task])
             script.unlink()
             self.settings.write_text('{"agents":1,"cpu_percent":50}')
             with patch.object(limit, "counters", side_effect=AssertionError("unexpected wait")), \
