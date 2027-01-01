@@ -233,6 +233,8 @@ go() { echo wrapped; }
                 self.assertIn(b"alias cat=", subprocess.check_output([shell, "-c", setup + r"\command -v cat"], cwd=self.home))
                 rc.write_text("alias ls='ls -G --color=auto'\n")
                 self.assertEqual(self.check(), {"message": "", "plain": []})
+                rc.write_text("ls() { read answer; }\nalias ls='ls -G'\n")
+                self.assertIn("ls (function)", self.check()["message"])
 
     def test_hanging_startup_leaves_detached_job_running(self):
         (self.home / ".bashrc").write_text(f"""exec "{sys.executable}" -c '

@@ -22,7 +22,7 @@ def probe(shell, claude):
         if name == "bash":
             script += "shopt -s expand_aliases\n"
     for cmd in NAMES:
-        script += f"\\builtin printf '\\n__lantern_{cmd}__\\n'; \\command -v '{cmd}' || \\exit 1\n"
+        script += f"\\builtin printf '\\n__lantern_{cmd}__\\n'; \\typeset -f '{cmd}' >/dev/null && \\unalias '{cmd}' 2>/dev/null || :; \\command -v '{cmd}' || \\exit 1\n"
     # A background job from a startup file can keep a pipe open after the shell exits.
     with tempfile.TemporaryFile() as output, subprocess.Popen(
             [shell, "-lc", script], start_new_session=True,
