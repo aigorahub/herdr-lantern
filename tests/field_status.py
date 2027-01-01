@@ -53,6 +53,44 @@ def done_rows(n):
     return [{"raw_status": "done"} for _ in range(n)]
 
 
+def local_agentsview(test, children):
+    import desktop
+    from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            parent = self.path.split("/")[-2]
+            if self.path != f"/api/v1/sessions/{parent}/children":
+                return self.send_error(404)
+            result = children(parent)
+            if result is None:
+                return self.send_error(503)
+            self.send_response(200)
+            self.end_headers()
+            self.wfile.write(json.dumps(result).encode())
+
+        def log_message(self, *args):
+            pass
+
+    server = ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    thread = threading.Thread(target=server.serve_forever, args=(0.01,))
+    thread.start()
+    test.addCleanup(server.server_close)
+    test.addCleanup(thread.join)
+    test.addCleanup(server.shutdown)
+
+    def command(argv):
+        parent = argv[3]
+        test.assertEqual(argv, ["fake-agentsview", "session", "get", parent, "--local", "--json"])
+        url = f"http://127.0.0.1:{server.server_port}/sessions/{parent}"
+        return [sys.executable, "-c", f"print({json.dumps(dict(id=parent, web_url=url))!r})"]
+
+    for mock in (patch.object(desktop, "tool", return_value="fake-agentsview"),
+                 patch.object(desktop, "native_command", side_effect=command)):
+        mock.start()
+        test.addCleanup(mock.stop)
+
+
 class FieldStatusTests(unittest.TestCase):
 
     def test_many_open_finished_agents_warn_at_default_limit(self):
@@ -596,7 +634,7 @@ class FieldStatusTests(unittest.TestCase):
 
         return run
 
-    def inside_review(self, children, stalled=None, disconnects=None):
+    def inside_review(self, children, stalled=None, disconnects=None, *, profile=None):
         import desktop
         import socket
         from http.server import BaseHTTPRequestHandler, HTTPServer
@@ -630,7 +668,11 @@ class FieldStatusTests(unittest.TestCase):
 
         def command(argv):
             if argv == ["fake-claude", "agents", "--json"]:
-                return [sys.executable, "-c", f"print({json.dumps([dict(pid=42, sessionId='parent')])!r})"]
+                sessions = json.dumps([dict(pid=42, sessionId="parent")])
+                if profile:
+                    return [sys.executable, "-c", "import os; "
+                            f"print({sessions!r} if os.getenv('CLAUDE_CONFIG_DIR') == {profile!r} else '[]')"]
+                return [sys.executable, "-c", f"print({sessions!r})"]
             self.assertEqual(argv, ["fake-agentsview", "session", "get", "parent", "--local", "--json"])
             return [sys.executable, "-c", "import os; assert os.environ['AGENTSVIEW_NO_DAEMON']=='1'; "
                     f"print({json.dumps(dict(id='parent', web_url=url))!r})"]
@@ -675,6 +717,33 @@ class FieldStatusTests(unittest.TestCase):
                 refreshed = run("refresh")[0]
                 self.assertIn("DONE", refreshed)
                 self.assertIn(expected, " ".join(refreshed.partition("DONE")[2].split()))
+
+    def test_claude_lead_with_own_config_dir_lists_helper(self):
+        profile = str(Path.home() / "other-profile")
+        run = self.inside_review([dict(relationship_type="subagent")], profile=profile)
+        with patch("usage_runtime.process_environment", side_effect=lambda pid: {
+                42: {"CLAUDE_CONFIG_DIR": profile}}[pid]):
+            item, = json.loads(run("pending", code=3)[0])
+        self.assertIn("Check 1 helper inside Claude", item.get("helpers", ""))
+
+    def test_lead_children_requests_overlap(self):
+        import tool_helpers
+
+        barrier = threading.Barrier(2, timeout=2)
+
+        def children(parent):
+            try:
+                barrier.wait()
+            except threading.BrokenBarrierError:
+                return None
+            return [dict(relationship_type="subagent")]
+
+        local_agentsview(self, children)
+        leads = {key: (dict(agent="claude", legacy_binary="bridge",
+                            agent_session=dict(kind="id", value=key)), {}) for key in ("first", "second")}
+        results = tool_helpers.read(leads, 5)
+        for key in leads:
+            self.assertIn("Check 1 helper inside Claude", results[key])
 
     def test_parent_session_requires_exact_pid_bridge_or_resume_id(self):
         import tool_helpers
@@ -4390,6 +4459,16 @@ class ReapTests(unittest.TestCase):
         self.assertIn("skipped w1:p1 Sol Reviewer: changed since listing", reply.stdout)
         self.assertEqual(closed.read_text(encoding="utf-8"), "")
 
+    def test_reap_clear_retry_drops_failed_check_hint(self):
+        replies = [None, []]
+        local_agentsview(self, lambda parent: replies.pop(0))
+        reply, closes = self.desktop_reap("retry", ("reap", "--yes"))
+        self.assertEqual(reply.returncode, 0, reply.stderr)
+        self.assertEqual(closes, ["target"])
+        self.assertIn("closed target codex", reply.stdout)
+        self.assertEqual(replies, [])
+        self.assertNotIn("Couldn't check", reply.stdout)
+
     def desktop_reap(self, scenario, command, checkouts=None):
         import desktop
 
@@ -4437,8 +4516,12 @@ class ReapTests(unittest.TestCase):
             closes = []
             inventory_reads = 0
 
+            run_program = desktop.run
+
             def external(argv, timeout=15, env=None):
                 nonlocal inventory_reads
+                if scenario == "retry" and argv[0] == "fake-agentsview":
+                    return run_program(argv, timeout, env=env)
                 if argv[0] == "fake-agentsview":
                     return json.dumps(dict(id=argv[3], web_url="http://localhost/sessions/test"))
                 if argv == [desktop.APP, "ls"]:
@@ -4486,10 +4569,11 @@ class ReapTests(unittest.TestCase):
                         desktop, "process_argv", side_effect=lambda pid: child_args if pid == 200 else None))
                 for pane in panes:
                     self.reviewed(run, state, pane, "complete")
-                if scenario.startswith("inside"):
-                    from usage_sources import SourceError
+                if scenario == "retry" or scenario.startswith("inside"):
                     tool.side_effect = lambda name: "fake-" + name
                     terminals["t1"]["foreground"]["argv"] += ["resume", "12345678-1234-1234-1234-123456789abc"]
+                if scenario.startswith("inside"):
+                    from usage_sources import SourceError
                     child = [dict(relationship_type="subagent")]
                     replies = {"inside": [child], "inside-late": [[], child],
                                "inside-down": [SourceError("Last update failed") for _ in range(2)]}

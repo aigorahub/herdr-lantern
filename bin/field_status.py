@@ -1494,7 +1494,7 @@ def reap(state_dir: Path, binary: str, timeout: float, panes: list[str], yes: bo
         elif not yes or (requested and pane not in requested):
             print(f"would close {label}{row.get('helper_hint', '')}{checkout_hint(row['cwd'], timeout, hints)}")
         else:
-            # The first read shares one deadline, which can run out before it reaches this lead.
+            row.pop("helper_hint", None)  # Drop the first read's hint, which the recheck below replaces.
             attach_tool_helpers(field._replace(rows=[row]), timeout, sections=("DONE",))
             with state_lock(state_dir):
                 try:

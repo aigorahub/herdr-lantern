@@ -5,21 +5,27 @@ import re
 import subprocess
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import suppress
+from functools import partial
 from urllib.parse import quote
 
 import desktop
 import field_status as field
 from usage_sources import quota_read
 
+FAILURES = (RuntimeError, OSError, subprocess.TimeoutExpired, ValueError, TypeError, LookupError, AttributeError,
+            OverflowError)
 
-def parent_session(agent, terminal, claude_sessions):
+
+def parent_session(agent, terminal, claude_sessions, lead_sessions=lambda pid, listed: listed):
     if agent.get("legacy_binary"):
         session = agent.get("agent_session") or {}
         return session.get("value") if session.get("kind") == "id" else None
     process = desktop.native_process(terminal)
     if agent["agent"] == "claude" and (pid := process.get("pid")):
         # An unlisted process raises, so the lead reads "Couldn't check" instead of clear.
-        return {s.get("pid"): s for s in claude_sessions()}[pid]["sessionId"]
+        return {s.get("pid"): s for s in lead_sessions(pid, claude_sessions())}[pid]["sessionId"]
     if agent["agent"] == "codex":
         args = process.get("argv") or []
         if "resume" in args:
@@ -49,30 +55,36 @@ def activity(parent, tool, program, deadline):
         return f"Check {field.helper_label(pending)} inside {tool}: no finish recorded, {when}"
 
 
+def claude_sessions(asked, deadline, pid=None, listed=()):
+    if any(s.get("pid") == pid for s in listed):
+        return listed
+    profile = (desktop.runtime.process_environment(pid) if pid else os.environ).get("CLAUDE_CONFIG_DIR")
+    if profile not in asked:
+        asked[profile] = ()  # After a failed call, other leads on this config don't try again.
+        env = {k: v for k, v in {**os.environ, "CLAUDE_CONFIG_DIR": profile}.items() if v is not None}
+        command = [desktop.tool("claude"), "agents", "--json"]
+        asked[profile] = json.loads(desktop.run(command, deadline - time.monotonic(), env=env))
+    return asked[profile]
+
+
 def read(leads, timeout):
     """One line per lead that needs a check. A lead with no line is clear or its session is unknown."""
     deadline = time.monotonic() + timeout
     program = desktop.tool("agentsview")
     if program == "agentsview":  # Not installed, and it's optional.
         return {}
-    sessions = None
-
-    def claude_sessions():
-        nonlocal sessions
-        if sessions is None:
-            sessions = ()  # After a failed call, other leads don't try again.
-            command = [desktop.tool("claude"), "agents", "--json"]
-            sessions = json.loads(desktop.run(command, deadline - time.monotonic()))
-        return sessions
-
-    results = {}
+    sessions, results, parents = partial(claude_sessions, {}, deadline), {}, {}
     for key, (agent, terminal) in leads.items():
-        tool = agent["agent"].capitalize()
-        try:
-            if parent := parent_session(agent, terminal, claude_sessions):
-                session = "codex:" + parent if tool == "Codex" else parent
-                results[key] = activity(session, tool, program, deadline)
-        except (RuntimeError, OSError, subprocess.TimeoutExpired, ValueError, TypeError, LookupError,
-                AttributeError, OverflowError):
-            results[key] = f"Couldn't check for helpers inside {tool}"
+        results[key] = f"Couldn't check for helpers inside {agent['agent'].capitalize()}"
+        with suppress(*FAILURES):
+            parents[key] = parent_session(agent, terminal, sessions, sessions)
+
+    def check(key):
+        tool, parent = leads[key][0]["agent"].capitalize(), parents[key]
+        with suppress(*FAILURES):
+            session = "codex:" + parent if parent and tool == "Codex" else parent
+            results[key] = session and activity(session, tool, program, deadline)
+
+    with ThreadPoolExecutor(max_workers=4) as pool:
+        list(pool.map(check, parents))
     return results
