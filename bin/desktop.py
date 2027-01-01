@@ -457,7 +457,7 @@ def read_model(args: list[str]) -> None:
         raise RuntimeError("This adapter is read only; use herdr-app and hc for native actions")
 
 
-def read_config(path: Path, *, inherit_project=True, shell="sh") -> dict[str, str]:
+def read_config(path: Path, *, inherit_project=True, shell="sh", require_kata_choice=False) -> dict[str, str]:
     if not path.exists():
         return {}
     keys = ["HELPER_AGENT", "HELPER_MODEL", "HELPER_PROVIDER", "HELPER_EFFORT", "HELPER_CWD",
@@ -470,13 +470,16 @@ def read_config(path: Path, *, inherit_project=True, shell="sh") -> dict[str, st
     # BSD tr rejects ANSI bytes in a UTF-8 locale before we can decode each setting.
     script = (f'project={fallback}; unset HELPER_KATA_RUNTIME HELPER_KATA_PROJECT HELPER_KATA_PROJECT_UID HELPER_KATA_INBOX '
               'HELPER_DECISIONS_FOR; '
-              '. "$1"; helper_parse_conf "$2" || exit 1; '
-              '[ -n "$HELPER_KATA_RUNTIME" ] || HELPER_KATA_PROJECT=${HELPER_KATA_PROJECT-$project}; '
-              'printf "%s\\0" ' + " ".join('"$' + key + '"' for key in keys))
+              '. "$1"; helper_parse_conf "$2" || exit 1; ')
+    if require_kata_choice:
+        # An explicit empty assignment opts out. Check before applying the shell fallback.
+        script += '[ -n "${HELPER_KATA_PROJECT+x}${HELPER_KATA_RUNTIME+x}" ] || exit 0; '
+    script += ('[ -n "$HELPER_KATA_RUNTIME" ] || HELPER_KATA_PROJECT=${HELPER_KATA_PROJECT-$project}; '
+               'printf "%s\\0" ' + " ".join('"$' + key + '"' for key in keys))
     if sys.platform != "win32":
         script = "export LC_ALL=C; " + script
-    values = run([shell, "-c", script, "lantern-config", str(ROOT / "lib.sh"), str(path)], config_output=True).split("\0")
-    return dict(zip(keys, values))
+    output = run([shell, "-c", script, "lantern-config", str(ROOT / "lib.sh"), str(path)], config_output=True)
+    return dict(zip(keys, output.split("\0"))) if output else {}
 
 
 def kata_settings(config):

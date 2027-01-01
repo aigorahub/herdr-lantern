@@ -52,8 +52,9 @@ def executable(name="kata"):
     return desktop.HC if name == "hc" else name
 
 
-def read_settings(path, *, inherit_project=False):
-    return desktop.read_config(path, inherit_project=inherit_project, shell=executable("sh"))
+def read_settings(path, *, inherit_project=False, require_choice=False):
+    return desktop.read_config(path, inherit_project=inherit_project, shell=executable("sh"),
+                               require_kata_choice=require_choice)
 
 
 def installed():
@@ -85,8 +86,7 @@ def configured(path, *, tracked=False):
     try:
         content = path.read_bytes()
     except FileNotFoundError:
-        # Tracked work must distinguish missing settings from an explicit opt-out.
-        return tracked
+        content = b""
     keys = (b"HELPER_KATA_PROJECT", b"HELPER_KATA_RUNTIME")
     values = {}
     for line in content.removeprefix(BOM_UTF8).split(b"\n"):
@@ -134,9 +134,9 @@ def task_project(state: Path, binary: str, task: dict) -> str:
         directory = home_config_dir(desktop.read_state(state / "home.json"))
         path = (directory or desktop.config_dir()) / "helper.conf"
         tracked = bool(bound or task.get("project"))
-        if not configured(path, tracked=tracked):
+        if not tracked and not configured(path):
             return ""
-        settings = read_settings(path)
+        settings = read_settings(path, require_choice=tracked)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError):
         raise ValueError("Cannot read Kata settings for this task") from None
     if tracked and not settings:

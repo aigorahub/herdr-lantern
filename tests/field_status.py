@@ -1873,7 +1873,7 @@ class MonitorTests(unittest.TestCase):
         self.now += 2
         pane = "w3:p1"
         live = field("done")
-        world = self.desktop.World({}, dict(zip(("tabs", "agents", "workspaces"), live)), {})
+        world = self.proof_world = self.desktop.World({}, dict(zip(("tabs", "agents", "workspaces"), live)), {})
         issue = self.claimed("k3x9")
         reply = dict(kata_api_version=1, project_uid="p", issue=issue)
 
@@ -1990,15 +1990,23 @@ class MonitorTests(unittest.TestCase):
         outcome("Waiting on checks", result="incomplete")
         settings = self.config.read_bytes()
         self.config.unlink()
-        with patch("kata_runtime.Kata.local") as kata:
-            outcome("verified locally", error="Kata settings missing. Restore them and retry.")
-            kata.assert_not_called()
+
+        def refused():
+            with patch("kata_runtime.Kata.local") as kata:
+                outcome("verified locally", error="Kata settings missing. Restore them and retry.")
+                kata.assert_not_called()
+
+        refused()
         self.assertFalse(self.config.exists())
-        world = self.desktop.World({}, dict(zip(("tabs", "agents", "workspaces"), field("done"))), {})
-        with patch.object(self.desktop, "read_world", return_value=world):
+        with patch.object(self.desktop, "read_world", return_value=self.proof_world):
             current = status.live_field(self.state, str(self.desktop.READER), 5, NOW)
         plan = {row["pane_id"]: (action, reason) for row, action, reason in status.reap_plan(current, {})}
         self.assertEqual(plan["w3:p1"], ("skip", "outcome incomplete"))
+
+        for name, content in (("empty", b""), ("reseeded", (BIN.parent / "helper.conf.example").read_bytes())):
+            with self.subTest(name):
+                self.config.write_bytes(content)
+                refused()
 
         self.config.write_bytes(settings)
         with patch.dict(reply, issue=self.claimed("k3x9")):
