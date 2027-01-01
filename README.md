@@ -1014,6 +1014,24 @@ for copyable requests and a request builder.
 See the [team rules](herd-workflows.md#teams-on-one-task) and
 [callback protocol](plans/team-protocol-v1.md) for setup and recovery.
 
+### Shell shortcuts
+
+If your shell replaces `cat`, `ls`, `head` or `tail` with something that waits
+for input, an agent can get stuck on it. Before starting local agents, Lantern
+names shortcuts that could do this, or says that it did not check. It ignores
+an `ls` alias that only adds flags.
+
+For Claude Code on macOS and Linux, you can then choose **Use plain file
+commands for this run**. Local Claude agents, including those that leads open,
+then use the real programs. Your shell files stay unchanged. The option needs
+Claude hooks enabled, and replacements started by `agent-switch` don't get it.
+Codex gets the warning only; look for the shortcut in your login shell's
+startup files, such as `.zshenv`, `.zprofile` or `.bash_profile`.
+
+To check yourself, run `lantern-app shell-check PROVIDER` with `claude` or
+`codex`. It loads your shell startup files but never runs the shortcuts. Agents
+on other machines are not checked and do not get the option.
+
 ### Managerial guidance
 
 Lantern gives each team lead the roster, shipped manager rules, and

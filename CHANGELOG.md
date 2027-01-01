@@ -4,6 +4,12 @@ All notable changes to Lantern, by Elves are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- Before starting local agents, Lantern warns when your shell replaces `cat`,
+  `ls`, `head` or `tail` in a way that could stall them. For Claude Code on
+  macOS and Linux, you can choose **Use plain file commands for this run**.
+
 ## [0.24.0] - 2026-12-30
 
 ### Added

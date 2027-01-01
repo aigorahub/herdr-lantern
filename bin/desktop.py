@@ -1479,6 +1479,9 @@ def main() -> int:
             install_launchers()
         elif command == "tab-copy":
             print(json.dumps(tab_copy_command(args)))
+        elif command == "shell-check" and len(args) == 1:
+            import shell_check
+            print(json.dumps(shell_check.check(args[0])))
         elif command == "snapshot":
             print(json.dumps(read_world().view))
         elif command == "open":
@@ -1507,7 +1510,7 @@ def main() -> int:
                 os.environ["HERDR_PANE_ID"] = record["pane"]
             watch_readout(watcher_args(command, state, sys.executable))
         else:
-            raise RuntimeError("Usage: lantern-app [open|install|tab-copy|snapshot|chat|kata|kata-schedule|kata-report|field|system|usage|read-model]")
+            raise RuntimeError("Usage: lantern-app [open|install|tab-copy|shell-check PROVIDER|snapshot|chat|kata|kata-schedule|kata-report|field|system|usage|read-model]")
         return 0
     except (RuntimeError, OSError, ValueError, KeyError, subprocess.SubprocessError) as exc:
         print("lantern-app: " + field.clean(exc, 400), file=sys.stderr)
