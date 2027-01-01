@@ -13,7 +13,9 @@ Every assignment is one open Kata issue that you claim before seating an
 agent, whether the issue is new, reused or named by the user. If Kata
 fails, report it and start nothing. A local work key never starts work.
 
-1. Find the issue. If the user names one, run `kata show <ref> --json` and
+1. If the assignment has a prerequisite issue, or the user names one, follow
+   "When one assignment waits" before any create or claim.
+   Find the issue. If the user names one, run `kata show <ref> --json` and
    require an open issue in this project. Never create a substitute.
    Never claim an issue labeled `lantern-parent`. Check its children instead.
    Otherwise choose a stable lowercase key `lantern-<repo>-<slug>-<UTC-date>`.
@@ -29,8 +31,7 @@ fails, report it and start nothing. A local work key never starts work.
    uncertain create search again before retrying the identical call.
    On exit 5 inspect the suggested refs and reuse a matching open issue.
    Use `--force-new` only for confirmed look-alikes.
-2. If it waits for another issue, first follow "When one assignment waits".
-   Claim it with `kata claim <ref> --if-unowned --ttl 2h --json`, never
+2. Claim it with `kata claim <ref> --if-unowned --ttl 2h --json`, never
    `--force`. Add a missing label with `kata label add <ref> lantern-task
    --json`. Show it again and require the same UID, an open issue, the label,
    the owner from the claim reply and a future `assignment_expires_on`. On a
@@ -49,7 +50,9 @@ fails, report it and start nothing. A local work key never starts work.
    write nothing more to the issue and report it. Never renew a lost claim.
    With under an hour left, renew with `kata claim <ref> --ttl 2h`. Renew only
    claims this chat took. Nothing renews them for you.
-5. Record progress only on this assignment's open issue. Add `--if-match
+5. Record progress only on this assignment's open issue while this chat holds
+   it. The one exception is a waiting issue nobody holds. There set only its
+   own check, as in "When one assignment waits". Add `--if-match
    <revision>` with the revision from the latest show or reply to every
    `kata meta` and `kata checklist` write. On a conflict, repeat step 4 before
    retrying. At each review run `kata meta set <ref> work.attention_msg
@@ -98,24 +101,26 @@ Close only issues you created or registered.
 
 ### When one assignment waits
 
-Record an order only when the user states it, never from siblings, a parent, a
-PR mention or a note. Use `--related` for unordered context. Resolve both to
-exactly one open issue in this project. Show both refs, titles and what clears
-the block. In `kata show <ref> --json`, a prerequisite is the `from` of a `links`
-entry of type `blocks` whose `to` is this issue. Any open one blocks it. Kata
-0.28 accepts cycles, so follow open prerequisites up from the new one. Refuse if
-they reach the dependent or either issue is the other's ancestor. Stop and report
-an ambiguous ref, a closed issue or someone else's live claim on the dependent.
-Add `--blocked-by <prerequisite>` to its create or `kata edit <ref>`. Show it
-and require the open link and an unchanged parent. If picking up a release is
-separate work, give it an issue blocked by the release that blocks the final check.
-While blocked, take no new claim to start work, seat no agent and keep the PR in
-draft. Existing claims and progress updates continue. The link records the wait,
-so keep `work.attention` at `ok` for it. Any close clears a block, even wontfix.
-Before claiming the dependent or advancing its PR, show each closed prerequisite.
-Unless its `closed_reason` is `done`, report it and ask the user. Its PR
-advances only after its own check passes, such as the app using the released
-version. A cleared block never starts an agent, marks a PR ready or merges by itself.
+Record an order only when the user states it, never from siblings, a parent, a PR
+mention or a note. Use `--related` for unordered context. First resolve the
+prerequisite to exactly one open issue in this project, and the dependent too if
+it exists. Stop and report an ambiguous ref, a closed issue or someone else's
+live claim on the dependent. Show titles, refs and what clears the block. In
+`kata show <ref> --json`, a prerequisite is the `from` of a `links` entry of type
+`blocks` whose `to` is this issue. Kata 0.28 accepts cycles silently, so follow
+open prerequisites up from the new one. Refuse if they reach the dependent, both
+are one issue or either has children or the `lantern-parent` label. For a parent,
+ask which child is meant. On refusal write nothing and say why. Add `--blocked-by
+<prerequisite>` to the create or `kata edit <ref>`. Show it and require the open
+link and an unchanged parent. By step 5, set what remains to its own check, such
+as "confirm the app builds with the released version", and keep it there until
+verified. Separate pickup work gets its own issue, blocked by the release and
+blocking the final check. While blocked, take no new claim to start work, seat no
+agent and keep `work.attention` `ok`. If an agent already has it, say at its next
+idle turn that it waits and its PR stays in draft. Any close clears a block, even
+wontfix. Before claiming it or advancing its PR, show each closed prerequisite.
+Unless `closed_reason` is `done`, ask the user. Its own check must pass too.
+Clearing a block never starts an agent, marks a PR ready or merges.
 
 ### After a restart
 
