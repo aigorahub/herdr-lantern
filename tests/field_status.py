@@ -555,7 +555,7 @@ class FieldStatusTests(unittest.TestCase):
             rows = status.rows_for(*status.snapshot(str(desktop.READER), 2))
         self.assertEqual([(row["terminal_id"], row["agent"]) for row in rows], [("t1", "claude")])
 
-    def helper_review(self, helpers):
+    def helper_review(self, helpers, *, claude=False):
         import desktop
 
         root = tempfile.TemporaryDirectory()
@@ -573,6 +573,13 @@ class FieldStatusTests(unittest.TestCase):
                 terminals[address].update(helper)
             else:
                 terminals[address] = helper
+        if claude:
+            terminals["t1"]["status"]["app"] = "claude-code"
+            terminals["t1"]["foreground"] = dict(pid=42, name="claude")
+        else:
+            missing = patch.object(desktop, "tool", side_effect=lambda name: name)
+            missing.start()
+            self.addCleanup(missing.stop)
         status.write_json(state / "field-status-outcomes.json",
                           dict(tasks={"p1": dict(id="lead"), "p4": dict(id="other")}, outcomes={}))
 
@@ -586,6 +593,106 @@ class FieldStatusTests(unittest.TestCase):
             return out.getvalue(), err.getvalue()
 
         return run
+
+    def inside_review(self, children, stalled=None):
+        import desktop
+        from http.server import BaseHTTPRequestHandler, HTTPServer
+
+        class Handler(BaseHTTPRequestHandler):
+            def do_GET(self):
+                if self.path != "/mount/api/v1/sessions/parent/children":
+                    return self.send_error(404)
+                if stalled:
+                    stalled.set()
+                    self.connection.settimeout(3)
+                    self.connection.recv(1)
+                    return
+                self.send_response(200)
+                self.end_headers()
+                self.wfile.write(json.dumps(children).encode())
+
+            def log_message(self, *args):
+                pass
+
+        server = HTTPServer(("127.0.0.1", 0), Handler)
+        thread = threading.Thread(target=server.serve_forever, args=(0.01,))
+        thread.start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(thread.join)
+        self.addCleanup(server.shutdown)
+        url = f"http://127.0.0.1:{server.server_port}/mount/sessions/parent"
+
+        def command(argv):
+            if argv == ["fake-claude", "agents", "--json"]:
+                return [sys.executable, "-c", f"print({json.dumps([dict(pid=42, sessionId='parent')])!r})"]
+            self.assertEqual(argv, ["fake-agentsview", "session", "get", "parent", "--local", "--json"])
+            return [sys.executable, "-c", "import os; assert os.environ['AGENTSVIEW_NO_DAEMON']=='1'; "
+                    f"print({json.dumps(dict(id='parent', web_url=url))!r})"]
+
+        for mock in (patch.object(desktop, "tool", side_effect=lambda name: "fake-" + name),
+                     patch.object(desktop, "native_command", side_effect=command)):
+            mock.start()
+            self.addCleanup(mock.stop)
+        return self.helper_review({}, claude=True)
+
+    def test_unfinished_child_warns_without_changing_review(self):
+        child = dict(relationship_type="subagent", termination_status="clean", ended_at="2025-06-01T18:02:00Z")
+        run = self.inside_review([child, dict(child, termination_status="awaiting_user"),
+                                  dict(child, relationship_type="fork")])
+        item, = json.loads(run("pending", code=3)[0])
+        warning = "Check 1 helper inside Claude: no finish recorded, last active Jun 01 14:02 ET"
+        self.assertEqual(item.get("helpers"), warning)
+        self.assertIn(warning, " ".join(run("refresh", code=3)[0].split()))
+        child["termination_status"] = "awaiting_user"
+        item.pop("helpers")
+        self.assertEqual(json.loads(run("pending", code=3)[0]), [item])
+        self.assertNotIn("inside Claude", run("refresh", code=3)[0])
+        child["termination_status"] = "clean"
+        self.assertIn(warning, run("pending", code=3)[0])
+        run("outcome", "p1", "--task", "lead", "--token", item["token"], "--summary", "Reviewed",
+            "--evidence", "Tests passed", "--status", "complete")
+
+    def test_parent_session_requires_exact_pid_bridge_or_resume_id(self):
+        import tool_helpers
+        ident = "12345678-1234-1234-1234-123456789abc"
+        claude = dict(agent="claude")
+        codex = dict(agent="codex")
+        for agent, process, expected in (
+            (claude, dict(pid=42), ident),
+            (claude, dict(pid=43), None),
+            (dict(codex, legacy_binary="bridge", agent_session=dict(kind="id", value=ident)), {}, ident),
+            (dict(claude, legacy_binary="bridge", agent_session=dict(kind="path", value=ident)), {}, None),
+            (codex, dict(argv=["codex", "resume", ident]), ident),
+            (codex, dict(argv=["codex", "resume", "--last"]), None),
+            (codex, dict(argv=["codex", "please resume " + ident]), None),
+        ):
+            terminal = dict(cwd=str(Path.cwd()), foreground=process)
+            with self.subTest(agent=agent, process=process):
+                self.assertEqual(tool_helpers.parent_session(agent, terminal,
+                                 lambda: [dict(pid=42, sessionId=ident)]), expected)
+
+    def test_stalled_children_time_out_without_holding_watch(self):
+        import time
+        stalled = threading.Event()
+        run = self.inside_review([], stalled)
+        start = time.monotonic()
+        self.assertIn("Couldn't check", run("--timeout", "0.6", "pending", code=3)[0])
+        self.assertLess(time.monotonic() - start, 1.5)
+        self.assertTrue(stalled.is_set())
+        stalled.clear()
+        feed = status.HelperFeed(time.monotonic)
+        with patch.object(status, "Readout") as readout, patch.object(status, "HelperFeed", return_value=feed), \
+                patch.object(status.ScheduleFeed, "poll", return_value=None), \
+                patch.object(status.ProjectFeed, "poll", return_value=None), \
+                patch.object(status.InboxFeed, "poll", return_value=None):
+            screen = readout.return_value.__enter__.return_value
+            screen.stop.is_set.side_effect = [False, False, True]
+            screen.wait.side_effect = lambda _: stalled.wait(1)
+            run("--timeout", "1", "watch")
+            self.assertTrue(stalled.is_set())
+            self.assertTrue(feed.worker.is_alive())
+            feed.worker.join(2)
+            self.assertIn("VERIFICATION PENDING", screen.draw.call_args[0][0])
 
     def test_working_helper_holds_complete(self):
         warning = "1 helper still working or waiting (t2)"
@@ -1861,6 +1968,7 @@ class MonitorTests(unittest.TestCase):
             if not enabled:
                 self.config.write_text('HELPER_KATA_PROJECT="sample"\n')
             with patch.object(sys, "argv", argv), patch.object(self.desktop, "read_world", return_value=world), \
+                    patch.object(self.desktop, "tool", side_effect=lambda name: name), \
                     patch.object(status, "kata_schedules", side_effect=AssertionError("unexpected schedule read")), \
                     redirect_stdout(io.StringIO()) as output:
                 self.assertEqual(status.main(), 3)

@@ -65,7 +65,8 @@ fails, report it and start nothing. A local work key never starts work.
    to "PR open, awaiting merge" and record incomplete. Keep the turn token
    for later review. Only Complete closes an assignment issue.
    Run `refresh` right before closing. Wait if this assignment has a helper
-   still working or waiting. Check unclear states and links. Once verified run
+   still working or waiting. Check unclear states, links and helpers with
+   no recorded finish. Once verified run
    `kata close <ref> --done -m "<change and verification, 40+ characters>"
    --if-match <revision> --idempotency-key <ref>-done --evidence "<proof>"`.
    Choose one safe string from `commit:<sha>`, `pr:<merged URL>` or

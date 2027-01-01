@@ -375,6 +375,8 @@ def helper_text(row):
         parts.append(f"{helper_label(working)} still working or waiting ({', '.join(working)})")
     if unclear := helpers.get("unclear"):
         parts.append(f"Check {helper_label(unclear)}, state unclear ({', '.join(unclear)})")
+    if detail := row.get("tool_helpers"):
+        parts.append(detail)
     return ". ".join(parts)
 
 
@@ -1098,12 +1100,6 @@ class ScheduleFeed(MinuteFeed):
         super().start()
 
 
-def refresh(state_dir: Path, binary: str, timeout: float, now: datetime, colors: bool,
-            schedules: list[str] | None = None, alerts=(), tasks: bool = False, project=None, inbox=None) -> str:
-    with state_lock(state_dir):
-        return refresh_locked(state_dir, binary, timeout, now, colors, schedules, alerts, tasks, project, inbox)
-
-
 def live_field(state_dir: Path, binary: str, timeout: float, now: datetime) -> Field:
     import desktop
 
@@ -1157,10 +1153,44 @@ def live_field(state_dir: Path, binary: str, timeout: float, now: datetime) -> F
     return Field(rows, agents, home_pane_id, home_terminal, world, unlinked)
 
 
-def refresh_locked(state_dir: Path, binary: str, timeout: float, now: datetime, colors: bool,
-                   schedules: list[str] | None = None, alerts=(), tasks: bool = False, project=None, inbox=None) -> str:
-    note_data = notes(state_dir)
-    field = live_field(state_dir, binary, timeout, now)
+class HelperFeed(MinuteFeed):
+    def lookup(self, leads, timeout):
+        if self.worker is None or not self.worker.is_alive():
+            if self.worker is None or leads.keys() != self.leads.keys():
+                self.next_read = 0
+            self.leads, self.timeout = leads, timeout
+        return self.poll() or {}
+
+    def update(self):
+        import tool_helpers
+        self.rows = tool_helpers.read(self.leads, self.timeout)
+        self.next_read = self.now() + 60
+
+
+def attach_tool_helpers(field, timeout, feed=None):
+    if not field.world:
+        return
+    agents = {a.get("terminal_id"): a for a in field.agents if a.get("agent") in ("claude", "codex")}
+    leads = {(address, row["outcome_token"]): (agents[address], field.world.terminals[address])
+             for row in field.rows if row.get("task") and (address := row["terminal_id"]) in agents
+             and address in field.world.terminals and section_for(row, {}, field.home_pane_id) == "VERIFICATION PENDING"}
+    if leads:
+        if feed:
+            details = feed.lookup(leads, timeout)
+        else:
+            import tool_helpers
+            details = tool_helpers.read(leads, timeout)
+        for row in field.rows:
+            if detail := details.get((row["terminal_id"], row["outcome_token"])):
+                row["tool_helpers"] = detail
+
+
+def refresh(state_dir: Path, binary: str, timeout: float, now: datetime, colors: bool,
+            schedules: list[str] | None = None, alerts=(), tasks: bool = False, project=None, inbox=None, helpers=None) -> str:
+    with state_lock(state_dir):
+        note_data = notes(state_dir)
+        field = live_field(state_dir, binary, timeout, now)
+    attach_tool_helpers(field, timeout, helpers)
     # The viewport clips at the measured width even below render's layout floor.
     columns = shutil.get_terminal_size((88, 24)).columns
     if field.unlinked and any(section_for(row, note_data, field.home_pane_id) in ("VERIFICATION PENDING", "NOT COMPLETE")
@@ -1579,6 +1609,16 @@ def main() -> int:
                 record_outcome(find_agent(rows, args.pane), data, args.task, args.token,
                                args.status, args.evidence, args.summary)
 
+            if args.command == "pending":
+                with state_lock(state_dir):
+                    live = live_field(state_dir, binary, args.timeout, datetime.now(timezone.utc))
+                attach_tool_helpers(live, args.timeout)
+                pending = pending_rows(live.rows, live.home_pane_id)
+                if pending and live.unlinked:
+                    print(unlinked_warning(live.unlinked), file=sys.stderr)
+                print(json.dumps(pending, sort_keys=True))
+                return 3 if pending else 0
+
             path = state_dir / "field-status-outcomes.json"
             project = ""
             if args.command == "task":
@@ -1592,12 +1632,6 @@ def main() -> int:
             with state_lock(state_dir):
                 live, data = current()
                 rows = live.rows
-                if args.command == "pending":
-                    pending = pending_rows(rows, live.home_pane_id)
-                    if pending and live.unlinked:
-                        print(unlinked_warning(live.unlinked), file=sys.stderr)
-                    print(json.dumps(pending, sort_keys=True))
-                    return 3 if pending else 0
                 if args.command == "task":
                     find_agent(rows, args.pane)
                     if bound != kata_runtime.task_project(state_dir, binary, task):
@@ -1644,6 +1678,7 @@ def main() -> int:
             from lantern_views import record_watcher
             record_watcher(state_dir, "field")
             feed = ScheduleFeed(lambda: kata_schedules(state_dir, binary, args.timeout, feed))
+            helpers = HelperFeed(time.monotonic)
             person = None
             if desktop.reads(binary):
                 import decisions
@@ -1667,7 +1702,7 @@ def main() -> int:
                         else:
                             output = refresh(state_dir, binary, args.timeout, now, colors, feed.poll(), feed.alerts,
                                              tasks=feed.runtime, project=feed.projects.poll() if feed.projects else None,
-                                             inbox=feed.inbox.poll() if feed.inbox else None)
+                                             inbox=feed.inbox.poll() if feed.inbox else None, helpers=helpers)
                     except (RuntimeError, ValueError, OSError) as exc:
                         output = f"FIELD STATUS unavailable: {exc}\n"
                     if rendered_decisions:
