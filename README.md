@@ -280,8 +280,8 @@ Automatic pickup waits for
 
 To see which pull requests changed, sign in to `gh` and ask Lantern to “check
 the PRs under ab12”, or run `lantern-app kata pr-check ab12`. It checks the PRs
-linked from the assignment and its direct children. The first check lists every PR.
-Later checks list those that merged, closed, reopened, got a new commit or
+linked from the assignment and its direct children. Each PR appears on first
+check. Later checks list those that merged, closed, reopened, got a new commit or
 moved in or out of draft, and count the rest. Each change is shown once, even
 if you don’t save it. PRs it can’t read are listed as unavailable.
 

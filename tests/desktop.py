@@ -1213,6 +1213,18 @@ class DesktopTests(unittest.TestCase):
             self.assertIn("2 unchanged", self.kata("pr-check", "ab12", "--apply"))
             self.assertEqual(writes, [["meta", "set", "gh78", "work.pr_state", "open", "--if-match", "3", "--json"]])
 
+            children["ef56"]["metadata"]["work.pr_url"] = three
+
+            def replace_shared_links():
+                for ref in ("cd34", "ef56", "jk90"):
+                    children[ref]["metadata"]["work.pr_url"] = two
+                return updated
+
+            prs[three] = replace_shared_links
+            output = self.kata("pr-check", "ab12")
+            self.assertIn("skipped: cd34, ef56, jk90", output)
+            self.assertIn("2 unchanged, 1 skipped", output)
+
     def test_kata_pr_check_unavailable_and_conflicting_updates(self):
         fail, wrong, race, good = [f"https://github.com/acme/app/pull/{n}" for n in range(1, 5)]
         bad = "https://example.org/acme/app/pull/5"
@@ -1244,6 +1256,20 @@ class DesktopTests(unittest.TestCase):
             self.assertIn("Not saved, run again: race", output)
             self.assertIn("Saved to Kata: good merged", output)
             self.assertEqual([args[2] for args in writes], ["race", "good"])
+
+        with self.pr_checks({"race": race, "good": good}) as fixture:
+            _, prs, _, _, _ = fixture
+            other = prs[good]
+
+            def overlapping_check():
+                prs[good] = other
+                prs[race]["state"] = "MERGED"
+                self.kata("pr-check", "ab12")
+                return other
+
+            prs[good] = overlapping_check
+            self.assertNotIn("reopened", self.kata("pr-check", "ab12"))
+            self.assertIn("2 unchanged", self.kata("pr-check", "ab12"))
 
     def test_replaced_live_home_releases_kata_claim(self):
         with tempfile.TemporaryDirectory() as tmp:

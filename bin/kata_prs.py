@@ -70,6 +70,8 @@ def check(conf, state, ref, apply):
         url = work_metadata(child)[0].get("work.pr_url")
         if url is not None:
             groups.setdefault(str(url), []).append(uid)
+    path = state / "kata-prs.json"
+    previous = desktop.read_state(path)
     verified, errors = {}, {}
     for url in groups:
         try:
@@ -80,8 +82,6 @@ def check(conf, state, ref, apply):
     kata, current, latest, _ = assignment()
     if current != parent:
         raise ValueError("Kata assignment changed during the check")
-    path = state / "kata-prs.json"
-    previous = desktop.read_state(path)
     changed, first, unavailable = [], [], []
     skipped, stale, saved, failed = [], [], [], []
     counts = Counter()
@@ -94,6 +94,7 @@ def check(conf, state, ref, apply):
             else:
                 issues.append(child)
         if not issues:
+            counts["skipped"] += 1
             verified.pop(url, None)
             continue
         refs = ", ".join(child["short_id"] for child in issues)
@@ -139,12 +140,12 @@ def check(conf, state, ref, apply):
                          ("Not saved, run again", failed)):
         if values:
             lines.append(note + ": " + ", ".join(values))
-    if skipped:
-        counts["skipped"] = len(skipped)
     if counts:
         order = [*CHANGES.values(), "new commit", "ready for review", "back to draft",
                  "first check", "unchanged", "unavailable", "skipped"]
         lines.append(", ".join(f"{counts[key]} {key}" for key in order if counts[key]))
     desktop.kata_print("\n".join(lines))
     if verified:
-        field.write_json(path, {**desktop.read_state(path), **verified})
+        current = desktop.read_state(path)
+        field.write_json(path, {**current, **{url: pr for url, pr in verified.items()
+                                              if current.get(url) == previous.get(url)}})
