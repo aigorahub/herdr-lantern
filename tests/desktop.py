@@ -905,16 +905,20 @@ class DesktopTests(unittest.TestCase):
             issue.setdefault("metadata", {})["work.pr_url"] = url
         issues.append(dict(uid="9", short_id="free", title="Free"))
         page = dict(issues=issues, complete=True)
-        replies = {
-            "health --json": dict(ok=True, selected=dict(kind="local", state="ready")),
-            "projects show --json -- acme": dict(project=dict(name="acme", uid="p", active=True)),
-            "--project=acme list --status open --label lantern-task --limit 20 --include-total --json": page,
-        }
+        query = "--project=acme list --status open --label lantern-task --sort created"
 
         def run(argv, **kwargs):
             if argv[0] != "kata":
                 return real_run(argv, **kwargs)
             calls.append(argv)
+            requests = [issue for issue in page["issues"] if isinstance(issue.get("metadata"), dict)
+                        and issue["metadata"].get("work.attention") == "needs-human"]
+            replies = {
+                "health --json": dict(ok=True, selected=dict(kind="local", state="ready")),
+                "projects show --json -- acme": dict(project=dict(name="acme", uid="p", active=True)),
+                query + " --meta work.attention=needs-human --limit 19 --json": {"issues": requests},
+                query + f" --limit {20 - len(requests)} --include-total --json": page,
+            }
             return subprocess.CompletedProcess(argv, 0, json.dumps(dict(replies[" ".join(argv[1:])], kata_api_version=1)))
 
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, dict(
@@ -930,25 +934,30 @@ class DesktopTests(unittest.TestCase):
             output = self.kata("recover")
             self.assertEqual(before, sorted((p.name, p.read_bytes()) for p in Path(tmp).iterdir()))
             # Another chat can share the actor name, so a live claim is never offered.
-            steps = [line.split("next: ")[1] for line in output.splitlines() if "next: " in line]
+            steps = {}
+            for line in output.splitlines():
+                if line and not line.startswith(" "):
+                    ref = line.split()[0]
+                elif line.startswith("  next: "):
+                    self.assertNotIn(ref, steps)
+                    steps[ref] = line.removeprefix("  next: ")
             self.assertEqual(len(steps), len(issues))
-            self.assertEqual([issue["short_id"] for issue, step in zip(issues, steps)
-                              if step == "ask Lantern to take it"], ["free"])
-            for i in (0, 1, 4):
-                self.assertIn("leave it", steps[i])
-                self.assertNotIn("check the PR", steps[i])
-            for i in (2, 3, 5, 6, 7):
-                with self.subTest(linked=issues[i]["short_id"]):
-                    self.assertIn("check the PR for finished work", steps[i])
+            self.assertEqual([ref for ref, step in steps.items() if step == "ask Lantern to take it"], ["free"])
+            for ref in ("mine", "kept", "head"):
+                self.assertIn("leave it", steps[ref])
+                self.assertNotIn("check the PR", steps[ref])
+            for ref in ("gone", "wait", "asks", "jams", "late"):
+                with self.subTest(linked=ref):
+                    self.assertIn("check the PR for finished work", steps[ref])
             self.assertIn("PR state: merged", output)
-            self.assertIn("clear what blocks", steps[3])
-            self.assertIn("needs your decision", steps[5])
-            self.assertIn("clear what blocks", steps[6])
+            self.assertIn("clear what blocks", steps["wait"])
+            self.assertIn("needs your decision", steps["asks"])
+            self.assertIn("clear what blocks", steps["jams"])
             for label in ("needs you", "blocked"):
                 with self.subTest(label=label):
                     self.assertIn(f"{label}: no reason recorded", output)
-            self.assertIn("check the previous agent", steps[7])
-            self.assertIn("check the PR", steps[7])
+            self.assertIn("check the previous agent", steps["late"])
+            self.assertIn("check the PR", steps["late"])
             self.assertNotIn("kata ", output)
             for part in ("gone  Fix parser · unclaimed · registered to w3:p1", "remains: run tests",
                          "PR: " + url, "blocked by tools#mine", "2/3 children closed", "needs your decision"):
@@ -959,7 +968,7 @@ class DesktopTests(unittest.TestCase):
             output = self.kata("recover")
             self.assertIn("9 open assignments shown, more in Kata", output)
             self.assertIn("check the PR", output.split("gone  Fix parser")[1].split("wait  Wait")[0])
-            retry = output.split("late  Retry")[1].split("free  Free")[0]
+            retry = output.split("late  Retry")[1].split("mine  Mine")[0]
             self.assertIn("check the previous agent", retry)
             self.assertNotIn("check the PR", retry)
             for metadata in ({"work.attention": ["stuck"], "work.attention_msg": "run tests"}, ["stuck"]):
@@ -1002,6 +1011,93 @@ class DesktopTests(unittest.TestCase):
             self.assertNotIn("take it again", self.kata("recover"))
             parent.update(blocked=True, metadata={})
             self.assertIn("clear what blocks", self.kata("recover"))
+
+    def test_kata_recover_pages_survive_renewals(self):
+        real_run = subprocess.run
+        created = [{"uid": str(i), "short_id": f"T{i}", "title": "Task", "labels": ["lantern-task"],
+                    "metadata": {"work.attention": "needs-human"} if i == 0 else {}}
+                   for i in range(29)]
+        updated = created[:1] + created[24:] + created[1:24]
+        fail_list = False
+        close_help = False
+
+        def run(argv, **kwargs):
+            def option(flag, default=None):
+                return argv[argv.index(flag) + 1] if flag in argv else default
+
+            if argv[0] != "kata":
+                return real_run(argv, **kwargs)
+            if argv[1] == "health":
+                data = {"ok": True, "selected": {"kind": "local", "state": "ready"}}
+            else:
+                self.assertEqual(argv[1:3], ["--project=acme", "list"])
+                order = created if option("--sort") == "created" else updated
+                rows = [row for row in reversed(order) if option("--label") in row["labels"]]
+                if "--meta" in argv:
+                    key, value = option("--meta").split("=")
+                    rows = [row for row in rows if row["metadata"].get(key) == value]
+                    if close_help and rows:
+                        created.remove(rows[0])
+                elif fail_list or option("--cursor") == "invalid":
+                    error = "unavailable" if fail_list else "validation"
+                    return subprocess.CompletedProcess(argv, 1, "", json.dumps({"error": {"code": error}}))
+                start = int(option("--cursor", 0))
+                end = start + (int(option("--limit")) or len(rows))
+                data = {"issues": rows[start:end], "total": len(rows)}
+                if end < len(rows):
+                    data["next_cursor"] = str(end)
+            return subprocess.CompletedProcess(argv, 0, json.dumps({**data, "kata_api_version": 1}))
+
+        def page(*args):
+            output = self.kata("recover", *args)
+            ids = [int(line.split()[0][1:]) for line in output.splitlines() if line.startswith("T")]
+            return ids, output
+
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+                "LANTERN_CONFIG_DIR": tmp, "LANTERN_DESKTOP_STATE_DIR": tmp}), patch.object(subprocess, "run", run):
+            (Path(tmp) / "helper.conf").write_text('HELPER_KATA_PROJECT="acme"\nHELPER_KATA_RUNTIME="lantern"\n')
+            first, output = page()
+            self.assertEqual(first, [0, *range(28, 9, -1)])
+            self.assertIn("lantern-app kata recover --cursor 19", output)
+            updated.reverse()
+            last, output = page("--cursor", "19")
+            self.assertEqual(last, list(range(9, 0, -1)))
+            self.assertIn("9 open assignments shown, more in Kata", output)
+            self.assertNotIn("--cursor", output)
+
+            with patch.dict(created[26]["metadata"], {"work.attention": "needs-human"}):
+                first, output = page()
+                self.assertEqual(first, [26, 0, 28, 27, *range(25, 9, -1)])
+                self.assertIn("lantern-app kata recover --cursor 19", output)
+
+            for row in created[:21]:
+                row["metadata"]["work.attention"] = "needs-human"
+            first, output = page()
+            self.assertEqual(first, [*range(20, 1, -1), 28])
+            self.assertIn("lantern-app kata recover --cursor 1", output)
+            updated.reverse()
+            last, output = page("--cursor", "1")
+            self.assertEqual(last, [*range(27, 20, -1), 1, 0])
+            self.assertIn("raised or changed since your first page may not have been shown yet", output)
+            self.assertIn("Run lantern-app kata recover without a cursor to list requests first", output)
+            self.assertNotIn("--cursor", output)
+
+            created = created[:21]
+            for row in created[1:]:
+                row["metadata"].clear()
+            close_help = True
+            first, output = page()
+            self.assertEqual(first, [0, *range(20, 1, -1)])
+            self.assertIn("more in Kata", output)
+            self.assertIn("lantern-app kata recover --cursor 19", output)
+            last, _ = page("--cursor", "19")
+            self.assertEqual(last, [1])
+            for args in (["--cursor"], ["--cursor", ""]):
+                self.assertIn("Usage:", self.kata("recover", *args, code=1))
+            self.assertIn("lantern-app kata recover again without a cursor",
+                          self.kata("recover", "--cursor", "invalid", code=1))
+            fail_list = True
+            self.assertIn("Kata request failed", self.kata("recover", code=1))
 
     def test_desktop_prompt_includes_manager_rules_with_or_without_kata(self):
         with tempfile.TemporaryDirectory() as tmp:
