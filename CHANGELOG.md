@@ -8,8 +8,7 @@ All notable changes to Lantern, by Elves are documented here.
 
 - On macOS and Linux, a Claude Code chat that reports `done` after a turn now
   gets its monitor and scheduled wakes, and `lantern-app kata doctor` no longer
-  calls it not ready. After updating, run `lantern-app open` to restart Field
-  Status with the new code (#216).
+  calls it not ready (#216).
 
 ## [0.24.0] - 2026-12-30
 
