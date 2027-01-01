@@ -10,6 +10,7 @@ import io
 import json
 import locale
 import os
+import re
 import runpy
 import shutil
 import signal
@@ -1102,7 +1103,23 @@ class DesktopTests(unittest.TestCase):
                                  "--if-match <revision>", "kata claim <ref> --ttl 2h"):
                         self.assertIn(step, enabled)
                     self.assertEqual(os.environ["KATA_CLOSE_TRANSCRIPT_ENABLED"], "false")
-                    self.assertIn((desktop.ROOT / "kata-runtime.md").read_text(encoding="utf-8"), enabled)
+                    checklist = Path(os.environ["LANTERN_MONITOR_PROMPT"])
+                    self.assertEqual(checklist, desktop.ROOT / "kata-runtime.md")
+                    checks = checklist.read_text(encoding="utf-8")
+                    self.assertIn(checks, enabled)
+                    for required in ("kata-report RUN", "kata-schedules.json", "Match its UID to", "chat-start.json"):
+                        self.assertIn(required, checks)
+                    for creation in ("cron new-uid", "cron job create"):
+                        self.assertNotIn(creation, checks)
+                    for name in ("kata-tasks.md", "kata-setup.md", "kata-schedules.md"):
+                        self.assertIn(name, checks)
+                    for name in re.findall(r"[\w-]+\.md\b", checks):
+                        self.assertTrue(checklist.with_name(name).is_file(), name)
+                    self.assertIn(checklist.with_name("kata-setup.md").read_text(encoding="utf-8"), enabled)
+                    self.assertNotIn("cron job create --uid J", enabled)
+                    schedules = checklist.with_name("kata-schedules.md").read_text(encoding="utf-8")
+                    for command in ("cron job create --uid J", "cron job create --uid UID --file JOB.json"):
+                        self.assertIn(command, schedules)
                     wake = json.loads(enabled.split("Kata project and Lantern target: ", 1)[1].splitlines()[0])
                     self.assertNotEqual(target, wake["target"])
                     desktop.chat()

@@ -895,6 +895,7 @@ def chat() -> int | None:
         os.environ["KATA_CLOSE_TRANSCRIPT_ENABLED"] = "false"
         os.environ["LANTERN_MONITOR_PROMPT"] = str(ROOT / "kata-runtime.md")
         prompt += "\n" + (ROOT / "kata-runtime.md").read_text(encoding="utf-8")
+        prompt += "\n" + (ROOT / "kata-setup.md").read_text(encoding="utf-8")
         prompt += "\nKata project and Lantern target: " + json.dumps(
             {"project": config["HELPER_KATA_PROJECT"], "target": target}) + "\n"
         prompt += "\n" + (ROOT / "kata-tasks.md").read_text(encoding="utf-8")
