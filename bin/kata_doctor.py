@@ -5,6 +5,7 @@ import json
 import re
 import subprocess
 import time
+from collections import Counter
 from pathlib import Path
 
 import desktop
@@ -238,10 +239,17 @@ def issue_checks(kata, ref, state):
     if "lantern-task" not in issue["labels"]:
         print("tracking: missing lantern-task label. Ask Lantern to verify tracking.")
     children = data.get("children", [])
-    if any(child["status"] == "open" for child in children):
+    has_open = any(child["status"] == "open" for child in children)
+    if has_open:
         print("completion: open children. Finish them first.")
-    elif any(child.get("closed_reason") != "done" for child in children):
-        print("completion: check children that did not close as done.")
+    counts = Counter(field.kata_text(child.get("closed_reason")) or "unknown"
+                     for child in children if child["status"] == "closed")
+    if counts:
+        labels = {"done": "delivered", "wontfix": "cancelled"}
+        reasons = sorted(counts, key=lambda reason: (reason != "done", reason))
+        print("children: " + ", ".join(f"{counts[r]} {labels.get(r, r)}" for r in reasons))
+        if not has_open and counts.keys() - {"done"}:
+            print("completion: a child did not close as done. Decide the parent's scope before closing it.")
     verification = data.get("verification") or {}
     if verification.get("required") and not verification.get("confirmed"):
         print("completion: independent confirmation required.")
@@ -254,7 +262,7 @@ def issue_checks(kata, ref, state):
                                       for item in proof):
         print("proof: available. Verify it against the assignment.")
     else:
-        print("proof: unavailable. Supply evidence for a done close.")
+        print("proof: unavailable. Only a done close needs it.")
     outcomes = field.acceptance_state(state)
     tasks = [(pane, task) for pane, task in outcomes["tasks"].items()
              if task.get("id") == ref and task.get("project") == kata.project]

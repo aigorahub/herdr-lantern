@@ -1893,10 +1893,14 @@ class MonitorTests(unittest.TestCase):
                     patch.object(subprocess, "run", show), redirect_stderr(io.StringIO()) as err, \
                     redirect_stdout(io.StringIO()) as out:
                 code = status.main()
-            self.assertEqual(out.getvalue(), "")
+            if args[0] != "pending":
+                self.assertEqual(out.getvalue(), "")
             return code, err.getvalue()
 
-        def outcome(proof, result="complete", error=None):
+        def outcome(proof, result="complete", error=None, next_turn=False):
+            if next_turn:
+                live[1][-1]["completion_seq"] += 1
+                self.assertEqual(run("pending"), (3, ""))
             before = status.acceptance_state(self.state)
             row = status.read_json(self.state / "field-status-rows.json", {})["rows"][-1]
             token = status.outcome_token(row, before["tasks"][pane])
@@ -1918,6 +1922,21 @@ class MonitorTests(unittest.TestCase):
         issue.update(status="closed", closed_reason="done",
                      closed_at=datetime.fromtimestamp(self.now + 1, timezone.utc).isoformat())
         return reply, outcome
+
+    def test_retirement_requires_matching_kata_close(self):
+        for result, reason in (("cancelled", "wontfix"), ("superseded", "superseded")):
+            with self.subTest(result):
+                reply, outcome = self.proof_review()
+                issue = reply["issue"]
+                evidence = "Scope moved to another assignment"
+                error = f"{result.capitalize()} not recorded"
+                with patch.dict(issue, status="open", closed_reason=None, closed_at=None):
+                    outcome(evidence, result, error=error)
+                outcome(evidence, result, error=error)
+                issue["closed_reason"] = reason
+                outcome("test:make", error="Kata has no new done close")
+                outcome(evidence, result)
+                outcome(evidence, result, next_turn=True)
 
     def test_windows_desktop_readers_both_require_close_evidence(self):
         with patch.object(self.desktop, "READER", BIN / "lantern-app-read.cmd"):

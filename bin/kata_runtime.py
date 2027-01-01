@@ -234,11 +234,16 @@ def require_close_proof(entries: object, proof: str) -> None:
     raise ValueError("Kata has no comparable proof; Complete not recorded")
 
 
-def closed_done(project: str, task: dict, proof: str, last_close: str | None = None) -> datetime:
+CLOSE_REASONS = {"complete": "done", "cancelled": "wontfix", "superseded": "superseded"}
+
+
+def verified_close(project: str, task: dict, status: str, proof: str, last_close: str | None = None) -> datetime:
     ref = task["id"]
+    reason = CLOSE_REASONS[status]
+    failure = f"{status.capitalize()} not recorded"
     if (task.get("project") != project or not task.get("registered_at")
             or not re.fullmatch("[a-z0-9]{4,}", ref)):
-        raise ValueError("Register the Kata ref as the task ID; Complete not recorded")
+        raise ValueError(f"Register the Kata ref as the task ID; {failure}")
     try:
         reply = tracked_issue(Kata.local(project, 10), ref, task["project_uid"])
         issue = reply["issue"]
@@ -249,12 +254,13 @@ def closed_done(project: str, task: dict, proof: str, last_close: str | None = N
         if last_close is not None:
             fresh = fresh and closed > field.parse_schedule_time(last_close)
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
-        raise ValueError("Kata did not answer; Complete not recorded") from None
+        raise ValueError(f"Kata did not answer; {failure}") from None
     if (not fresh or issue.get("short_id") != ref or issue.get("status") != "closed"
-            or issue.get("closed_reason") != "done" or not isinstance(issue.get("labels"), list)
+            or issue.get("closed_reason") != reason or not isinstance(issue.get("labels"), list)
             or "lantern-task" not in issue["labels"]):
-        raise ValueError(f"Kata has no new done close for {ref}; Complete not recorded")
-    require_close_proof(reply.get("close_evidence"), proof)
+        raise ValueError(f"Kata has no new {reason} close for {ref}; {failure}")
+    if status == "complete":
+        require_close_proof(reply.get("close_evidence"), proof)
     return closed
 
 

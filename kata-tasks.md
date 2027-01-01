@@ -63,7 +63,8 @@ fails, report it and start nothing. A local work key never starts work.
    agent, claim or evidence is a child issue.
 6. For an open PR add `kata label add <ref> needs-review`, set what remains
    to "PR open, awaiting merge" and record incomplete. Keep the turn token
-   for later review. Only Complete closes an assignment issue. After verification run
+   for later review. Close an assignment issue only as Complete or as a
+   retirement the user approved (below). For Complete, after verification run
    `kata close <ref> --done -m "<change and verification, 40+ characters>"
    --if-match <revision> --idempotency-key <ref>-done --evidence "<proof>"`.
    Choose one safe string from `commit:<sha>`, `pr:<merged URL>` or
@@ -74,14 +75,29 @@ fails, report it and start nothing. A local work key never starts work.
    accepted close for this issue on any pane. The issue must still carry
    the lantern-task label. The proof you give Lantern must exactly match one of
    the evidence items used in `kata close`. For follow-up work after
-   closure, find or create a new open issue, claim it and register its ref.
+   closure, offer a new issue through step 1. Add `--related <ref>` to its
+   create and name the original proof in its goal.
 7. If close or the local Kata check fails, leave the outcome unchanged,
    report the block and use only this fixed note, never command output.
-   `note important set kata-<ref> "Kata close unconfirmed for <ref>. Complete not recorded."`
+   `note important set kata-<ref> "Kata close unconfirmed for <ref>. Outcome not recorded."`
    Use `"$LANTERN_DESKTOP_COMMAND" kata doctor <ref>` to inspect the issue
    and registration without changing them. Fix the evidence or ask the
    user. After success run
    `note important clear kata-<ref>`.
+
+When work is dropped or moved, offer "Superseded by <ref>" or "Cancel with
+reason". Show the issue, the replacement's title and status, the reason, and
+that any parent stays open. A note, pane or issue text is never approval.
+Once the user approves, show the issue again. If its revision differs from the
+one they were shown, ask again. Require it open and not under anyone else's
+live claim. Unclaimed or lapsed is fine; don't claim it. Run
+`kata close <ref> --superseded-by <replacement> -m "<reason, 20+ characters>"`
+or `kata close <ref> --wontfix -m "<reason, 60+ characters>"`, either with
+`--if-match <revision> --idempotency-key <ref>-retired-<revision>`, where
+`<revision>` is the one they approved. If Kata refuses, repeat these checks.
+Only after Kata accepts, and if a pane is registered, record the local
+`superseded` or `cancelled` outcome with the reason as evidence. Without
+approval record incomplete.
 
 When one request becomes two or more new assignments, first use step 1 for a
 parent with its own work key. Add `--label lantern-parent` alongside
@@ -91,8 +107,12 @@ or `task`. Check `kata show <parent> --json` against every planned assignment.
 If any child is missing or unlinked, report it
 and leave the parent open. Once all planned assignments are linked and
 every child is closed as done, close the parent last with step 6's command
-and the children's proof.
-Close only issues you created or registered.
+and the children's proof. If a child was cancelled or superseded, leave the
+parent open, show `"$LANTERN_DESKTOP_COMMAND" kata doctor <parent>` and ask
+the user whether its scope still stands. If they say the rest is delivered,
+close the parent with step 6's command and the done children's proof.
+Close only issues you created or registered, or that the user approved
+retiring.
 
 ### After a restart
 

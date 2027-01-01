@@ -264,8 +264,10 @@ lost, the chat stops that work.
 Ask Lantern to “take ab12” to claim an existing open issue. When a request
 needs several new assignments, Lantern groups them under a parent labeled
 `lantern-parent`. Only the child assignments get agents. A row
-showing `3/5` means three of its five children are closed. Lantern closes
-the parent when all are done.
+showing `3/5` means three of its five children are closed, including any
+cancelled or superseded. Run `lantern-app kata doctor <parent>` for the
+breakdown. Lantern closes the parent when all are done. If one was dropped,
+the parent stays open until you decide its scope.
 
 After a restart, run `lantern-app kata recover` to list open assignments with
 their claims, what remains, pull requests and the next step for each. It only
@@ -347,8 +349,13 @@ The commit SHA, PR URL or test command must exactly match one of the
 evidence items Kata recorded for that close. Register a new issue for
 follow-up work.
 If either step fails, the chat posts an IMPORTANT note and the row stays
-in VERIFICATION PENDING or keeps its prior NOT COMPLETE result. Other
-outcomes leave the issue open.
+in VERIFICATION PENDING or keeps its prior NOT COMPLETE result.
+
+When work is dropped or moved, the chat offers to cancel the issue or mark it
+superseded by another. Once you approve, it closes the issue in Kata with that
+reason, so it leaves the ready list. Lantern records the result only after
+Kata shows the matching close. Incomplete and blocked results leave the issue
+open.
 
 ## Install the plugin
 
