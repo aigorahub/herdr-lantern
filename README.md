@@ -136,9 +136,9 @@ The checkout must stay available while its desktop sessions run.
 Field Status and Plan Usage include the agents whose panes sit in a tab of a
 local space. Plan Usage also counts a sub-agent parked outside any tab under
 its parent's tab. On desktop, Field Status and `pending` list helpers under
-their stopped lead using hc parent links. A working helper holds Complete
-until it stops. Check helpers with unclear status or missing parents before
-closing the assignment.
+their stopped lead using hc parent links. A helper that is working or
+waiting for input holds Complete until it stops. Check helpers with unclear
+status or missing parents before closing the assignment.
 
 These tools are part of the legacy plugin workflow and aren't supported for
 native desktop sessions: `hsh` (including `hsh morning` and `hsh evening`),

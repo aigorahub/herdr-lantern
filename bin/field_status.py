@@ -372,7 +372,7 @@ def helper_text(row):
     helpers = row.get("helpers", {})
     parts = []
     if working := helpers.get("working"):
-        parts.append(f"{helper_label(working)} still working ({', '.join(working)})")
+        parts.append(f"{helper_label(working)} still working or waiting ({', '.join(working)})")
     if unclear := helpers.get("unclear"):
         parts.append(f"Check {helper_label(unclear)}, state unclear ({', '.join(unclear)})")
     return ". ".join(parts)
@@ -1163,7 +1163,8 @@ def refresh_locked(state_dir: Path, binary: str, timeout: float, now: datetime, 
     field = live_field(state_dir, binary, timeout, now)
     # The viewport clips at the measured width even below render's layout floor.
     columns = shutil.get_terminal_size((88, 24)).columns
-    if field.unlinked and pending_rows(field.rows, field.home_pane_id):
+    if field.unlinked and any(section_for(row, note_data, field.home_pane_id) in ("VERIFICATION PENDING", "NOT COMPLETE")
+                              for row in field.rows):
         alerts = [*alerts, unlinked_warning(field.unlinked)]
     return render(field.rows, note_data, now, colors, columns, field.home_pane_id,
                   warning=machine_warning(field.rows, width=columns), schedules=schedules, alerts=alerts, tasks=tasks,
@@ -1175,10 +1176,9 @@ def ancestors(address, terminals):
     parent = terminals[address].get("parent")
     while isinstance(parent, str) and parent and "/" not in parent and parent not in visited:
         yield parent
-        if parent not in terminals:
-            break
         visited.add(parent)
-        parent = terminals[parent].get("parent")
+        terminal = terminals.get(parent)
+        parent = terminal.get("parent") if isinstance(terminal, dict) else None
 
 
 def attach_helpers(rows, world):
@@ -1190,20 +1190,18 @@ def attach_helpers(rows, world):
         if "/" in address or terminal.get("state") != "live" or agents.get(address, {}).get("task"):
             continue
         status = terminal.get("status")
-        status = status if isinstance(status, dict) else {}
-        app = status.get("app")
-        if not isinstance(app, str) or not app:
+        state = status.get("state") if isinstance(status, dict) else None
+        if not state:
             foreground = terminal.get("foreground")
             if not isinstance(foreground, dict) or not identities(foreground) & programs:
                 continue
-        state = status.get("state")
         if state in ("idle", "done"):
             continue
-        kind = "working" if state == "working" else "unclear"
+        kind = "working" if state in ("working", "blocked") else "unclear"
         linked = False
         for parent in ancestors(address, world.terminals):
             if parent not in world.terminals:
-                if not linked and address not in panes and kind == "working":
+                if not linked and address not in panes:
                     unlinked.append(clean(address))
                 break
             if lead := agents.get(parent):

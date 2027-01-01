@@ -584,30 +584,32 @@ class FieldStatusTests(unittest.TestCase):
         return run
 
     def test_working_helper_holds_complete(self):
-        reviewer = dict(state="live", parent="t1", status=dict(app="codex", state="working"))
-        run = self.helper_review(reviewer)
-        item, = json.loads(run("pending", code=3)[0])
-        warning = "1 helper still working (t2)"
-        self.assertEqual(item.get("helpers"), warning)
-        self.assertIn("  " + warning, run("refresh", code=3)[0])
-        args = ("outcome", "p1", "--task", "lead", "--token", item["token"],
-                "--summary", "Reviewed", "--evidence", "Tests passed", "--status")
-        self.assertIn(warning, run(*args, "complete", code=1)[1])
-        reviewer["status"]["state"] = "idle"
-        pending, = json.loads(run("pending", code=3)[0])
-        self.assertNotIn("helpers", pending)
-        run(*args, "complete")
-        self.assertEqual(json.loads(run("pending")[0]), [])
+        warning = "1 helper still working or waiting (t2)"
+        for reported in (dict(app="codex", state="working"), dict(state="working"), dict(app="codex", state="blocked")):
+            with self.subTest(status=reported):
+                reviewer = dict(state="live", parent="t1", status=reported)
+                run = self.helper_review(reviewer)
+                item, = json.loads(run("pending", code=3)[0])
+                args = ("outcome", "p1", "--task", "lead", "--token", item["token"],
+                        "--summary", "Reviewed", "--evidence", "Tests passed", "--status")
+                self.assertIn(warning, run(*args, "complete", code=1)[1])
+                self.assertEqual(item.get("helpers"), warning)
+                self.assertIn("  " + warning, run("refresh", code=3)[0])
+                reviewer["status"] = dict(reported, state="idle")
+                pending, = json.loads(run("pending", code=3)[0])
+                self.assertNotIn("helpers", pending)
+                run(*args, "complete")
+                self.assertEqual(json.loads(run("pending")[0]), [])
 
-        reviewer["status"]["state"] = "working"
-        run = self.helper_review(reviewer)
+        run = self.helper_review(dict(state="live", parent="t1", status=dict(app="codex", state="working")))
         item, = json.loads(run("pending", code=3)[0])
         run("outcome", "p1", "--task", "lead", "--token", item["token"], "--status", "incomplete",
             "--summary", "Still reviewing", "--evidence", "Reviewer active")
 
     def test_unclear_helpers_warn_without_holding_complete(self):
         for helper, warning in (
-            (dict(parent="t1", status=dict(app="codex", state="blocked")), "Check 1 helper, state unclear (t2)"),
+            (dict(parent="gone", foreground=dict(name="codex")),
+             "Can't tell which lead 1 helper belongs to (t2)"),
             (dict(parent="t1", foreground=dict(name="codex")), "Check 1 helper, state unclear (t2)"),
             (dict(parent="gone", status=dict(app="codex", state="working")),
              "Can't tell which lead 1 helper belongs to (t2)"),
@@ -622,8 +624,11 @@ class FieldStatusTests(unittest.TestCase):
                 else:
                     self.assertEqual(item["helpers"], warning)
                 self.assertIn(warning, run("refresh", code=3)[0])
-                run("outcome", "p1", "--task", "lead", "--token", item["token"], "--status", "complete",
-                    "--summary", "Checked helper", "--evidence", "Tests passed")
+                args = ("outcome", "p1", "--task", "lead", "--token", item["token"],
+                        "--summary", "Checked helper", "--evidence", "Tests passed", "--status")
+                run(*args, "incomplete")
+                self.assertIn(warning, run("refresh")[0])
+                run(*args, "complete")
                 if helper["parent"] == "gone":
                     self.assertNotIn(warning, run("refresh")[0])
 

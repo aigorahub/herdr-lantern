@@ -7,7 +7,7 @@ All notable changes to Lantern, by Elves are documented here.
 ### Fixed
 
 - Desktop Field Status and `pending` show when a stopped lead still has
-  working helpers. Complete waits until those helpers stop.
+  helpers working or waiting for input. Complete waits until they stop.
 
 ## [0.24.0] - 2026-12-30
 
