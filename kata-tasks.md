@@ -118,10 +118,12 @@ Use the goal, checklist, children and PR to find what remains, and set
 
 Run `"$LANTERN_DESKTOP_COMMAND" kata-correction <parent>`. Let the user
 choose affected refs. A shared repo alone never qualifies. Preview with
-`--revision R --file F --to REF ...` or replace `--to REF ...` with `--all`
-for a shared rule. Show the text and recipients. With approval, run
-`--revision R --send --to REF ...` for approved refs even after `--all` or
-while agents work. Ask before previewing an uncertain retry with `--again`.
+`--revision R --file F --to REF ...`, or `--all` instead for a shared rule.
+Pick a short label R for this change and reuse it with the same text. Show
+text and recipients. With approval, run `--revision R --send --to REF ...`
+for approved refs even after `--all` or while agents work. It compares each
+agent with the registered one, sends nothing to a replacement and lists it
+as Not sent. Ask before an uncertain retry. Only its preview takes `--again`.
 
 At normal reviews record only explicit answers with
 `--revision R --to REF --reply covered|changing|review`. Use `awaiting`
