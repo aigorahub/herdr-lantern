@@ -1603,7 +1603,9 @@ print(data)
         self.localtime.return_value = Path("/var/db/timezone/zoneinfo/America/Lima")
         for snapshot in (usage.cached_snapshot(self.shared, self.server), self.collect()):
             self.assertNotIn("vibepulse_spend", snapshot)
-            self.assertNotIn("Estimated spend", usage.render(snapshot, now=self.now))
+            output = usage.render(snapshot, now=self.now)
+            self.assertNotIn("Estimated spend", output)
+            self.assertIn("No current spend saved. Refresh VibePulse.", output)
 
         self.localtime.return_value = Path("/var/db/timezone/zoneinfo/UTC")
         field.write_json(self.root / "spend", dict(self.spend, timeZone="GMT", dayEnd=1798329600))

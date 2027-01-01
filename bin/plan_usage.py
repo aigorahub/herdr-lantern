@@ -252,7 +252,7 @@ class VibePulse:
         spend = self.results.get("spend")
         if spend and current_spend_zone(spend):
             result["vibepulse_spend"] = spend
-        elif "spend" in self.results and spend is None and "spend" not in self.failed:
+        elif "spend" in self.results and "spend" not in self.failed:
             result["vibepulse_no_spend"] = True
         limits = self.results.get("limits")
         if limits:

@@ -603,9 +603,18 @@ It makes no model calls. The API key never enters the shared cache.
 On macOS, Plan Usage can also show today's estimated spend per agent and limits
 for services Lantern doesn't read itself, both from
 [VibePulse](https://github.com/kenn-io/vibepulse). This is off by default.
-VibePulse releases through 0.10.9 lack the helper. Build both the app and
-the helper from [VibePulse PR #1](https://github.com/salmonumbrella/vibepulse/pull/1)
-(`swift build -c release --product vibepulse-export` builds the helper).
+
+VibePulse releases through 0.10.9 lack the helper and save nothing for it to
+read. From a checkout of [VibePulse PR #1](https://github.com/salmonumbrella/vibepulse/pull/1),
+build the helper and print its absolute path.
+
+```sh
+swift build -c release --product vibepulse-export
+echo "$(swift build -c release --show-bin-path)/vibepulse-export"
+```
+
+Quit any released version of VibePulse. Run `swift run VibePulse` from the
+same checkout. Refresh the app to save the results for the helper.
 
 Add the helper's absolute path to `usage-preferences.json`, next to any
 settings already there:
