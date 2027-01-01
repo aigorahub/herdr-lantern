@@ -1023,7 +1023,8 @@ it starts local agents, or says that it did not check.
 For Claude Code on macOS and Linux, you can then choose **Use plain file
 commands for this run**. Local Claude agents, including those that leads open,
 use the real programs for these four commands. Your shell files stay unchanged.
-Codex gets the warning only. If you use zsh, look for the shortcut in `.zshenv`.
+Codex gets the warning only. If you use zsh, look for the shortcut in `.zshenv`
+or `.zprofile`.
 
 Lantern runs `lantern-app shell-check PROVIDER` once per provider for each
 launch setup. It asks the shell what each name means without running the

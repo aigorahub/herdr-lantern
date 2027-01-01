@@ -191,6 +191,7 @@ class ShellCheckTests(unittest.TestCase):
                 rc = self.home / f".{shell}rc"
                 rc.write_text("""echo starting
 alias tail='tail -f'
+alias command='touch "$HOME/ran"; command'
 alias cat='touch "$HOME/ran"; read answer'
 ls() { touch "$HOME/ran"; read answer; }
 go() { echo wrapped; }
@@ -229,7 +230,7 @@ go() { echo wrapped; }
                     out.seek(0)
                     self.assertEqual(out.read().splitlines(), [b"starting", b"inherited", b"contents", b"sample", b"wrapped"])
                 self.assertEqual(rc.read_bytes(), before)
-                self.assertIn(b"alias cat=", subprocess.check_output([shell, "-c", setup + "command -v cat"], cwd=self.home))
+                self.assertIn(b"alias cat=", subprocess.check_output([shell, "-c", setup + r"\command -v cat"], cwd=self.home))
                 rc.write_text("alias ls='ls -G --color=auto'\n")
                 self.assertEqual(self.check(), {"message": "", "plain": []})
 
@@ -265,11 +266,13 @@ time.sleep(10)'
             start.assert_not_called()
 
     @unittest.skipUnless(shutil.which("zsh"), "needs zsh")
-    def test_codex_checks_account_zshenv_without_offering_plugin(self):
+    def test_codex_checks_account_login_shell_without_offering_plugin(self):
         (self.home / ".zshenv").write_text("alias tail=less\n")
+        (self.home / ".zprofile").write_text("alias head=less\n")
         with patch("pwd.getpwuid", return_value=SimpleNamespace(pw_shell=shutil.which("zsh"))):
             result = self.check("codex")
         self.assertIn("tail (alias)", result["message"])
+        self.assertIn("head (alias)", result["message"])
         self.assertFalse(result["plain"])
 
 
