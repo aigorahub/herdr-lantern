@@ -1107,7 +1107,8 @@ class DesktopTests(unittest.TestCase):
                     self.assertEqual(checklist, desktop.ROOT / "kata-runtime.md")
                     checks = checklist.read_text(encoding="utf-8")
                     self.assertIn(checks, enabled)
-                    for required in ("kata-report RUN", "kata-schedules.json", "Match its UID to", "chat-start.json"):
+                    for required in ("kata-report RUN", "kata-schedules.json", "Match its UID to", "chat-start.json",
+                                     "job_uid"):
                         self.assertIn(required, checks)
                     for creation in ("cron new-uid", "cron job create"):
                         self.assertNotIn(creation, checks)
@@ -1471,7 +1472,8 @@ class DesktopTests(unittest.TestCase):
             work = Path(tmp) / "workdir"
             for name in ("CLAUDE.md", "AGENTS.md", "GEMINI.md"):
                 instructions = (work / name).read_text(encoding="utf-8")
-                for source in ("desktop-prompt.md", "manager-duty.md", "guidance.md", "kata-runtime.md", "kata-tasks.md"):
+                for source in ("desktop-prompt.md", "manager-duty.md", "guidance.md", "kata-runtime.md", "kata-tasks.md",
+                               "kata-setup.md"):
                     self.assertIn((desktop.ROOT / source).read_text(encoding="utf-8"), instructions)
             config.clear()
             desktop.chat()
