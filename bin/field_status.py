@@ -1157,6 +1157,15 @@ def live_field(state_dir: Path, binary: str, timeout: float, now: datetime) -> F
     home_pane_id = clean(read_json(state_dir / "views.json", {}).get("home_pane_id"))
     if previous.get("rows") != rows:
         write_json(path, {"schema": 1, "rows": rows})
+    if world is not None:
+        for pane in data.get("reviews", {}).keys() - known:
+            task_id = data["tasks"][pane]["id"]
+            key = f"review-{task_id}"
+            notice = notes(state_dir, important_set=key)
+            notice["important"][key] = f"Agent closed before the review of {task_id} was recorded. Review it again."
+            write_json(state_dir / "field-status-notes.json", notice)
+            del data["reviews"][pane]
+            write_json(state_dir / "field-status-outcomes.json", data)
     for row in rows:
         if review := saved_review(row, data):
             row["review"] = review
@@ -1165,8 +1174,8 @@ def live_field(state_dir: Path, binary: str, timeout: float, now: datetime) -> F
 
 def refresh_locked(state_dir: Path, binary: str, timeout: float, now: datetime, colors: bool,
                    schedules: list[str] | None = None, alerts=(), tasks: bool = False, project=None, inbox=None) -> str:
-    note_data = notes(state_dir)
     field = live_field(state_dir, binary, timeout, now)
+    note_data = notes(state_dir)
     # The viewport clips at the measured width even below render's layout floor.
     columns = shutil.get_terminal_size((88, 24)).columns
     return render(field.rows, note_data, now, colors, columns, field.home_pane_id,

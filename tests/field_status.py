@@ -2024,6 +2024,9 @@ class MonitorTests(unittest.TestCase):
                 return err.getvalue() if code == 1 else out.getvalue()
 
         def change(state, turn, address="term", pid=123):
+            if state == "finished":
+                terminal["state"] = "finished"
+                return
             pane["terminal"] = address
             terminal["foreground"]["pid"] = pid
             terminal["status"]["state"] = state
@@ -2059,6 +2062,21 @@ class MonitorTests(unittest.TestCase):
         data = status.acceptance_state(self.state)
         self.assertEqual(data["outcomes"]["w3:p1"]["status"], "incomplete")
         self.assertFalse(data["reviews"])
+
+        run, change, _ = self.waiting_review()
+        tasks = status.acceptance_state(self.state)["tasks"]
+        change("finished", 1)
+        message = "Agent closed before the review of k3x9 was recorded. Review it again."
+        self.assertEqual(run("refresh").count(message), 1)
+        self.assertEqual(status.notes(self.state)["important"], {"review-k3x9": message})
+        data = status.acceptance_state(self.state)
+        self.assertFalse(data["reviews"])
+        self.assertEqual(data["tasks"], tasks)
+        before = stamps()
+        self.assertEqual(run("refresh").count(message), 1)
+        self.assertEqual(stamps(), before)
+        run("note", "important", "clear", "review-k3x9")
+        self.assertNotIn(message, run("refresh"))
 
     def test_changed_commit_requires_another_review(self):
         run, change, proposal = self.waiting_review()
