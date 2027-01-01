@@ -8,6 +8,7 @@ import re
 import secrets
 import shutil
 import subprocess
+import sys
 import threading
 import time
 from codecs import BOM_UTF8
@@ -451,6 +452,137 @@ def work_metadata(issue):
         return {}, None
     signal = meta.get("work.attention", "")
     return meta, signal if isinstance(signal, str) else None
+
+
+PR_WAIT = "PR open, awaiting merge"
+
+
+def pr_steps(issue, url, replace):
+    meta, signal = work_metadata(issue)
+    if signal not in ("", "ok"):
+        raise ValueError("Kata marks this issue as needing attention. Settle that and set work.attention to ok, then run pr-open again.")
+    old = meta.get("work.pr_url")
+    if old == url and meta.get("work.pr_state", "open") != "open":
+        raise ValueError("Kata does not mark this PR as open. Check its state before running pr-open again.")
+    if old and old != url and not replace:
+        raise ValueError("The issue already links a different PR. Use --replace to change it.")
+    ref = issue["short_id"]
+    steps = []
+    if old != url:
+        if "work.pr_state" in meta:
+            steps.append(("clear old PR state", ["meta", "unset", ref, "work.pr_state"]))
+        steps.append(("set PR link", ["meta", "set", ref, "work.pr_url", url]))
+    for key, value in (("work.attention_msg", PR_WAIT), ("work.attention", "ok")):
+        if meta.get(key) != value:
+            steps.append(("set next step", ["meta", "set", ref, key, value]))
+    if "needs-review" not in issue["labels"]:
+        steps.append(("add needs-review", ["label", "add", ref, "needs-review"]))
+    return steps
+
+
+def pr_review_agent(rows, pane):
+    try:
+        row = field.find_agent(rows, pane)
+    except ValueError:
+        return None
+    if row["raw_status"] not in field.STOPPED or (not row["outcome"] and row["raw_status"] in ("blocked", "error")):
+        return None
+    return row
+
+
+def pr_open(state, ref, url, *, replace=False):
+    if not re.fullmatch("[a-z0-9]{4,}", ref) or not re.fullmatch(
+            r"https://[A-Za-z0-9.-]+(?::[0-9]+)?(?:/(?![.]{1,2}/)[A-Za-z0-9_.-]+){2,}"
+            r"/(?:pull|pulls|pull-requests|pullrequest|merge_requests)/[1-9][0-9]*", url):
+        raise ValueError("Expected a Kata ref like ab12 and a link like https://github.com/acme/app/pull/7")
+    binary = str(desktop.READER)
+
+    def registration():
+        start = desktop.read_state(state / "chat-start.json")
+        tasks = field.acceptance_state(state)["tasks"]
+        matches = [(pane, task) for pane, task in tasks.items() if task.get("id") == ref]
+        if not matches or not start.get("terminal") or start["terminal"] != os.environ.get("HC_TERMINAL_ID"):
+            raise ValueError(f"Expected an agent registered for {ref}. Run pr-open from the Lantern chat that registered it.")
+        pane, task = max(matches, key=lambda pair: pair[1].get("registered_at", ""))
+        if (not task.get("project") or task_project(state, binary, task) != task["project"]
+                or not task.get("project_uid") or not task.get("issue_uid")
+                or not isinstance(task.get("registered_at"), str) or type(start.get("created_ms")) is not int
+                or field.parse_schedule_time(task["registered_at"]).timestamp() * 1000 < start["created_ms"]):
+            raise ValueError(f"The registration for {ref} is incomplete, older than this chat or for another project. Leave a live claim from an earlier chat alone. Run lantern-app kata recover.")
+        return pane, task
+
+    pane, task = registration()
+    kata = Kata.local(task["project"], 30)
+
+    def inspect():
+        issue = tracked_issue(kata, ref, task["project_uid"])["issue"]
+        labels = issue.get("labels")
+        if (issue["uid"] != task["issue_uid"] or not isinstance(labels, list)
+                or "lantern-task" not in labels or "lantern-parent" in labels or not holds_claim(kata, issue)):
+            raise ValueError(f"Expected the registered open issue under your live claim. Run lantern-app kata doctor {ref}.")
+        title = field.kata_text(issue.get("title"), None)
+        if not title:
+            raise ValueError("The issue has no readable title. Fix it in Kata, then run pr-open again.")
+        return issue["revision"], title, pr_steps(issue, url, replace)
+
+    review_errors = (OSError, RuntimeError, ValueError, subprocess.SubprocessError)
+
+    def review(token=None):
+        with field.state_lock(state):
+            if registration() != (pane, task):
+                raise ValueError(f"The registration changed during this run. Run lantern-app kata doctor {ref}.")
+            try:
+                rows, data = field.current(state, binary, 5)
+                row = pr_review_agent(rows, pane)
+                if row is None:
+                    return None
+                if not row["outcome"]:
+                    # Validate the stopped turn before any writes, then commit only against that token.
+                    field.record_outcome(row, data, ref, token or row["outcome_token"], "incomplete", url, PR_WAIT)
+                    if token:
+                        field.write_json(state / "field-status-outcomes.json", data)
+                return row["outcome_token"]
+            except review_errors:
+                if token is not None:
+                    raise
+                return None
+
+    revision, _, steps = inspect()
+    token = review()
+    errors = (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError)
+    while True:
+        step = steps[0][0] if steps else "record review"
+        try:
+            current, title, _ = inspect()
+        except errors as exc:
+            raise ValueError(f"Could not check the issue and claim. Stopped before: {step}. Check both, then run pr-open again.") from exc
+        if current != revision:
+            raise ValueError(f"The issue changed during this run. Stopped before: {step}. Check it, then run pr-open again.")
+        if not steps:
+            break
+        _, args = steps[0]
+        # label add is additive and has no --if-match. Check its revision on both sides.
+        if args[0] == "meta":
+            args.extend(["--if-match", str(revision)])
+        try:
+            saved = kata.read(*args)["issue"]
+            if saved["uid"] != task["issue_uid"] or saved["revision"] != revision + 1:
+                raise ValueError("Issue changed")
+        except errors as exc:
+            # A lost reply can hide a committed write. Never retry it blindly.
+            try:
+                _, _, left = inspect()
+            except errors:
+                raise ValueError(f"Could not tell if this step was saved: {step}. Run pr-open again.") from exc
+            remaining = left[0][0] if left else "record review"
+            raise ValueError(f"Kata did not confirm a write. Stopped before: {remaining}. Run pr-open again.") from exc
+        revision, steps = saved["revision"], steps[1:]
+    try:
+        if not token or not review(token):
+            print("PR saved in Kata, but no review recorded: the agent was working, blocked, in error or gone, or its status could not be read. If working, run pr-open again once it stops. Otherwise review it yourself.", file=sys.stderr)
+    except review_errors as exc:
+        raise ValueError("PR saved in Kata, but the agent's review could not be confirmed. Check its latest turn, then run pr-open again.") from exc
+    return f"{title} {url}"
 
 
 def remaining_work(meta, limit=90, fallback=""):

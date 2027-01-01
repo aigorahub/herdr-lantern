@@ -369,6 +369,11 @@ def pending_rows(rows: list[dict], home_pane_id: str = "") -> list[dict]:
             if section_for(row, {}, home_pane_id) == "VERIFICATION PENDING"]
 
 
+def current(state_dir: Path, binary: str, timeout: float):
+    live = live_field(state_dir, binary, timeout, datetime.now(timezone.utc))
+    return live.rows, acceptance_state(state_dir)
+
+
 def find_agent(rows: list[dict], pane: str) -> dict:
     matches = [row for row in rows if row.get("pane_id") == pane and row.get("has_agent")]
     if len(matches) != 1:
@@ -1488,10 +1493,6 @@ def main() -> int:
         if args.command in ("task", "outcome", "pending"):
             import kata_runtime
 
-            def current():
-                live = live_field(state_dir, binary, args.timeout, datetime.now(timezone.utc))
-                return live.rows, acceptance_state(state_dir)
-
             def review(rows, data):
                 record_outcome(find_agent(rows, args.pane), data, args.task, args.token,
                                args.status, args.evidence, args.summary)
@@ -1507,7 +1508,7 @@ def main() -> int:
                     task["project"] = bound
                     claim = kata_runtime.register(state_dir, task)
             with state_lock(state_dir):
-                rows, data = current()
+                rows, data = current(state_dir, binary, args.timeout)
                 if args.command == "pending":
                     home = clean(read_json(state_dir / "views.json", {}).get("home_pane_id"))
                     pending = pending_rows(rows, home)
@@ -1537,7 +1538,7 @@ def main() -> int:
             proof = data["outcomes"][args.pane]["evidence"]
             closed = kata_runtime.closed_done(project, task, proof, (previous or {}).get("closed_at"))
             with state_lock(state_dir):
-                rows, data = current()
+                rows, data = current(state_dir, binary, args.timeout)
                 if (project != kata_runtime.task_project(state_dir, binary, task)
                         or previous != data["outcomes"].get(args.pane)):
                     raise ValueError("Project or review changed; verify the task again")

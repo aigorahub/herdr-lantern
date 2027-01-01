@@ -51,19 +51,25 @@ fails, report it and start nothing. A local work key never starts work.
 5. Record progress only on this assignment's open issue. Add `--if-match
    <revision>` with the revision from the latest show or reply to every
    `kata meta` and `kata checklist` write. On a conflict, repeat step 4 before
-   retrying. At each review run `kata meta set <ref> work.attention_msg
+   retrying. At each review not recorded by `pr-open` (step 6), run
+   `kata meta set <ref> work.attention_msg
    "<what remains>"` and set `work.attention` to `ok` while work can continue,
    `stuck` when something other than the user blocks it, or `needs-human`
-   when the user must act. When a PR opens, use `kata meta set <ref>
-   work.pr_url <url>`. Before replacing a URL, run `kata meta unset <ref>
-   work.pr_state`.
+   when the user must act.
    For small steps in one issue use `kata checklist add <ref> "<step>"` and
    `kata checklist done <ref> <item-id>` if `kata checklist --help` works.
    Otherwise name the next steps in what remains. A step that needs its own
    agent, claim or evidence is a child issue.
-6. For an open PR add `kata label add <ref> needs-review`, set what remains
-   to "PR open, awaiting merge" and record incomplete. Keep the turn token
-   for later review. Only Complete closes an assignment issue. After verification run
+6. When a PR opens, first read a stopped agent's latest turn (`pr-open`
+   records a review) and keep its turn token from `pending` for the final
+   outcome. Then run `"$LANTERN_DESKTOP_COMMAND" kata pr-open
+   <ref> <url>`. It saves the link, what remains, `work.attention=ok`,
+   `needs-review` and, once the agent stops, the incomplete review. Never
+   redo these by hand. Awaiting merge is `ok`, not `stuck`. If interrupted,
+   run it again right away, even while the agent works. Once a working agent
+   stops, repeat both. Add `--replace` only if the user asks. Review a
+   blocked or errored agent yourself.
+   Only Complete closes an assignment issue. After verification run
    `kata close <ref> --done -m "<change and verification, 40+ characters>"
    --if-match <revision> --idempotency-key <ref>-done --evidence "<proof>"`.
    Choose one safe string from `commit:<sha>`, `pr:<merged URL>` or
