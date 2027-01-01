@@ -1821,10 +1821,12 @@ export FAKE_START_LOG="$fake_start/start.log"
     config=$HOME/.config/herdr/plugins/config/aigora.lantern
     mkdir -p "$config"
     export PYTHONPATH="$USERPROFILE" LANTERN_HC_BIN="$HOME/missing-hc" LANTERN_APP_BIN="$HOME/missing-app"
+    TEST_BIN=$(helper_native_path "$root/bin")
+    export TEST_BIN
     cat >"$HOME/sitecustomize.py" <<'PYSITE'
-import sys, types
+import os, sys, types
 from pathlib import Path
-sys.path.insert(0, str(Path.cwd() / "bin"))
+sys.path.insert(0, os.environ["TEST_BIN"])
 import machine_limit
 machine_limit.account_home = lambda: Path(__file__).parent
 ticks = iter(range(2, 20, 2))
@@ -1840,13 +1842,11 @@ PYSITE
     mkdir "$HOME/redirected"
     code=0
     FAKE_START_OK=0 FAKE_START_EXIT=7 sh -c '
+        cd "$HOME/redirected" || exit 1
         OLDPWD=$HOME
         # Dash leaves ~- literal where Bash expands it to OLDPWD.
-        if [ ~- != "$HOME" ]; then
-            [ ! -d ./~- ] && ln -s "$HOME" ./~- || exit 1
-            trap "mv ./~- \"\$OLDPWD/account-link\"" EXIT
-        fi
-        HOME=$HOME/redirected
+        [ ~- = "$HOME" ] || ln -s .. ./~- || exit 1
+        HOME=$PWD
         . "$0"
     ' "$root/bin/herdr" agent start test --kind pi --pane p 2>"$HOME/log" || code=$?
     [ "$code" = 7 ] && grep -q '1 of 1' "$HOME/log" || fail "agent start did not wait or preserve exit"
