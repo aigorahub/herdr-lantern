@@ -4,6 +4,12 @@ All notable changes to Lantern, by Elves are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- `lantern-app kata pr-check REF` asks GitHub which PRs linked under an
+  assignment changed since the last check. Add `--apply` to save their current
+  states to Kata (#226).
+
 ## [0.24.0] - 2026-12-30
 
 ### Added
