@@ -1996,6 +1996,159 @@ class MonitorTests(unittest.TestCase):
         outcome("commit:abcdef123456", error="Kata proof differs")
         outcome("test:abcdef123456")
 
+    def registration(self, argv, **kwargs):
+        if argv[0] == "kata" and argv[1] == "--project=sample":
+            if argv[2] == "status":
+                return self.claim_status(argv)
+            data = dict(kata_api_version=1, issue=self.claimed(argv[3]))
+            return subprocess.CompletedProcess(argv, 0, json.dumps(data))
+        return self.command(argv, **kwargs)
+
+    def waiting_review(self):
+        pane = dict(pane="w3:p1", terminal="term")
+        tab = dict(id="review", name="Storefront", terminals=[pane])
+        inventory = dict(spaces=[dict(id="shop", name="Storefront", tabs=[tab])])
+        terminal = dict(state="live", cwd=".", status=dict(app="codex", state="working"), status_ms=1, turn=0,
+                        foreground=dict(pid=123))
+        proposal = ("outcome", pane["pane"], "--task", "k3x9", "--status", "incomplete",
+                    "--evidence", "Tests passed", "--summary", "PR open")
+
+        def world(timeout):
+            view = self.desktop.snapshot(inventory, {pane["terminal"]: terminal}, {})
+            return self.desktop.World({}, view, {})
+
+        def run(*args, code=0):
+            argv = ["field", "--state-dir", str(self.state), "--herdr", str(self.desktop.READER), "--plain", *args]
+            with patch.object(sys, "argv", argv), redirect_stderr(io.StringIO()) as err, redirect_stdout(io.StringIO()) as out:
+                self.assertEqual(status.main(), code, err.getvalue())
+                return err.getvalue() if code == 1 else out.getvalue()
+
+        def change(state, turn, pid=123):
+            if state == "finished":
+                terminal["state"] = "finished"
+                return
+            terminal["foreground"] = dict(pid=pid) if pid is not None else None
+            if (state, turn) == (terminal["status"]["state"], terminal["turn"]):
+                return
+            terminal["status"]["state"] = state
+            terminal.update(turn=turn, status_ms=terminal["status_ms"] + 1)
+
+        stack = ExitStack()
+        self.addCleanup(stack.close)
+        stack.enter_context(patch.object(self.desktop, "read_world", world))
+        with patch.object(subprocess, "run", self.registration):
+            run("task", pane["pane"], "k3x9")
+        run(*proposal, "--when-stopped", "--commit", "a" * 40)
+        return run, change, proposal
+
+    def test_review_waits_for_stop_without_writes(self):
+        run, change, proposal = self.waiting_review()
+
+        def stamps():
+            return {p: p.stat().st_mtime_ns for p in self.state.iterdir()}
+
+        before = stamps()
+        with patch.object(subprocess, "run", side_effect=AssertionError("unexpected subprocess")):
+            for _ in range(5):
+                view = status.refresh(self.state, str(self.desktop.READER), 5, NOW, False)
+                self.assertIn("  Waiting for agent to stop", view)
+                self.assertEqual(stamps(), before)
+        plugin = field("done")
+        plugin[1][-1] = dict(tab_id="review", pane_id="w3:p1", terminal_id="term", agent="codex", agent_status="done")
+        with patch.object(self.desktop, "reads", return_value=False), patch.object(status, "snapshot", return_value=plugin):
+            run("pending", code=3)
+        change("done", 1, pid=None)
+        run("refresh", code=3)
+        change("done", 1)
+        self.assertIn("  Review saved, ready to check", run("refresh", code=3))
+        item, = json.loads(run("pending", code=3))
+        self.assertEqual(item["review"], dict(status="incomplete", commit="a" * 40,
+                                              evidence="Tests passed", summary="PR open"))
+        run(*proposal, "--token", item["token"], "--commit", "a" * 40)
+        self.assertEqual(json.loads(run("pending")), [])
+        data = status.acceptance_state(self.state)
+        self.assertEqual(data["outcomes"]["w3:p1"]["status"], "incomplete")
+        self.assertFalse(data["reviews"])
+
+        change("working", 1, pid=None)
+        run(*proposal, "--when-stopped", "--commit", "a" * 40, code=1)
+
+        run, change, _ = self.waiting_review()
+        tasks = status.acceptance_state(self.state)["tasks"]
+        change("finished", 1)
+        message = "Agent closed before the review of k3x9 was recorded. Review it again."
+        self.assertEqual(run("refresh").count(message), 1)
+        self.assertEqual(status.notes(self.state)["important"], {"review-k3x9": message})
+        data = status.acceptance_state(self.state)
+        self.assertFalse(data["reviews"])
+        self.assertEqual(data["tasks"], tasks)
+        before = stamps()
+        self.assertEqual(run("refresh").count(message), 1)
+        self.assertEqual(stamps(), before)
+
+        run, change, _ = self.waiting_review()
+        run("note", "important", "set", "review-k3x9", "Keep this note")
+        change("finished", 1)
+        run("refresh")
+        self.assertEqual(status.notes(self.state)["important"]["review-k3x9"], "Keep this note")
+        self.assertFalse(status.acceptance_state(self.state)["reviews"])
+
+    def test_changed_commit_or_run_requires_another_review(self):
+        run, change, proposal = self.waiting_review()
+        change("idle", 1)
+        item, = json.loads(run("pending", code=3))
+        self.assertIn("--commit", run(*proposal, "--token", item["token"], code=1))
+        for commit in ("a" * 7, "A" * 40):
+            with self.subTest(commit=commit):
+                error = run(*proposal, "--token", item["token"], "--commit", commit, code=1)
+                self.assertEqual(json.loads(run("pending", code=3))[0]["review"], item["review"])
+                self.assertIn("--commit", error)
+        command = (*proposal, "--token", item["token"], "--commit", "b" * 40)
+        error = run(*command, code=1)
+        run(*command, code=1)
+        self.assertIn("pending", error)
+        self.assertIn("Commit changed since this review. Review it again.", error)
+        self.assertFalse(status.acceptance_state(self.state)["outcomes"])
+        self.assertIn("  Changed since your review. Review it again.", run("refresh", code=3))
+        fresh, = json.loads(run("pending", code=3))
+        self.assertEqual(fresh["review"], {"recheck": True})
+        run(*proposal, "--token", fresh["token"], "--commit", "b" * 40)
+        self.assertEqual(status.acceptance_state(self.state)["outcomes"]["w3:p1"]["status"], "incomplete")
+
+        for pid in (None, 456):
+            with self.subTest(pid=pid):
+                run, change, proposal = self.waiting_review()
+                change("idle", 1)
+                item, = json.loads(run("pending", code=3))
+                change("idle", 1, pid)
+                fresh, = json.loads(run("pending", code=3))
+                self.assertEqual(fresh["review"], {"recheck": True})
+                cache = self.state / "field-status-rows.json"
+                stamp = cache.stat().st_mtime_ns
+                before = status.acceptance_state(self.state)
+                error = run(*proposal, "--token", item["token"], code=1)
+                self.assertEqual(status.acceptance_state(self.state), before)
+                if pid is None:
+                    self.assertIn("agent identity unavailable; read pending again", error)
+                else:
+                    self.assertIn("stale outcome token", error)
+                    run(*proposal, "--token", fresh["token"])
+                self.assertEqual(cache.stat().st_mtime_ns, stamp)
+
+        for state, turn, pid in (("working", 1, 123), ("done", 2, 123), ("idle", 1, 456), ("blocked", 1, 123)):
+            with self.subTest(state=state, turn=turn, pid=pid):
+                run, change, _ = self.waiting_review()
+                change(state, turn, pid)
+                code = 0 if state == "working" else 3
+                self.assertIn("  Changed since your review. Review it again.", run("refresh", code=code))
+                if state == "blocked":
+                    change("idle", 1)
+                if state in ("idle", "blocked"):
+                    self.assertEqual(json.loads(run("pending", code=3))[0]["review"], {"recheck": True})
+        with patch.object(subprocess, "run", self.registration):
+            run("task", "w3:p1", "k3x9")
+        self.assertFalse(status.acceptance_state(self.state)["reviews"])
+
     def test_complete_needs_fresh_kata_close_and_unchanged_review(self):
         pane = "w3:p1"
         issue = dict(uid="issue", short_id="k3x9", status="closed", closed_reason="done", labels=["lantern-task"],
@@ -2003,6 +2156,9 @@ class MonitorTests(unittest.TestCase):
         calls = []
         live = field("done")
         live[1][1].update(terminal_id="term2", completion_seq=1, agent_session="session2")
+        agent = live[1][-1]
+        del agent["agent_session"], agent["completion_seq"]
+        agent.update(agent_pid=123, turn=1)
         world = self.desktop.World({}, dict(zip(("tabs", "agents", "workspaces"), live)), {})
 
         def run(*args, code=0):
@@ -2037,16 +2193,8 @@ class MonitorTests(unittest.TestCase):
                                                   dict(type="commit", sha="0123456789abcdef")]})
             return subprocess.CompletedProcess(argv, int(reply == "error"), data, "SECRET")
 
-        def registration(argv, **kwargs):
-            if argv[0] == "kata" and argv[1] == "--project=sample":
-                if argv[2] == "status":
-                    return self.claim_status(argv)
-                data = dict(kata_api_version=1, issue=self.claimed(issue["short_id"]))
-                return subprocess.CompletedProcess(argv, 0, json.dumps(data))
-            return self.command(argv, **kwargs)
-
         def register(pane, ref):
-            with patch.object(subprocess, "run", registration):
+            with patch.object(subprocess, "run", self.registration):
                 run("task", pane, ref)
 
         with patch.object(subprocess, "run", side_effect=show):
@@ -2079,14 +2227,27 @@ class MonitorTests(unittest.TestCase):
             reply = "replace"
             outcome("k3x9")
             self.assertFalse(status.acceptance_state(self.state)["outcomes"])
+            agent.update(agent_status="working", state_change_seq=2)
+            proposal = ("outcome", pane, "--task", "k3x9", "--status", "complete", "--commit", "a" * 40,
+                        "--summary", "Reviewed", "--evidence", "test:make check")
+            run(*proposal, "--when-stopped")
+            agent.update(agent_status="done", turn=2, state_change_seq=3)
+            with redirect_stdout(io.StringIO()) as out:
+                run("pending", code=3)
+            item = next(item for item in json.loads(out.getvalue()) if item["pane_id"] == pane)
+            token = item["token"]
+            reply = "timeout"
+            run(*proposal, "--token", token, code=1)
+            self.assertIn(pane, status.acceptance_state(self.state)["reviews"])
             reply = issue
-            outcome("k3x9", code=0)
+            run(*proposal, "--token", token)
+            self.assertFalse(status.acceptance_state(self.state)["reviews"])
             self.assertEqual(status.acceptance_state(self.state)["outcomes"][pane]["status"], "complete")
             pane = "w2:p1"
             outcome("k3x9")
             self.assertNotIn(pane, status.acceptance_state(self.state)["outcomes"])
             pane = "w3:p1"
-            live[1][-1]["completion_seq"] += 1
+            agent.update(turn=3, state_change_seq=4)
             with redirect_stdout(io.StringIO()):
                 run("pending", code=3)
             outcome("k3x9", "incomplete", code=0)

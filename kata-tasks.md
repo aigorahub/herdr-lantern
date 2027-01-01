@@ -61,9 +61,14 @@ fails, report it and start nothing. A local work key never starts work.
    `kata checklist done <ref> <item-id>` if `kata checklist --help` works.
    Otherwise name the next steps in what remains. A step that needs its own
    agent, claim or evidence is a child issue.
-6. For an open PR add `kata label add <ref> needs-review`, set what remains
-   to "PR open, awaiting merge" and record incomplete. Keep the turn token
-   for later review. Only Complete closes an assignment issue. After verification run
+   While a saved review waits, write no review note and keep the monitor.
+   Repeat step 4 before recording it. If the claim is lost or can't be
+   verified, don't run `outcome`. Report it and ask the user to review again.
+6. For an open PR record incomplete first. Then run `kata label add <ref>
+   needs-review` and set what remains to "PR open, awaiting merge". Keep the
+   turn token for later review. Only Complete closes an assignment issue.
+   If a saved review's commit differs from the one you just read, don't close.
+   Run `outcome` with the new commit to mark the recheck. After verification run
    `kata close <ref> --done -m "<change and verification, 40+ characters>"
    --if-match <revision> --idempotency-key <ref>-done --evidence "<proof>"`.
    Choose one safe string from `commit:<sha>`, `pr:<merged URL>` or
@@ -80,7 +85,11 @@ fails, report it and start nothing. A local work key never starts work.
    `note important set kata-<ref> "Kata close unconfirmed for <ref>. Complete not recorded."`
    Use `"$LANTERN_DESKTOP_COMMAND" kata doctor <ref>` to inspect the issue
    and registration without changing them. Fix the evidence or ask the
-   user. After success run
+   user. If Kata accepted the close, retry only `outcome`, with the same proof.
+   If the outcome is recorded but the Kata note fails, run
+   `note important set kata-<ref> "Review recorded for <ref>. Kata note not written."`
+   and retry only the Kata note after step 4's check.
+   Report each step as done or left. After success run
    `note important clear kata-<ref>`.
 
 When one request becomes two or more new assignments, first use step 1 for a
