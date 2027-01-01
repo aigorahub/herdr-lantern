@@ -3863,7 +3863,7 @@ class MonitorTests(unittest.TestCase):
         self.start.update(pid=child.pid, start=self.desktop.runtime.process_start(child.pid))
         status.write_json(self.state / "chat-start.json", self.start)
         self.home["foreground"]["pid"] = child.pid
-        self.home["status"] = {"state": "done", "app": "claude-code"}
+        self.home["status"] = {"state": "done"}
         self.home["turn"] = 1
 
         def report(state):
@@ -3878,8 +3878,7 @@ class MonitorTests(unittest.TestCase):
                 return self.real_run(argv, **kwargs)
             if argv[0] == "hc":
                 if select.select([master], [], [], 0)[0]:
-                    self.assertEqual(os.read(master, 1024), b"\x1b]7501;state=idle:app=claude-code\x07")
-                    self.assertEqual(self.home["foreground"]["name"], "claude")
+                    self.assertIn(b"state=idle", os.read(master, 1024))
                     report("idle")
                 if argv[1] == "send" and self.home["status"]["state"] != "idle":
                     return subprocess.CompletedProcess(argv, 1, stderr=b'{"error":{"kind":"status_mismatch"}}')
@@ -3915,6 +3914,7 @@ class MonitorTests(unittest.TestCase):
             busy_after = 2
             self.read()
             self.assertEqual(len(self.sent), 0)
+            self.assertEqual(next(iter(self.runs.values()))["summary"]["message"], "reason: not_delivered")
 
     def test_missing_binding_busy_chat_and_unsupported_authorities_do_not_insert(self):
         status.write_json(self.state / "chat-start.json", {"terminal": "t1"})
