@@ -167,8 +167,6 @@ def admit(queue: dict, entry: dict, limits: dict, line="waiting", observed=None)
     if cpu is None:
         return "a CPU reading"
     if cpu >= level:
-        if line == "starts":
-            return f"CPU {cpu:.0f}%, must be below {level}%"
         return f"CPU use to fall below {level}% (now {cpu:.0f}%)"
     if line == "starts":
         if observed is None:
@@ -241,7 +239,7 @@ def wait_for_slot(argv: list[str] | str, limits: dict, limit="slots", binary="",
                     queue[line].remove(entry)
                     write_json(path, queue)
                 return None
-            if inherited and any(item["id"] == inherited for item in queue["running"]):
+            if any(item["id"] == inherited for item in queue["running"]):
                 entry["id"] = inherited
                 queue["running"].append(entry)
                 reason = ""
@@ -271,8 +269,6 @@ def wait_for_slot(argv: list[str] | str, limits: dict, limit="slots", binary="",
         if not reason:
             return child
         kind = "capacity" if reason[0].isdigit() else reason.split(" (")[0]
-        if reason.startswith("CPU "):
-            kind = "CPU"
         if kind != last:
             prefix = "agent start waiting:" if starting else "waiting for"
             print(f"lantern: {prefix} {reason}", file=sys.stderr, flush=True)

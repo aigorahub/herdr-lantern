@@ -143,6 +143,8 @@ def main() -> int:
         if not lock.acquire():
             raise ValueError("Another provider switch command is active; retry after it completes")
         config_path = state / "switch-routes.json"
+        config = field.read_json(config_path, {"routes": {}})
+        routes = config["routes"]
         if args.action == "configure":
             if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}", args.name):
                 raise ValueError("Route name must contain letters, digits, underscores or hyphens")
@@ -150,8 +152,7 @@ def main() -> int:
             resolved, availability = resolve(route)
             if not availability.get("available"):
                 raise ValueError(availability.get("reason", "Route is unavailable"))
-            config = field.read_json(config_path, {"routes": {}})
-            config["routes"][args.name] = route
+            routes[args.name] = route
             field.write_json(config_path, config)
             print(json.dumps({"route": args.name, "model": resolved["model"]}))
             return 0
@@ -160,7 +161,6 @@ def main() -> int:
         source = identity(agent, tab, workspace)
         offer_path = state / ("switch-" + hashlib.sha256(args.pane.encode()).hexdigest() + ".json")
         if args.action == "offer":
-            routes = field.read_json(config_path, {"routes": {}})["routes"]
             alternatives = []
             for name, route in routes.items():
                 entry = {"route": name, **route, "quota": "unknown"}
