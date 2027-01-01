@@ -1919,6 +1919,20 @@ class MonitorTests(unittest.TestCase):
                      closed_at=datetime.fromtimestamp(self.now + 1, timezone.utc).isoformat())
         return reply, outcome
 
+    def test_retirement_requires_matching_kata_close(self):
+        for result, reason in (("cancelled", "wontfix"), ("superseded", "superseded")):
+            with self.subTest(result):
+                reply, outcome = self.proof_review()
+                issue = reply["issue"]
+                evidence = "Scope moved to another assignment"
+                error = f"{result.capitalize()} not recorded"
+                with patch.dict(issue, status="open", closed_reason=None, closed_at=None):
+                    outcome(evidence, result, error=error)
+                outcome(evidence, result, error=error)
+                issue["closed_reason"] = reason
+                outcome("test:make", error="Kata has no new done close")
+                outcome(evidence, result)
+
     def test_windows_desktop_readers_both_require_close_evidence(self):
         with patch.object(self.desktop, "READER", BIN / "lantern-app-read.cmd"):
             for name in ("lantern-app-read.cmd", "lantern-app-read"):

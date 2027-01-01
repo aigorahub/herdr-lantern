@@ -1526,7 +1526,7 @@ def main() -> int:
                 else:
                     previous = data["outcomes"].get(args.pane)
                     review(rows, data)
-                    if args.status == "complete":
+                    if args.status in kata_runtime.CLOSE_REASONS:
                         task = data["tasks"][args.pane]
                         project = kata_runtime.task_project(state_dir, binary, task)
                 if not project:
@@ -1535,7 +1535,7 @@ def main() -> int:
 
             # Release the state lock during Kata I/O, then check the live turn again.
             proof = data["outcomes"][args.pane]["evidence"]
-            closed = kata_runtime.closed_done(project, task, proof, (previous or {}).get("closed_at"))
+            closed = kata_runtime.verified_close(project, task, args.status, proof, (previous or {}).get("closed_at"))
             with state_lock(state_dir):
                 rows, data = current()
                 if (project != kata_runtime.task_project(state_dir, binary, task)
@@ -1546,7 +1546,7 @@ def main() -> int:
                 closes = data.setdefault("kata_closes", {}).setdefault(task["project_uid"], {})
                 last = closes.get(task["issue_uid"])
                 if last and closed <= parse_schedule_time(last):
-                    raise ValueError("Kata has no new done close. Complete not recorded")
+                    raise ValueError(f"Kata has no new close. {args.status.capitalize()} not recorded")
                 closes[task["issue_uid"]] = closed.isoformat()
                 data["outcomes"][args.pane]["closed_at"] = closed.isoformat()
                 write_json(path, data)

@@ -867,6 +867,10 @@ class DesktopTests(unittest.TestCase):
             with self.subTest("replica"):
                 check("authority: replica", "owned", "expires", "missing lantern-task", "open children",
                       "confirmation required", ref=True)
+            with self.subTest("cancelled child leaves parent scope undecided"):
+                show["children"] = [dict(status="closed", closed_reason=reason)
+                                    for reason in ("wontfix", "done", "done")]
+                check("children: 2 delivered, 1 cancelled", "Decide the parent's scope", ref=True)
             policy.update(replica=False, source="project")
             with self.subTest("non-local policy"):
                 check("authority: unsupported")
