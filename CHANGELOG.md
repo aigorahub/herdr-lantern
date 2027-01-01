@@ -4,6 +4,11 @@ All notable changes to Lantern, by Elves are documented here.
 
 ## [Unreleased]
 
+### Fixed
+
+- Field Status and `lantern-app kata doctor` keep showing the job and time of
+  a missed wake for an hour unless that same job succeeds (#218).
+
 ## [0.24.0] - 2026-12-30
 
 ### Added

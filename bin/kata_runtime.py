@@ -309,7 +309,6 @@ class Kata:
     def __init__(self, project, timeout):
         self.project = project
         self.project_uid = None
-        self.expired = None
         self.native_jobs = set()
         self.timeout = timeout
         self.deadline = time.monotonic() + timeout
@@ -1196,33 +1195,40 @@ def runs(kata, statuses, target, *, diagnostic=False):
         cursor = ["--before-uid=" + page["next_before_uid"]]
     if statuses == "running":
         raise ValueError("Incomplete run list")
+    yield None  # Advisory history can still show matches from the pages we read.
 
 
-def alerts(kata, target):
-    missed = kata.expired or missed_wake(kata, target)
-    return [f"Lantern wake at {field.schedule_time(missed)} got no report"] if missed else []
-
-
-def missed_wake(kata, target, *, diagnostic=False):
-    # A paused or deleted job can still have an unanswered wake. A later success clears it.
+def alerts(kata, target, *, diagnostic=False):
     project_uid = kata.project_uid or kata.authority()[0]
+    cutoff = time.time() - 3600
+    decided = set()
+    warnings = []
     for run in runs(kata, "failed,succeeded", target, diagnostic=diagnostic):
+        if run is None:
+            warnings.append("Lantern wake history is incomplete")
+            break
         if not ours(run, target, project_uid, ("failed", "succeeded")):
             continue
+        job = run["job_uid"]
         if run["status"] == "succeeded":
-            break
-        summary = run.get("summary") or {}
+            decided.add(job)
+        # Only one wake can be outstanding, so older wakes also ended by this point.
+        try:
+            if field.parse_schedule_time(run.get("ended_at")).timestamp() <= cutoff:
+                break
+            if job in decided:
+                continue
+            when = field.schedule_time(run.get("created_at"))
+        except (TypeError, ValueError, OverflowError, OSError):
+            continue
+        summary = run.get("summary")
         if (isinstance(summary, dict) and type(summary.get("version")) is int and summary["version"] == 1
                 and summary.get("message") == "reason: no_result"):
-            try:
-                ended = field.parse_schedule_time(run.get("ended_at")).timestamp()
-                field.parse_schedule_time(run.get("created_at")).timestamp()
-            except (TypeError, ValueError, OverflowError, OSError):
-                continue
-            if time.time() - ended < 3600:
-                return run["created_at"]
-            break
-    return None
+            name = run.get("job_name")
+            label = field.kata_text(name) if isinstance(name, str) else ""
+            warnings.append(f"{label or 'Lantern wake'} at {when} got no report")
+            decided.add(job)
+    return warnings
 
 
 def update_last_run(data, run, result=None):
@@ -1271,7 +1277,6 @@ def sweep(kata, target, project_uid, data, state, feed):
                 try:
                     with delivery_guard(state, kata, feed):
                         result = kata.finish(run, "failed", "reason: no_result")
-                    kata.expired = run["created_at"]
                 except Conflict:
                     # The chat may have won the revision race.
                     result = kata("run", "show", run["uid"])["run"]

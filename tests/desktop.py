@@ -782,21 +782,47 @@ class DesktopTests(unittest.TestCase):
                 output = check("open issues: timed out", "skipped", "deadline")
                 self.assertNotIn("invalid data", output)
                 self.assertIn("list", calls[-1])
+
+            minute = int(time.time() // 60)
+
+            def wake(job, minutes, status):
+                start = (minute - minutes) * 60
+                key = f"minute:{start // 60}" if job == "monitor" else f"at:{start}"
+                created = datetime.fromtimestamp(start, timezone.utc).isoformat()
+                return dict(actor="lantern", executor_label=target, job_uid=job, occurrence_key=key,
+                            uid=kata_runtime.run_uid("p", target, key, job), status=status,
+                            created_at=created, started_at=created)
+
             now = kata_runtime.stamp()
-            wake = dict(actor="lantern", executor_label=target, job_uid="monitor", occurrence_key="minute:10",
-                        uid=kata_runtime.run_uid("p", target, "minute:10", "monitor"))
-            settled.append(dict(wake, status="failed", ended_at=now, created_at=now,
-                                summary=dict(version=1, message="reason: no_result")))
+            missed = wake("review", 20, "failed")
+            missed.update(job_name="Review PRs", ended_at=datetime.fromtimestamp((minute - 5) * 60, timezone.utc).isoformat(),
+                          summary=dict(version=1, message="reason: no_result"))
+            settled.append(missed)
             with self.subTest("missed wake after Field Status settles it"):
                 self.assertNotIn("runs: none", check("no report"))
+            with self.subTest("monitor success does not clear a missed review"):
+                settled.insert(0, dict(wake("monitor", 4, "succeeded"), ended_at=now))
+                check("Review PRs at " + desktop.field.schedule_time(missed["created_at"]), "no report",
+                      "Check the chat and Field Status")
+                settled.pop(0)
+            with self.subTest("incomplete history without a match"):
+                pages = {}
+                query = history
+                for i in range(10):
+                    row = wake("monitor", i + 1, "succeeded")
+                    row["ended_at"] = row["created_at"]
+                    pages[query] = dict(runs=[row], next_before_uid=row["uid"])
+                    query = history.replace(" --json", f" --before-uid={row['uid']} --json")
+                with patch.dict(replies, pages):
+                    self.assertNotIn("none awaiting", check("history is incomplete"))
             with self.subTest("missed wake survives invalid running data"), patch.dict(replies, {active: dict(runs=None)}):
                 self.assertNotIn("none awaiting", check("runs: invalid data", "no report"))
             with self.subTest("running timeout consumes the deadline"), patch.dict(replies, {active: "timeout"}), \
                     patch.object(time, "monotonic", side_effect=clock_after_running_query):
                 self.assertNotIn("none awaiting", check("runs: timed out", "run history: skipped", "deadline"))
                 self.assertFalse(any("--status=failed,succeeded" in a for a in calls))
-            running.append(dict(wake, status="running", started_at=now, teammate="someone"))
-            settled.insert(0, dict(wake, uid="foreign", status="succeeded"))
+            running.append(dict(wake("monitor", 0, "running"), teammate="someone"))
+            settled.insert(0, dict(wake("review", 3, "succeeded"), uid="foreign", ended_at=running[0]["created_at"]))
             self.assertNotIn("waiting for a report", check("no report"))
             settled.pop(0)
             running[0].pop("teammate")
@@ -810,7 +836,7 @@ class DesktopTests(unittest.TestCase):
                 check("waiting for a report", "run history: skipped", "deadline")
             with self.subTest("new running wake does not hide a settled missed wake"):
                 check("no report", "waiting for a report")
-                settled.insert(0, dict(wake, status="succeeded"))
+                settled.insert(0, dict(wake("review", 2, "succeeded"), ended_at=running[0]["created_at"]))
                 self.assertNotIn("no report", check("waiting for a report"))
             running.clear()
             settled.clear()
@@ -860,7 +886,7 @@ class DesktopTests(unittest.TestCase):
             grants["observe"] = False
             home.terminals["t2"]["state"] = "exited"
             chat["reported"] = False
-            running.append(dict(wake, status="running", started_at="2020-01-01T00:00:00Z"))
+            running.append(wake("monitor", 16, "running"))
             with self.subTest("denied grant and missed wake"):
                 check("observe: denied", "Field Status: missing", "report idle", "15 minutes")
             policy.update(replica=True, source="replica_default")
