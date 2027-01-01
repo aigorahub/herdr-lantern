@@ -1016,16 +1016,21 @@ See the [team rules](herd-workflows.md#teams-on-one-task) and
 
 ### Shell shortcuts
 
-Before launching local agents, Lantern runs `lantern-app shell-check PROVIDER`
-once per provider. It asks the shell how it resolves `cat`, `ls`, `head` and
-`tail`. A replacement that waits for input can leave a worker stuck.
+If your shell replaces `cat`, `ls`, `head` or `tail` with something that waits
+for input, an agent can get stuck on it. Lantern names these shortcuts before
+it starts local agents, or says that it did not check.
 
-For Claude Code on macOS and Linux, **Use plain file commands for this run**
-adds a temporary plugin to local launches, including workers started by leads.
-Your shell files stay unchanged. If hooks are disabled the plugin has no
-effect. Agents report their command paths at startup so you can see what
-still needs fixing. Codex only gets a warning. Check your `.zshenv` for
-shortcuts if you use zsh. Remote agents get neither the probe nor the plugin.
+For Claude Code on macOS and Linux, you can then choose **Use plain file
+commands for this run**. Local Claude agents, including those that leads open,
+use the real programs for these four commands. Your shell files stay unchanged.
+Codex gets the warning only. If you use zsh, look for the shortcut in `.zshenv`.
+
+Lantern runs `lantern-app shell-check PROVIDER` once per provider for each
+launch setup. It asks the shell what each name means without running the
+command. The option loads a small Claude Code plugin for that session and has
+no effect if hooks are disabled. Each agent reports its command paths first, so
+Lantern can tell you what is still replaced. Agents on other machines are not
+checked and do not get the option.
 
 ### Managerial guidance
 

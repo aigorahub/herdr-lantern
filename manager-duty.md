@@ -46,15 +46,15 @@ host permission.
 
 ### File commands before launch
 
-Once per setup, run `"$LANTERN_DESKTOP_COMMAND" shell-check PROVIDER` for each
-local provider (`lantern-app shell-check PROVIDER` in plugin chat). Show any
-`message`. If `plain` has arguments, offer “Use plain file commands for this
-run” and leave launches unchanged unless accepted. If accepted, add both
-arguments before the task on every local Claude launch, resume and replacement.
-Give each local lead the choice, arguments and absolute checker path to pass on.
-In every lead and worker brief, require `command -v cat ls head tail` first
-and ask for its output. Read it before reporting ready. With the option on,
-require four paths. Report any remaining replacements. Never stop a process
+Once per launch setup, run `"$LANTERN_DESKTOP_COMMAND" shell-check PROVIDER`
+for each local provider (`lantern-app shell-check PROVIDER` in plugin chat).
+Show any `message`. If `plain` is not empty, offer “Use plain file commands for
+this run”. Only if accepted, add both `plain` arguments before the task on
+every local Claude launch, resume and replacement. Give local leads the choice,
+both arguments and the checker's absolute path for agents they open.
+Tell every lead and worker to first run `command -v cat ls head tail` and
+report the output. Read it before reporting setup ready. With the option on,
+Claude must show four paths. Report any still replaced. Never stop a process
 for low CPU or repeat an edit because of a shortcut.
 
 ### Saved usage fallbacks
