@@ -1783,6 +1783,37 @@ class MonitorTests(unittest.TestCase):
                     owner="bot", revision=4, assignment_expires_on=issue["assignment_expires_on"])
         return subprocess.CompletedProcess(argv, 0, json.dumps(dict(data, **changes)))
 
+    def pr_open_world(self, agent, seq):
+        tabs, agents, workspaces = field(agent, include_done=agent != "closed")
+        if agent == "exited":
+            agents.pop()
+        elif agent != "closed":
+            agents[-1]["completion_seq"] = seq
+        return self.desktop.World({}, {"tabs": tabs, "agents": agents, "workspaces": workspaces}, {})
+
+    def check_pr_open_refusals(self, run, path, pane, task, issue, writes):
+        meta = issue["metadata"]
+        for repo in (".", ".."):
+            with self.subTest(repo=repo), self.assertRaisesRegex(ValueError, "https://github"):
+                run(link=f"https://github.com/acme/{repo}/pull/7")
+        self.assertFalse(writes)
+        with self.assertRaises(ValueError):
+            run()
+        status.write_json(path, {"tasks": {pane: task}, "outcomes": {}})
+        with patch.dict(os.environ, HC_TERMINAL_ID="other"), self.assertRaises(ValueError):
+            run()
+        live = issue["assignment_expires_on"]
+        issue["assignment_expires_on"] = "2020-01-01T00:00:00Z"
+        with self.assertRaises(ValueError):
+            run()
+        issue["assignment_expires_on"] = live
+        meta.update({"work.attention": "stuck", "work.attention_msg": "Missing input"})
+        with self.assertRaises(ValueError):
+            run()
+        self.assertEqual(meta["work.attention_msg"], "Missing input")
+        self.assertEqual(writes, [])
+        meta.clear()
+
     def test_pr_open_resumes_after_link_and_reviews_only_once(self):
         url = "https://github.com/acme/app/pull/7"
         pane = "w3:p1"
@@ -1824,44 +1855,29 @@ class MonitorTests(unittest.TestCase):
                 self.assertEqual(args, ["show", "ab12"])
             return subprocess.CompletedProcess(argv, 0, json.dumps({"kata_api_version": 1, "project_uid": "p", "issue": issue}))
 
-        def run(*options, agent="done", change_turn=False):
-            def world(seq):
-                tabs, agents, workspaces = field(agent)
-                agents[-1]["completion_seq"] = seq
-                return self.desktop.World({}, {"tabs": tabs, "agents": agents, "workspaces": workspaces}, {})
-
-            observations = [world(1), world(2 if change_turn else 1)]
+        def run(*options, agent="done", change_turn=False, link=None):
+            observations = [self.pr_open_world(agent, 1), self.pr_open_world(agent, 2 if change_turn else 1)]
             with patch.object(self.desktop, "read_world", side_effect=observations), patch.object(subprocess, "run", command), \
                     redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
-                self.desktop.kata_command(["pr-open", "ab12", url, *options])
+                self.desktop.kata_command(["pr-open", "ab12", link or url, *options])
             self.assertEqual(out.getvalue().splitlines(), ["Fix parser " + url])
             return err.getvalue()
 
-        with self.assertRaises(ValueError):
-            run()
-        status.write_json(path, {"tasks": {pane: task}, "outcomes": {}})
-        live = issue["assignment_expires_on"]
-        issue["assignment_expires_on"] = "2020-01-01T00:00:00Z"
-        with self.assertRaises(ValueError):
-            run()
-        issue["assignment_expires_on"] = live
-        meta.update({"work.attention": "stuck", "work.attention_msg": "Missing input"})
-        with self.assertRaises(ValueError):
-            run()
-        self.assertEqual(meta["work.attention_msg"], "Missing input")
-        self.assertEqual(writes, [])
-        meta.clear()
+        self.check_pr_open_refusals(run, path, pane, task, issue, writes)
         older = dict(task, registered_at="2025-12-31T00:00:00Z")
         status.write_json(path, {"tasks": {pane: task, "w2:p1": older}, "outcomes": {}})
         with self.assertRaisesRegex(ValueError, "next step"):
             run()
         self.assertEqual(meta, {"work.pr_url": url})
         interrupt = False
-        for agent in ("working", "blocked", "error"):
-            self.assertIn(agent, run(agent=agent))
-            self.assertFalse(status.acceptance_state(self.state)["outcomes"])
+        for agent in ("exited", "closed", "working", "blocked", "error"):
+            with self.subTest(agent=agent):
+                warning = "gone" if agent in ("exited", "closed") else agent
+                self.assertIn(warning, run(agent=agent))
+                self.assertFalse(status.acceptance_state(self.state)["outcomes"])
         run()
         self.assertEqual(status.acceptance_state(self.state)["outcomes"][pane]["status"], "incomplete")
+        original_url = url
         saved = path.stat().st_ino
         run()
         self.assertEqual(path.stat().st_ino, saved)
@@ -1886,7 +1902,7 @@ class MonitorTests(unittest.TestCase):
         self.assertEqual(writes, [["work.pr_state"], ["work.pr_url", url], ["work.attention", "ok"]])
         self.assertNotIn("work.pr_state", meta)
         data = status.acceptance_state(self.state)
-        self.assertEqual(data["outcomes"][pane]["evidence"], url)
+        self.assertEqual(data["outcomes"][pane]["evidence"], original_url)
 
         data["outcomes"][pane].update(summary="Checked manually", evidence="Test report")
         status.write_json(path, data)

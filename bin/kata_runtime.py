@@ -480,9 +480,19 @@ def pr_steps(issue, url, replace):
     return steps
 
 
+def pr_review_agent(rows, pane):
+    try:
+        row = field.find_agent(rows, pane)
+    except ValueError:
+        return None
+    if row["raw_status"] not in field.STOPPED or (not row["outcome"] and row["raw_status"] in ("blocked", "error")):
+        return None
+    return row
+
+
 def pr_open(state, ref, url, *, replace=False):
     if not re.fullmatch("[a-z0-9]{4,}", ref) or not re.fullmatch(
-            r"https://github[.]com/[A-Za-z0-9-]+/[A-Za-z0-9_.-]+/pull/[1-9][0-9]*", url):
+            r"https://github[.]com/[A-Za-z0-9-]+/(?![.]{1,2}/)[A-Za-z0-9_.-]+/pull/[1-9][0-9]*", url):
         raise ValueError("Expected a Kata ref like ab12 and a link like https://github.com/acme/app/pull/7")
     binary = str(desktop.READER)
 
@@ -519,11 +529,11 @@ def pr_open(state, ref, url, *, replace=False):
             if registration() != (pane, task):
                 raise ValueError(f"The registration changed during this run. Run lantern-app kata doctor {ref}.")
             rows, data = field.current(state, binary, 5)
-            row = field.find_agent(rows, pane)
-            outcome = row["outcome"]
-            if row["raw_status"] not in field.STOPPED or (not outcome and row["raw_status"] in ("blocked", "error")):
+            row = pr_review_agent(rows, pane)
+            if row is None:
                 return None
-            if not outcome or (outcome.get("summary") == PR_WAIT and outcome.get("evidence") != url):
+            outcome = row["outcome"]
+            if not outcome:
                 # Validate the stopped turn before any writes, then commit only against that token.
                 field.record_outcome(row, data, ref, token or row["outcome_token"], "incomplete", url, PR_WAIT)
                 if token:
@@ -535,8 +545,6 @@ def pr_open(state, ref, url, *, replace=False):
     errors = (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError)
     while True:
         step = steps[0][0] if steps else "record review"
-        if registration() != (pane, task):
-            raise ValueError(f"The registration changed during this run. Run lantern-app kata doctor {ref}.")
         try:
             current, title, _ = inspect()
         except errors as exc:
@@ -564,7 +572,7 @@ def pr_open(state, ref, url, *, replace=False):
         revision, steps = saved["revision"], steps[1:]
     try:
         if not token or not review(token):
-            print("PR saved in Kata, but no review recorded: the agent was working, blocked or in error. If working, run pr-open again once it stops. Otherwise review it yourself.", file=sys.stderr)
+            print("PR saved in Kata, but no review recorded: the agent was working, blocked, in error or gone. If working, run pr-open again once it stops. Otherwise review it yourself.", file=sys.stderr)
     except (OSError, RuntimeError, ValueError, subprocess.SubprocessError) as exc:
         raise ValueError("PR saved in Kata, but the agent's review could not be confirmed. Check its latest turn, then run pr-open again.") from exc
     return f"{title} {url}"
