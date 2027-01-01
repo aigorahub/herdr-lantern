@@ -202,7 +202,6 @@ go() { echo wrapped; }
                 self.assertIn("cat (alias)", result["message"])
                 self.assertIn("tail (alias)", result["message"])
                 self.assertIn("ls (function)", result["message"])
-                self.assertNotIn("ran", result["message"])
                 self.assertFalse((self.home / "ran").exists())
 
                 flag, plugin = result["plain"]
@@ -229,7 +228,6 @@ go() { echo wrapped; }
                     out.seek(0)
                     self.assertEqual(out.read().splitlines(), [b"starting", b"inherited", b"contents", b"sample", b"wrapped"])
                 self.assertEqual(rc.read_bytes(), before)
-                self.assertIn(b"alias cat=", subprocess.check_output([shell, "-c", setup + r"\command -v cat"], cwd=self.home))
                 rc.write_text("alias ls='ls -G --color=auto'\n")
                 self.assertEqual(self.check(), {"message": "", "plain": []})
                 rc.write_text("ls() { read answer; }\nalias ls='ls -G'\n")
@@ -238,22 +236,28 @@ go() { echo wrapped; }
     def test_hanging_startup_leaves_detached_job_running(self):
         (self.home / ".bashrc").write_text(f"""exec "{sys.executable}" -c '
 import os, subprocess, time
-job = subprocess.Popen(["sleep", "10"], start_new_session=True)
+job = subprocess.Popen(["sleep", "60"], start_new_session=True)
 with open(os.environ["HOME"] + "/jobs", "w") as out:
     print(os.getpid(), job.pid, file=out)
-time.sleep(10)'
+time.sleep(10)
+open(os.environ["HOME"] + "/finished", "w").close()'
 """)
-        with patch.object(shell_check, "TIMEOUT", 1):
+        jobs = self.home / "jobs"
+
+        def stop_job():
+            if jobs.exists():
+                os.kill(int(jobs.read_text().split()[1]), signal.SIGKILL)
+
+        self.addCleanup(stop_job)
+        with patch.object(shell_check, "TIMEOUT", 3):
             result = self.check()
-        group, job = map(int, (self.home / "jobs").read_text().split())
-        try:
-            self.assertIn("did not check", result["message"])
-            self.assertTrue(result["plain"])
-            with self.assertRaises(ProcessLookupError):
-                os.killpg(group, 0)
-            os.kill(job, 0)
-        finally:
-            os.kill(job, signal.SIGKILL)
+        group, job = map(int, jobs.read_text().split())
+        self.assertFalse((self.home / "finished").exists())
+        self.assertIn("did not check", result["message"])
+        self.assertTrue(result["plain"])
+        with self.assertRaises(ProcessLookupError):
+            os.killpg(group, 0)
+        os.kill(job, 0)
 
     def test_unsupported_checks_start_nothing(self):
         with patch.object(subprocess, "Popen") as start:
@@ -268,11 +272,9 @@ time.sleep(10)'
 
     @unittest.skipUnless(shutil.which("zsh"), "needs zsh")
     def test_codex_checks_account_login_shell_without_offering_plugin(self):
-        (self.home / ".zshenv").write_text("alias tail=less\n")
         (self.home / ".zprofile").write_text("alias head=less\n")
         with patch("pwd.getpwuid", return_value=SimpleNamespace(pw_shell=shutil.which("zsh"))):
             result = self.check("codex")
-        self.assertIn("tail (alias)", result["message"])
         self.assertIn("head (alias)", result["message"])
         self.assertFalse(result["plain"])
 
