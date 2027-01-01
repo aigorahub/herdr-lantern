@@ -668,6 +668,13 @@ class FieldStatusTests(unittest.TestCase):
         _, err = run("outcome", "p1", "--task", "lead", "--token", item["token"], "--summary", "Reviewed",
                      "--evidence", "Tests passed", "--status", "complete")
         self.assertIn(warning, err)
+        for result, expected in ((child.copy(), warning), ({}, "Couldn't check for helpers inside Claude")):
+            with self.subTest(done=expected):
+                child.clear()
+                child.update(result)
+                refreshed = run("refresh")[0]
+                self.assertIn("DONE", refreshed)
+                self.assertIn(expected, " ".join(refreshed.partition("DONE")[2].split()))
 
     def test_parent_session_requires_exact_pid_bridge_or_resume_id(self):
         import tool_helpers

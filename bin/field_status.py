@@ -1171,8 +1171,8 @@ def attach_tool_helpers(field, timeout, feed=None, sections=REVIEW_SECTIONS):
         return
     agents = {a.get("terminal_id"): a for a in field.agents if a.get("agent") in ("claude", "codex")}
     leads = {(address, row["outcome_token"]): (agents[address], field.world.terminals[address])
-             for row in field.rows if (address := row["terminal_id"]) in agents
-             and address in field.world.terminals and section_for(row, {}, field.home_pane_id) in sections}
+             for section in sections for row in field.rows if (address := row["terminal_id"]) in agents
+             and address in field.world.terminals and section_for(row, {}, field.home_pane_id) == section}
     if not leads:
         return
     import tool_helpers
@@ -1180,7 +1180,7 @@ def attach_tool_helpers(field, timeout, feed=None, sections=REVIEW_SECTIONS):
     for row in field.rows:
         if detail := details.get((row["terminal_id"], row["outcome_token"])):
             # Cleanup skips a lead with an unfinished helper, but a failed check is only a hint.
-            if "DONE" in sections and detail.startswith("Couldn't check"):
+            if sections == ("DONE",) and detail.startswith("Couldn't check"):
                 row["helper_hint"] = f": {detail}"
             else:
                 row["tool_helpers"] = detail
@@ -1191,7 +1191,7 @@ def refresh(state_dir: Path, binary: str, timeout: float, now: datetime, colors:
     with state_lock(state_dir):
         note_data = notes(state_dir)
         field = live_field(state_dir, binary, timeout, now)
-    attach_tool_helpers(field, timeout, helpers)
+    attach_tool_helpers(field, timeout, helpers, sections=(*REVIEW_SECTIONS, "DONE"))
     # The viewport clips at the measured width even below render's layout floor.
     columns = shutil.get_terminal_size((88, 24)).columns
     if field.unlinked and any(section_for(row, note_data, field.home_pane_id) in REVIEW_SECTIONS
