@@ -60,8 +60,9 @@ fails, report it and start nothing. A local work key never starts work.
    `kata checklist done <ref> <item-id>` if `kata checklist --help` works.
    Otherwise name the next steps in what remains. A step that needs its own
    agent, claim or evidence is a child issue.
-6. When a PR opens, first keep a stopped agent's turn token from `pending`
-   for the final outcome. Then run `"$LANTERN_DESKTOP_COMMAND" kata pr-open
+6. When a PR opens, first read a stopped agent's latest turn (`pr-open`
+   records a review) and keep its turn token from `pending` for the final
+   outcome. Then run `"$LANTERN_DESKTOP_COMMAND" kata pr-open
    <ref> <url>`. It saves the link, what remains, `work.attention=ok`,
    `needs-review` and, once the agent stops, the incomplete review. Never
    redo these by hand. Awaiting merge is `ok`, not `stuck`. If interrupted,

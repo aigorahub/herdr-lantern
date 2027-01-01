@@ -6,7 +6,7 @@ All notable changes to Lantern, by Elves are documented here.
 
 ### Added
 
-- `lantern-app kata pr-open REF URL` records an open GitHub PR on an assignment
+- `lantern-app kata pr-open REF URL` records an open PR on an assignment
   this chat registered and claimed. In Kata it saves the link, "PR open,
   awaiting merge" as what remains and the `needs-review` label. In Field Status
   it marks a finished agent's unreviewed turn as not complete. If the agent is
