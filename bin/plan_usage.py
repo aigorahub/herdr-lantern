@@ -209,7 +209,11 @@ class VibePulse:
         self.next_at = {}
         self.results = {}
         self.failed = set()
+        self.invalid_helper = False
         if self.source and cached and cached.get("vibepulse_source") == self.source:
+            self.invalid_helper = cached.get("vibepulse_error") == sources.VIBEPULSE_INVALID_HELPER
+            if cached.get("vibepulse_no_spend") is True:
+                self.results["spend"] = None
             for kinds, note in self.errors.items():
                 if cached.get("vibepulse_error") == note:
                     self.failed.update(kinds)
@@ -236,7 +240,9 @@ class VibePulse:
                 try:
                     self.results[kind] = future.result()
                     self.failed.discard(kind)
-                except sources.SourceError:
+                    self.invalid_helper = False
+                except sources.SourceError as exc:
+                    self.invalid_helper = exc.state == sources.VIBEPULSE_INVALID_HELPER
                     self.failed.add(kind)
 
     def snapshot(self, excluded):
@@ -246,12 +252,16 @@ class VibePulse:
         spend = self.results.get("spend")
         if spend and current_spend_zone(spend):
             result["vibepulse_spend"] = spend
+        elif "spend" in self.results and spend is None and "spend" not in self.failed:
+            result["vibepulse_no_spend"] = True
         limits = self.results.get("limits")
         if limits:
             skip = sources.SUPPORTED | set(TEAMCLAUDE) | {"antigravity"} | excluded
             readings = [r for r in limits["readings"] if r["provider"].lower() not in skip]
             result["vibepulse_limits"] = dict(limits, readings=readings)
-        if self.failed:
+        if self.invalid_helper:
+            result["vibepulse_error"] = sources.VIBEPULSE_INVALID_HELPER
+        elif self.failed:
             result["vibepulse_error"] = self.errors[tuple(sorted(self.failed))]
         return result
 
@@ -809,6 +819,10 @@ def vibepulse_view(snapshot: dict, now: float, width: int, zone: tzinfo | None,
             lines.extend([first + " " * (end - len(value) - cells(first)) + (style(value, code) if code else value), *rest])
         for text, code in notes:
             wrapped(text, code)
+    if snapshot.get("vibepulse_no_spend"):
+        if lines:
+            lines.append("")
+        wrapped("VibePulse: No current spend saved. Refresh VibePulse.", "33")
     if snapshot.get("vibepulse_error"):
         if lines:
             lines.append("")

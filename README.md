@@ -602,9 +602,10 @@ It makes no model calls. The API key never enters the shared cache.
 
 On macOS, Plan Usage can also show today's estimated spend per agent and limits
 for services Lantern doesn't read itself, both from
-[VibePulse](https://github.com/kenn-io/vibepulse). This is off by default. It
-needs a VibePulse build that includes the `vibepulse-export` helper, and that
-build must have refreshed at least once.
+[VibePulse](https://github.com/kenn-io/vibepulse). This is off by default.
+VibePulse releases through 0.10.9 lack the helper. Build both the app and
+the helper from [VibePulse PR #1](https://github.com/salmonumbrella/vibepulse/pull/1)
+(`swift build -c release --product vibepulse-export` builds the helper).
 
 Add the helper's absolute path to `usage-preferences.json`, next to any
 settings already there:
@@ -630,10 +631,10 @@ Lantern reads the helper every 60 seconds, even with no agent tabs open. The
 helper prints VibePulse's last results and never contacts a provider. An
 asterisk marks a value older than twice VibePulse's refresh interval, or one
 VibePulse couldn't refresh. Amounts disappear when their day ends, and a
-percentage disappears once its reset time passes. If the time zone changes, the
-helper refuses the old spend until VibePulse refreshes. Spend and limits fail
-separately: a failure adds a `VibePulse:` note, keeps that part's last good
-value, and leaves the other rows alone.
+percentage disappears once its reset time passes. Before the first refresh or
+after a time zone change, Plan Usage asks you to refresh VibePulse to see
+current spend. If a spend or limits read fails, Lantern adds a `VibePulse:`
+note, keeps that part's last good value, and leaves the other rows alone.
 
 ### TeamClaude proxy quota
 

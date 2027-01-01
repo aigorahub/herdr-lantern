@@ -1163,6 +1163,9 @@ def vibepulse_document(kind: str, data: dict) -> dict:
     return dict(data, readings=list(latest.values()))
 
 
+VIBEPULSE_INVALID_HELPER = "Helper missing or invalid."
+
+
 def vibepulse_read(path: str, kind: str, cancel: threading.Event, owner_fd: int | None) -> dict | None:
     try:
         if not isinstance(path, str) or not Path(path).is_absolute():
@@ -1170,6 +1173,10 @@ def vibepulse_read(path: str, kind: str, cancel: threading.Event, owner_fd: int 
         helper = Path(path).resolve(strict=True)
         if helper.name != "vibepulse-export" or not helper.is_file() or not os.access(helper, os.X_OK):
             raise ValueError
+    except (OSError, RuntimeError, ValueError, TypeError, OverflowError):
+        raise SourceError(VIBEPULSE_INVALID_HELPER) from None
+
+    try:
         env = {key: os.environ[key] for key in ("HOME", "PATH") if key in os.environ}
         if owner_fd is not None:
             env["LANTERN_USAGE_LOCK_FD"] = str(owner_fd)

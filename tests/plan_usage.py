@@ -1514,12 +1514,13 @@ print(data)
         self.prefs.unlink()
         self.assertEqual(usage.render(self.collect()), "No open service plans.\n")
         field.write_json(self.prefs, {"vibepulse_export": os.path.relpath(self.helper)})
-        self.assertIn("VibePulse:", usage.render(self.collect()))
+        self.assertIn("Helper missing or invalid", usage.render(self.collect()))
         gui = self.helper.rename(self.root / "VibePulse")
         self.helper.symlink_to(gui)
         for path in (gui, self.helper, self.root / "missing"):
             field.write_json(self.prefs, {"vibepulse_export": str(path)})
-            self.assertIn("VibePulse:", usage.render(self.collect()))
+            self.assertIn("Helper missing or invalid", usage.render(self.collect()))
+        self.assertIn("Helper missing or invalid", usage.render(usage.cached_snapshot(self.shared, self.server)))
         self.assertFalse((self.root / "called").exists())
 
     def test_failed_herdr_scan_still_collects_exports(self):
@@ -1712,15 +1713,26 @@ print(data)
             with self.subTest(observed=observed), self.assertRaises(ValueError):
                 sources.vibepulse_document("spend", dict(self.spend, agents=[], observedAt=observed))
 
-    def test_no_published_result_clears_previous_spend_without_error(self):
+    def test_unpublished_spend_replaces_prices_with_refresh_note_and_keeps_limits(self):
         field.write_json(self.root / "spend", self.spend)
         self.assertIn("vibepulse_spend", self.collect())
         (self.root / "spend").unlink()
+        field.write_json(self.root / "limits", self.limits)
         with patch.object(usage.time, "time", return_value=time.time() + 61):
             snapshot = self.collect()
         for result in (snapshot, usage.cached_snapshot(self.shared, self.server)):
             self.assertNotIn("vibepulse_spend", result)
             self.assertNotIn("vibepulse_error", result)
+            output = usage.render(result, now=self.now, zone=self.zone)
+            self.assertIn("No current spend saved. Refresh VibePulse.", output)
+            self.assertIn("72% left", output)
+            self.assertNotIn("USD", output)
+
+        field.write_json(self.root / "spend", dict(self.spend, agents=[dict(self.spend["agents"][0], cost=0)]))
+        with patch.object(usage.time, "time", return_value=time.time() + 122):
+            output = usage.render(self.collect(), now=self.now, zone=self.zone)
+        self.assertIn("USD 0.00", output)
+        self.assertNotIn("Refresh VibePulse", output)
 
     def test_zone_change_hides_last_good_spend_but_keeps_cached_error(self):
         field.write_json(self.root / "spend", self.spend)
