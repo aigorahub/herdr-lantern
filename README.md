@@ -269,9 +269,9 @@ the parent when all are done.
 
 After a restart, run `lantern-app kata recover` to list open assignments with
 their claims, what remains, pull requests and the next step for each. It only
-reads. The first page puts up to 19 requests for help first, then fills the
-remaining places with the newest assignments. Follow the printed command
-to see the next page of up to 20. To resume an unclaimed one, ask Lantern to take
+reads, and shows up to 20 at a time. The first page starts with up to 19
+requests for help, then the newest assignments. If there are more, it prints
+the command for the next page. To resume an unclaimed one, ask Lantern to take
 that ref after checking the previous agent has stopped. Nothing resumes by
 itself. Two chats can share an actor name. Leave live claims alone, even
 under your own name. The original chat can release its own claim with

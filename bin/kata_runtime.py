@@ -6,7 +6,6 @@ import json
 import os
 import re
 import secrets
-import shlex
 import shutil
 import subprocess
 import threading
@@ -627,12 +626,13 @@ def recover(conf, state, cursor=None):
     panes = {}
     for pane, task in field.acceptance_state(state)["tasks"].items():
         panes.setdefault(task.get("issue_uid"), []).append(pane)
-    partial = (page.get("complete") is False or page.get("truncated") or next_cursor
+    partial = (page.get("complete") is False or page.get("truncated") or page.get("next_cursor")
                or (type(total) is int and total > len(issues)))
     rows = [f"{field.kata_text(project)} · {len(issues)} open assignments"
             + (" shown, more in Kata" if partial else "")]
     if cursor and skipped_help:
-        rows.append("Requests for help are listed first when you run lantern-app kata recover without a cursor.")
+        rows.append("Some requests for help are left out. One raised or changed since the first page may not have been shown yet. "
+                    "Run lantern-app kata recover without a cursor to list requests first.")
     for uid, issue in issues.items():
         meta, signal = work_metadata(issue)
         progress = child_progress(issue)
@@ -686,7 +686,7 @@ def recover(conf, state, cursor=None):
                    ("PR state", field.kata_text(meta.get("work.pr_state"))), ("next", step))
         rows.extend(f"  {name}: {text}" for name, text in details if text)
     if next_cursor:
-        rows.append(f"Next page: lantern-app kata recover --cursor {shlex.quote(next_cursor)}")
+        rows.append(f"Next page: lantern-app kata recover --cursor {next_cursor}")
     return rows
 
 

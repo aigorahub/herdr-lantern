@@ -1068,7 +1068,8 @@ class DesktopTests(unittest.TestCase):
             updated.reverse()
             last, output = page("--cursor", "1")
             self.assertEqual(last, [*range(27, 20, -1), 1, 0])
-            self.assertIn("listed first when you run lantern-app kata recover without a cursor", output)
+            self.assertIn("raised or changed since the first page may not have been shown yet", output)
+            self.assertIn("Run lantern-app kata recover without a cursor to list requests first", output)
             self.assertNotIn("--cursor", output)
 
             created = created[:20]
