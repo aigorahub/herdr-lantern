@@ -1181,6 +1181,17 @@ def ancestors(address, terminals):
         parent = terminal.get("parent") if isinstance(terminal, dict) else None
 
 
+def effective_state(terminal):
+    """hc's word for a terminal: the root status, else a blocked child record."""
+    status, records = terminal.get("status"), terminal.get("records")
+    if isinstance(status, dict):
+        return status.get("state")
+    # A child can block, on a trust dialog say, before the root session reports.
+    blocked = isinstance(records, dict) and any(
+        isinstance(record, dict) and record.get("state") == "blocked" for record in records.values())
+    return "blocked" if blocked else None
+
+
 def attach_helpers(rows, world):
     agents = {row["terminal_id"]: row for row in rows if row["has_agent"]}
     panes = {pane.get("terminal_id") for pane in world.view.get("panes", [])}
@@ -1189,11 +1200,11 @@ def attach_helpers(rows, world):
     for address, terminal in world.terminals.items():
         if "/" in address or terminal.get("state") != "live" or agents.get(address, {}).get("task"):
             continue
-        status = terminal.get("status")
-        state = status.get("state") if isinstance(status, dict) else None
+        state = effective_state(terminal)
         if not state:
             foreground = terminal.get("foreground")
-            if not isinstance(foreground, dict) or not identities(foreground) & programs:
+            if not isinstance(foreground, dict) or not (
+                    identities(foreground) & programs or is_codex_launcher(foreground.get("argv"))):
                 continue
         if state in ("idle", "done"):
             continue
@@ -1275,12 +1286,16 @@ def identities(process: dict) -> set[str]:
             if isinstance(value, str) and value}
 
 
+def is_codex_launcher(argv) -> bool:
+    return (isinstance(argv, list) and len(argv) >= 2 and all(isinstance(arg, str) for arg in argv)
+            and executable(argv[0]) == "node" and os.path.normcase(Path(argv[1]).name) in {"codex", "codex.js"})
+
+
 def codex_launcher_matches(process: dict, processes: list[dict], desktop_pane: bool) -> bool:
     import desktop
 
     argv = process.get("argv")
-    if (not isinstance(argv, list) or len(argv) < 2 or not all(isinstance(arg, str) for arg in argv)
-            or executable(argv[0]) != "node" or os.path.normcase(Path(argv[1]).name) not in {"codex", "codex.js"}):
+    if not is_codex_launcher(argv):
         return False
 
     def native_codex(args: list[str]) -> bool:

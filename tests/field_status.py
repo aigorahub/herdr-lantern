@@ -585,9 +585,12 @@ class FieldStatusTests(unittest.TestCase):
 
     def test_working_helper_holds_complete(self):
         warning = "1 helper still working or waiting (t2)"
-        for reported in (dict(app="codex", state="working"), dict(state="working"), dict(app="codex", state="blocked")):
+        for reported in (dict(app="codex", state="working"), dict(state="working"), dict(app="codex", state="blocked"),
+                         None):
             with self.subTest(status=reported):
                 reviewer = dict(state="live", parent="t1", status=reported)
+                if reported is None:  # A child record blocks before the root session first reports.
+                    reviewer.update(records=dict(bad="x", trust=dict(state="blocked")), foreground=dict(name="codex"))
                 run = self.helper_review(reviewer)
                 item, = json.loads(run("pending", code=3)[0])
                 args = ("outcome", "p1", "--task", "lead", "--token", item["token"],
@@ -595,7 +598,7 @@ class FieldStatusTests(unittest.TestCase):
                 self.assertIn(warning, run(*args, "complete", code=1)[1])
                 self.assertEqual(item.get("helpers"), warning)
                 self.assertIn("  " + warning, run("refresh", code=3)[0])
-                reviewer["status"] = dict(reported, state="idle")
+                reviewer["status"] = dict(reported or {}, state="idle")
                 pending, = json.loads(run("pending", code=3)[0])
                 self.assertNotIn("helpers", pending)
                 run(*args, "complete")
@@ -611,6 +614,8 @@ class FieldStatusTests(unittest.TestCase):
             (dict(parent="gone", foreground=dict(name="codex")),
              "Can't tell which lead 1 helper belongs to (t2)"),
             (dict(parent="t1", foreground=dict(name="codex")), "Check 1 helper, state unclear (t2)"),
+            (dict(parent="t1", foreground=dict(name="node", argv=["node", "/bin/codex.js"])),
+             "Check 1 helper, state unclear (t2)"),
             (dict(parent="gone", status=dict(app="codex", state="working")),
              "Can't tell which lead 1 helper belongs to (t2)"),
         ):
