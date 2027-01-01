@@ -45,7 +45,7 @@ def settings() -> dict:
     cpu = data.get("cpu_percent")
     counts = [data[k] for k in ("slots", "agents") if k in data]
     if not counts or any(type(n) is not int or n < 1 for n in counts) or type(cpu) is not int or not 1 <= cpu <= 100:
-        raise ValueError(f"{path} needs whole numbers: slots or agents 1 or more, cpu_percent 1 to 100")
+        raise ValueError(f"{path} needs whole numbers: slots, agents or both (1 or more) and cpu_percent (1 to 100)")
     return data
 
 
@@ -150,7 +150,7 @@ def admit(queue: dict, entry: dict, limits: dict, line="waiting", observed=None)
     cpu, level = cpu_percent(queue), limits["cpu_percent"]
     if line == "starts":
         if waiting[0] != entry:
-            return f"a turn ({waiting.index(entry)} ahead)"
+            return f"in line ({waiting.index(entry)} ahead)"
         if observed is None:
             return "can't count working agents"
         busy = len(observed.union(item["key"] for item in queue["held"]))
@@ -164,7 +164,7 @@ def admit(queue: dict, entry: dict, limits: dict, line="waiting", observed=None)
         return "a CPU reading"
     if cpu >= level:
         if line == "starts":
-            return f"CPU {cpu:.0f}%, needs below {level}%"
+            return f"CPU {cpu:.0f}%, must be below {level}%"
         return f"CPU use to fall below {level}% (now {cpu:.0f}%)"
     waiting.pop(0)
     if line == "starts":

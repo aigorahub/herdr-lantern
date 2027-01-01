@@ -537,22 +537,37 @@ full path to your launcher:
 
 > Run builds, tests and linters as `lantern-app run -- <command>` with a long timeout because they may wait. Do not use it for servers or watchers.
 
-**Limit agent starts.** Add `"agents": 20` to the same file. Set either
-`agents` or `slots`, or both, to positive whole numbers. Keep `cpu_percent`
-between 1 and 100. A new desktop chat tells leads to prefix local starts and
-resumes with `lantern-app start --`. The tab opens immediately and waits
-until fewer than 20 agents are working or starting and CPU is below the
-limit. Field Status shows why and how many heavy slots are busy. Close a
-waiting tab to cancel. The legacy wrapper waits inside the start call.
+**Limit agent starts.** Lantern can make new agents on this machine wait while
+too many are working or the CPU is busy. To turn this on, add `agents` to the
+same `limits.json`. `cpu_percent` is required and `slots` is optional:
 
-Each start holds a place for 60 seconds, even if it fails. A working agent
-counts once, including helpers without tabs and agents on bridged or calling
-legacy servers. The caller is excluded, so a legacy start can exceed the
-limit by one. Switches bypass both checks and can also go one over.
+```json
+{"agents": 20, "cpu_percent": 50}
+```
 
-Desktop starts without the prefix, work sent to open agents, remote starts
-and automatic restores do not wait. Headless Codex jobs neither wait nor
-count. On Windows, usage and `reap` cannot identify agents behind the prefix.
+Then start a new desktop chat. It starts and resumes agents with
+`lantern-app start -- <command>`. Each tab opens at once, but its agent waits
+until fewer than 20 agents are working or starting and CPU use is below 50%.
+The tab and Field Status say why. Close the tab to cancel.
+
+In legacy plugin chats, `herdr agent start` through Lantern's wrapper waits
+without a new chat. To turn the limit off, remove `agents`, or delete the file
+if it has no `slots`. Waiting agents then start.
+
+Idle agents do not count. Each start holds a place for 60 seconds, even if it
+fails. Legacy agents count if they are open in the desktop app or on the
+server making the start.
+
+These do not wait:
+
+- desktop starts without `lantern-app start --`
+- work sent to open agents
+- remote starts, automatic restores and agent switches
+- headless Codex jobs, which do not count either
+
+The agent making a legacy start is not counted, so the total can go one over.
+Switches can also go over. On Windows, usage and `reap` cannot identify agents
+started with `lantern-app start --`.
 
 Register each new assignment with `field-status task <pane-id> <task-id>`. Run
 `field-status pending` to get JSON with the current task and token. Inspect the

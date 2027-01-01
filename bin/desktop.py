@@ -896,10 +896,9 @@ def chat() -> int | None:
     if machine_limit.settings_path().exists():
         path = str(launcher("lantern-app"))
         command = cmd_command_line([path]) if os.name == "nt" else shlex.quote(path)
-        prompt += ("Start or resume every local agent by putting "
-                   f"{json.dumps(desktop_launch('start', '--'))} before its argv in tab.new, space.new or hc run. "
-                   "Tell leads the same. A terminal showing `lantern: agent start waiting` starts by itself. "
-                   "Do not retry or message it.\n")
+        prompt += (f"Put {json.dumps(desktop_launch('start', '--'))} before the argv of every local agent "
+                   "you start or resume with tab.new, space.new or hc run. Tell leads the same. "
+                   "Leave a terminal showing `lantern: agent start waiting` alone. It starts by itself.\n")
         prompt += ("Tell every agent you brief to run builds, tests and linters as "
                    f"`{command} run -- <command>` with a long timeout because they may wait. "
                    "Do not use it for servers or watchers.\n")
