@@ -2078,6 +2078,13 @@ class MonitorTests(unittest.TestCase):
         run("note", "important", "clear", "review-k3x9")
         self.assertNotIn(message, run("refresh"))
 
+        run, change, _ = self.waiting_review()
+        run("note", "important", "set", "review-k3x9", "Keep this note")
+        change("finished", 1)
+        run("refresh")
+        self.assertEqual(status.notes(self.state)["important"]["review-k3x9"], "Keep this note")
+        self.assertFalse(status.acceptance_state(self.state)["reviews"])
+
     def test_changed_commit_requires_another_review(self):
         run, change, proposal = self.waiting_review()
         change("idle", 1)
@@ -2088,11 +2095,17 @@ class MonitorTests(unittest.TestCase):
                 error = run(*proposal, "--token", item["token"], "--commit", commit, code=1)
                 self.assertEqual(json.loads(run("pending", code=3))[0]["review"], item["review"])
                 self.assertIn("--commit", error)
-        error = run(*proposal, "--token", item["token"], "--commit", "b" * 40, code=1)
+        command = (*proposal, "--token", item["token"], "--commit", "b" * 40)
+        error = run(*command, code=1)
+        run(*command, code=1)
+        self.assertIn("pending", error)
         self.assertIn("Commit changed since this review. Review it again.", error)
         self.assertFalse(status.acceptance_state(self.state)["outcomes"])
         self.assertIn("  Changed since your review. Review it again.", run("refresh", code=3))
-        self.assertEqual(json.loads(run("pending", code=3))[0]["review"], {"recheck": True})
+        fresh, = json.loads(run("pending", code=3))
+        self.assertEqual(fresh["review"], {"recheck": True})
+        run(*proposal, "--token", fresh["token"], "--commit", "b" * 40)
+        self.assertEqual(status.acceptance_state(self.state)["outcomes"]["w3:p1"]["status"], "incomplete")
 
     def test_changed_run_requires_another_review(self):
         run, change, _ = self.waiting_review()
@@ -2106,6 +2119,9 @@ class MonitorTests(unittest.TestCase):
                 change(state, turn, address)
                 code = 0 if state == "working" else 3
                 self.assertIn("  Changed since your review. Review it again.", run("refresh", code=code))
+                if state == "blocked":
+                    change("idle", 1)
+                    self.assertEqual(json.loads(run("pending", code=3))[0]["review"], {"recheck": True})
                 with patch.object(subprocess, "run", self.registration):
                     run("task", "w3:p1", "k3x9")
                 self.assertFalse(status.acceptance_state(self.state)["reviews"])

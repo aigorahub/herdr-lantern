@@ -1157,18 +1157,27 @@ def live_field(state_dir: Path, binary: str, timeout: float, now: datetime) -> F
     home_pane_id = clean(read_json(state_dir / "views.json", {}).get("home_pane_id"))
     if previous.get("rows") != rows:
         write_json(path, {"schema": 1, "rows": rows})
+    reviews = data.get("reviews", {})
+    changed = False
     if world is not None:
-        for pane in data.get("reviews", {}).keys() - known:
+        for pane in reviews.keys() - known:
             task_id = data["tasks"][pane]["id"]
             key = f"review-{task_id}"
             notice = notes(state_dir, important_set=key)
-            notice["important"][key] = f"Agent closed before the review of {task_id} was recorded. Review it again."
+            notice["important"].setdefault(
+                key, f"Agent closed before the review of {task_id} was recorded. Review it again.")
             write_json(state_dir / "field-status-notes.json", notice)
-            del data["reviews"][pane]
-            write_json(state_dir / "field-status-outcomes.json", data)
+            del reviews[pane]
+            changed = True
     for row in rows:
         if review := saved_review(row, data):
             row["review"] = review
+            pane = row["pane_id"]
+            if review.get("recheck") and reviews[pane] != review:
+                reviews[pane] = review
+                changed = True
+    if changed:
+        write_json(state_dir / "field-status-outcomes.json", data)
     return Field(rows, agents, home_pane_id, home_terminal, world)
 
 
@@ -1544,9 +1553,10 @@ def main() -> int:
                     if not FULL_SHA.fullmatch(args.commit or ""):
                         raise ValueError("saved review requires --commit with the full SHA")
                     if args.commit != saved["commit"] and args.token == row["outcome_token"] and args.task == row["task"]:
-                        data["reviews"][args.pane] = {"recheck": True}
+                        data["tasks"][args.pane]["generation"] = uuid.uuid4().hex
                         write_json(path, data)
-                        raise ValueError("Commit changed since this review. Review it again.")
+                        raise ValueError("Commit changed since this review. Review it again. "
+                                         "Then read pending again for a fresh token.")
                 record_outcome(row, data, args.task, args.token,
                                args.status, args.evidence, args.summary)
                 data.get("reviews", {}).pop(args.pane, None)
