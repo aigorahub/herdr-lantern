@@ -72,7 +72,8 @@ fails, report it and start nothing. A local work key never starts work.
    `test:<command only>`.
    After an uncertain close retry only the identical keyed request or defer.
    Only after Kata accepts, use that exact proof for local `outcome --evidence`.
-   If a helper holds Complete after close, skip the step 7 note and retry Complete when it stops.
+   If a helper holds Complete after close, stop nothing, skip the step 7 note
+   and retry Complete when it stops.
    Lantern checks for a done close newer than registration and any previously
    accepted close for this issue on any pane. The issue must still carry
    the lantern-task label. The proof you give Lantern must exactly match one of

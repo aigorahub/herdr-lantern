@@ -1174,7 +1174,8 @@ def refresh_locked(state_dir: Path, binary: str, timeout: float, now: datetime, 
 def ancestors(address, terminals):
     visited = {address}
     parent = terminals[address].get("parent")
-    while isinstance(parent, str) and parent and "/" not in parent and parent not in visited:
+    while (isinstance(parent, str) and parent and parent not in visited
+           and ("/" not in parent or parent in terminals)):
         yield parent
         visited.add(parent)
         terminal = terminals.get(parent)
@@ -1194,11 +1195,10 @@ def effective_state(terminal):
 
 def attach_helpers(rows, world):
     agents = {row["terminal_id"]: row for row in rows if row["has_agent"]}
-    panes = {pane.get("terminal_id") for pane in world.view.get("panes", [])}
     programs = set.union(*AGENT_PROGRAMS.values())
     unlinked = []
     for address, terminal in world.terminals.items():
-        if "/" in address or terminal.get("state") != "live" or agents.get(address, {}).get("task"):
+        if terminal.get("state") != "live" or agents.get(address, {}).get("task"):
             continue
         state = effective_state(terminal)
         if not state:
@@ -1212,7 +1212,7 @@ def attach_helpers(rows, world):
         linked = False
         for parent in ancestors(address, world.terminals):
             if parent not in world.terminals:
-                if not linked and address not in panes:
+                if not linked and address not in agents:
                     unlinked.append(clean(address))
                 break
             if lead := agents.get(parent):

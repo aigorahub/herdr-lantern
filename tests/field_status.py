@@ -555,7 +555,7 @@ class FieldStatusTests(unittest.TestCase):
             rows = status.rows_for(*status.snapshot(str(desktop.READER), 2))
         self.assertEqual([(row["terminal_id"], row["agent"]) for row in rows], [("t1", "claude")])
 
-    def helper_review(self, helper):
+    def helper_review(self, helpers):
         import desktop
 
         root = tempfile.TemporaryDirectory()
@@ -568,7 +568,11 @@ class FieldStatusTests(unittest.TestCase):
                                    status=dict(app="codex", state="done" if n == "1" else "working"))
                      for n in ("1", "3", "4")}
         terminals["t4"]["parent"] = "t1"
-        terminals["t2"] = helper
+        for address, helper in helpers.items():
+            if address in terminals:
+                terminals[address].update(helper)
+            else:
+                terminals[address] = helper
         status.write_json(state / "field-status-outcomes.json",
                           dict(tasks={"p1": dict(id="lead"), "p4": dict(id="other")}, outcomes={}))
 
@@ -591,7 +595,7 @@ class FieldStatusTests(unittest.TestCase):
                 reviewer = dict(state="live", parent="t1", status=reported)
                 if reported is None:  # A child record blocks before the root session first reports.
                     reviewer.update(records=dict(bad="x", trust=dict(state="blocked")), foreground=dict(name="codex"))
-                run = self.helper_review(reviewer)
+                run = self.helper_review({"t2": reviewer})
                 item, = json.loads(run("pending", code=3)[0])
                 args = ("outcome", "p1", "--task", "lead", "--token", item["token"],
                         "--summary", "Reviewed", "--evidence", "Tests passed", "--status")
@@ -608,17 +612,28 @@ class FieldStatusTests(unittest.TestCase):
                     reviewer["status"] = working
                     run(*args, "incomplete")
 
+        run = self.helper_review({
+            "box/t2": dict(state="live", parent="box/t5", status=working),
+            "box/t5": dict(state="live", parent="t1", status=dict(state="idle")),
+        })
+        item, = json.loads(run("pending", code=3)[0])
+        _, err = run("outcome", "p1", "--task", "lead", "--token", item["token"], "--summary", "Reviewed",
+                     "--evidence", "Tests passed", "--status", "complete", code=1)
+        self.assertIn("1 helper still working or waiting (box/t2)", err)
+
     def test_unclear_helpers_warn_without_holding_complete(self):
-        for helper, warning in (
-            (dict(parent="gone", foreground=dict(name="codex")),
+        for address, helper, warning in (
+            ("t3", dict(parent="gone", status=dict(state="working")),
+             "Can't tell which lead 1 helper belongs to (t3)"),
+            ("t2", dict(parent="gone", foreground=dict(name="codex")),
              "Can't tell which lead 1 helper belongs to (t2)"),
-            (dict(parent="t1", foreground=dict(name="node", argv=["node", "/bin/codex.js"])),
+            ("t2", dict(parent="t1", foreground=dict(name="node", argv=["node", "/bin/codex.js"])),
              "Check 1 helper, state unclear (t2)"),
-            (dict(parent="gone", status=dict(app="codex", state="working")),
+            ("t2", dict(parent="gone", status=dict(app="codex", state="working")),
              "Can't tell which lead 1 helper belongs to (t2)"),
         ):
-            with self.subTest(helper=helper):
-                run = self.helper_review(dict(helper, state="live"))
+            with self.subTest(address=address, helper=helper):
+                run = self.helper_review({address: dict(helper, state="live")})
                 output, err = run("pending", code=3)
                 item, = json.loads(output)
                 if helper["parent"] == "gone":
