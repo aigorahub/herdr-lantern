@@ -54,16 +54,15 @@ fails, report it and start nothing. A local work key never starts work.
    retrying. At each review run `kata meta set <ref> work.attention_msg
    "<what remains>"` and set `work.attention` to `ok` while work can continue,
    `stuck` when something other than the user blocks it, or `needs-human`
-   when the user must act. When a PR opens, use `kata meta set <ref>
-   work.pr_url <url>`. Before replacing a URL, run `kata meta unset <ref>
-   work.pr_state`.
+   when the user must act.
    For small steps in one issue use `kata checklist add <ref> "<step>"` and
    `kata checklist done <ref> <item-id>` if `kata checklist --help` works.
    Otherwise name the next steps in what remains. A step that needs its own
    agent, claim or evidence is a child issue.
-6. For an open PR add `kata label add <ref> needs-review`, set what remains
-   to "PR open, awaiting merge" and record incomplete. Keep the turn token
-   for later review. Only Complete closes an assignment issue. After verification run
+6. When a PR opens, run `"$LANTERN_DESKTOP_COMMAND" kata pr-open <ref> <url>`.
+   Add `--replace` only if the user asks to change the link. Run it again for
+   any step left, after the agent stops if it is still working. Once stopped,
+   first keep the turn token from `pending` for later review. Only Complete closes an assignment issue. After verification run
    `kata close <ref> --done -m "<change and verification, 40+ characters>"
    --if-match <revision> --idempotency-key <ref>-done --evidence "<proof>"`.
    Choose one safe string from `commit:<sha>`, `pr:<merged URL>` or

@@ -4,6 +4,13 @@ All notable changes to Lantern, by Elves are documented here.
 
 ## [Unreleased]
 
+### Added
+
+- `lantern-app kata pr-open REF URL` records an open GitHub PR on an assignment
+  this chat registered and claimed. It saves the link, the next step, the
+  `needs-review` label and, once the agent stops, an incomplete review. Running
+  it again does only what is left. `--replace` changes an existing link (#225).
+
 ## [0.24.0] - 2026-12-30
 
 ### Added
