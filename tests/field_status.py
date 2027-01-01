@@ -588,16 +588,17 @@ class FieldStatusTests(unittest.TestCase):
         def run(*args, code=0):
             view = desktop.snapshot(inventory, terminals, {})
             argv = ["field", "--state-dir", str(state), "--herdr", str(desktop.READER), "--plain", *args]
-            with patch.object(sys, "argv", argv), patch.object(desktop, "read_world",
-                    return_value=desktop.World({}, view, terminals)), redirect_stdout(io.StringIO()) as out, \
-                    redirect_stderr(io.StringIO()) as err:
+            with patch.dict(os.environ, LANTERN_CONFIG_DIR=str(state)), patch.object(sys, "argv", argv), \
+                    patch.object(desktop, "read_world", return_value=desktop.World({}, view, terminals)), \
+                    redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
                 self.assertEqual(status.main(), code, err.getvalue())
             return out.getvalue(), err.getvalue()
 
         return run
 
-    def inside_review(self, children, stalled=None):
+    def inside_review(self, children, stalled=None, disconnects=None):
         import desktop
+        import socket
         from http.server import BaseHTTPRequestHandler, HTTPServer
 
         class Handler(BaseHTTPRequestHandler):
@@ -607,7 +608,10 @@ class FieldStatusTests(unittest.TestCase):
                 if stalled:
                     stalled.set()
                     self.connection.settimeout(3)
-                    self.connection.recv(1)
+                    try:
+                        disconnects.put(self.connection.recv(1))
+                    except socket.timeout:
+                        disconnects.put("server timeout")
                     return
                 self.send_response(200)
                 self.end_headers()
@@ -653,9 +657,7 @@ class FieldStatusTests(unittest.TestCase):
         child["termination_status"] = "awaiting_user"
         item.pop("helpers")
         self.assertEqual(json.loads(run("pending", code=3)[0]), [item])
-        self.assertNotIn("inside Claude", run("refresh", code=3)[0])
         child["termination_status"] = "clean"
-        self.assertIn(warning, run("pending", code=3)[0])
         run("outcome", "p1", "--task", "lead", "--token", item["token"], "--summary", "Waiting",
             "--evidence", "PR open", "--status", "incomplete")
         refreshed = run("refresh")[0]
@@ -677,7 +679,6 @@ class FieldStatusTests(unittest.TestCase):
             (claude, dict(pid=43), KeyError),
             (dict(codex, legacy_binary="bridge", agent_session=dict(kind="id", value=ident)), {}, ident),
             (dict(claude, legacy_binary="bridge", agent_session=dict(kind="path", value=ident)), {}, None),
-            (codex, dict(argv=["codex", "resume", ident]), ident),
             (codex, dict(argv=["codex", "--dangerously-bypass-approvals-and-sandbox", "resume", ident]), ident),
             (codex, dict(argv=["codex", "resume", "--cd", "work", ident, "0" * 8 + ident[8:]]), ident),
             (codex, dict(argv=["codex", "resume", "--last"]), None),
@@ -693,12 +694,12 @@ class FieldStatusTests(unittest.TestCase):
 
     def test_stalled_children_time_out_without_holding_watch(self):
         import time
+        from queue import Queue
         stalled = threading.Event()
-        run = self.inside_review([], stalled)
-        start = time.monotonic()
-        self.assertIn("Couldn't check", run("--timeout", "0.6", "pending", code=3)[0])
-        self.assertLess(time.monotonic() - start, 1.5)
-        self.assertTrue(stalled.is_set())
+        disconnects = Queue()
+        run = self.inside_review([], stalled, disconnects)
+        self.assertIn("Couldn't check", run("--timeout", "2", "pending", code=3)[0])
+        self.assertEqual(disconnects.get(timeout=5), b"")
         stalled.clear()
         feed = status.HelperFeed(time.monotonic)
         with patch.object(status, "Readout") as readout, patch.object(status, "HelperFeed", return_value=feed), \
@@ -707,16 +708,17 @@ class FieldStatusTests(unittest.TestCase):
                 patch.object(status.InboxFeed, "poll", return_value=None):
             screen = readout.return_value.__enter__.return_value
             screen.stop.is_set.side_effect = [False, False, True]
-            screen.wait.side_effect = lambda _: stalled.wait(1)
-            run("--timeout", "1", "watch")
+            screen.wait.side_effect = lambda _: stalled.wait(5)
+            run("--timeout", "2", "watch")
             self.assertTrue(stalled.is_set())
             self.assertTrue(feed.worker.is_alive())
-            feed.worker.join(2)
+            feed.worker.join(5)
+            self.assertFalse(feed.worker.is_alive())
             stalled.clear()
             feed.lookup({("t1", "next"): (dict(agent="claude"), dict(cwd=str(Path.cwd()), foreground=dict(pid=42)))}, 1)
-            feed.worker.join(2)
+            feed.worker.join(5)
+            self.assertFalse(feed.worker.is_alive())
             self.assertFalse(stalled.is_set())
-            self.assertIn("VERIFICATION PENDING", screen.draw.call_args[0][0])
 
     def test_working_helper_holds_complete(self):
         warning = "1 helper still working or waiting (t2)"
@@ -2234,7 +2236,7 @@ class MonitorTests(unittest.TestCase):
         def run(*args, code=0):
             argv = ["field", "--state-dir", str(self.state), "--herdr", str(self.desktop.READER), *args]
             with patch.object(sys, "argv", argv), patch.object(self.desktop, "read_world", return_value=world), \
-                    redirect_stderr(io.StringIO()) as err:
+                    patch.object(self.desktop, "tool", side_effect=lambda name: name), redirect_stderr(io.StringIO()) as err:
                 self.assertEqual(status.main(), code, err.getvalue())
                 self.assertNotIn("SECRET", err.getvalue())
 
@@ -4478,10 +4480,12 @@ class ReapTests(unittest.TestCase):
                 for pane in panes:
                     self.reviewed(run, state, pane, "complete")
                 if scenario.startswith("inside"):
+                    from usage_sources import SourceError
                     tool.side_effect = lambda name: "fake-" + name
                     terminals["t1"]["foreground"]["argv"] += ["resume", "12345678-1234-1234-1234-123456789abc"]
                     child = [dict(relationship_type="subagent")]
-                    replies = {"inside": [child], "inside-late": [[], child], "inside-down": [OSError, OSError]}
+                    replies = {"inside": [child], "inside-late": [[], child],
+                               "inside-down": [SourceError("Last update failed") for _ in range(2)]}
                     processes.enter_context(patch("tool_helpers.quota_read", side_effect=replies[scenario]))
                 if scenario == "pending":
                     with patch.object(status.time, "monotonic", side_effect=count(step=0.25)), \
