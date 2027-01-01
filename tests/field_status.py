@@ -654,8 +654,11 @@ class FieldStatusTests(unittest.TestCase):
         refreshed = run("refresh")[0]
         self.assertIn("NOT COMPLETE", refreshed)
         self.assertIn(warning, " ".join(refreshed.split()))
-        run("outcome", "p1", "--task", "lead", "--token", item["token"], "--summary", "Reviewed",
-            "--evidence", "Tests passed", "--status", "complete")
+        with self.subTest("pending skips incomplete leads"), patch("desktop.run", side_effect=AssertionError):
+            run("pending")
+        _, err = run("outcome", "p1", "--task", "lead", "--token", item["token"], "--summary", "Reviewed",
+                     "--evidence", "Tests passed", "--status", "complete")
+        self.assertIn(warning, err)
 
     def test_parent_session_requires_exact_pid_bridge_or_resume_id(self):
         import tool_helpers
@@ -668,13 +671,14 @@ class FieldStatusTests(unittest.TestCase):
             (dict(codex, legacy_binary="bridge", agent_session=dict(kind="id", value=ident)), {}, ident),
             (dict(claude, legacy_binary="bridge", agent_session=dict(kind="path", value=ident)), {}, None),
             (codex, dict(argv=["codex", "resume", ident]), ident),
+            (codex, dict(argv=["codex", "--dangerously-bypass-approvals-and-sandbox", "resume", ident]), ident),
             (codex, dict(argv=["codex", "resume", "--last"]), None),
             (codex, dict(argv=["codex", "please resume " + ident]), None),
         ):
             terminal = dict(cwd=str(Path.cwd()), foreground=process)
             with self.subTest(agent=agent, process=process):
                 self.assertEqual(tool_helpers.parent_session(agent, terminal,
-                                 lambda: [dict(pid=42, sessionId=ident)]), expected)
+                                 lambda: [dict(sessionId="offline"), dict(pid=42, sessionId=ident)]), expected)
 
     def test_stalled_children_time_out_without_holding_watch(self):
         import time
@@ -697,6 +701,10 @@ class FieldStatusTests(unittest.TestCase):
             self.assertTrue(stalled.is_set())
             self.assertTrue(feed.worker.is_alive())
             feed.worker.join(2)
+            stalled.clear()
+            feed.lookup({("t1", "next"): (dict(agent="claude"), dict(cwd=str(Path.cwd()), foreground=dict(pid=42)))}, 1)
+            feed.worker.join(2)
+            self.assertFalse(stalled.is_set())
             self.assertIn("VERIFICATION PENDING", screen.draw.call_args[0][0])
 
     def test_working_helper_holds_complete(self):
@@ -1973,7 +1981,6 @@ class MonitorTests(unittest.TestCase):
             if not enabled:
                 self.config.write_text('HELPER_KATA_PROJECT="sample"\n')
             with patch.object(sys, "argv", argv), patch.object(self.desktop, "read_world", return_value=world), \
-                    patch.object(self.desktop, "tool", side_effect=lambda name: name), \
                     patch.object(status, "kata_schedules", side_effect=AssertionError("unexpected schedule read")), \
                     redirect_stdout(io.StringIO()) as output:
                 self.assertEqual(status.main(), 3)

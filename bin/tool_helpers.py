@@ -18,16 +18,17 @@ def parent_session(agent, terminal, claude_sessions):
         return session.get("value") if session.get("kind") == "id" else None
     process = desktop.native_process(terminal)
     if agent["agent"] == "claude" and (pid := process.get("pid")):
-        return next((s["sessionId"] for s in claude_sessions() if s["pid"] == pid), None)
+        return next((s["sessionId"] for s in claude_sessions() if s.get("pid") == pid), None)
     if agent["agent"] == "codex":
         argv = process.get("argv") or []
         launcher = field.is_codex_launcher(argv)
         if not argv or not launcher and field.executable(argv[0]) != "codex":
             return None
         args = argv[2:] if launcher else argv[1:]
-        if len(args) >= 2 and args[0] == "resume" and re.fullmatch(
-                r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", args[1]):
-            return args[1]
+        if "resume" in args[:-1]:
+            session = args[args.index("resume") + 1]
+            if re.fullmatch(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", session):
+                return session
 
 
 def activity(parent, tool, program, deadline):

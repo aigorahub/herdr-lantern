@@ -1157,8 +1157,6 @@ def live_field(state_dir: Path, binary: str, timeout: float, now: datetime) -> F
 class HelperFeed(MinuteFeed):
     def lookup(self, leads, timeout):
         if self.worker is None or not self.worker.is_alive():
-            if self.worker is None or leads.keys() != self.leads.keys():
-                self.next_read = 0
             self.leads, self.timeout = leads, timeout
         return self.poll() or {}
 
@@ -1168,13 +1166,13 @@ class HelperFeed(MinuteFeed):
         self.next_read = self.now() + 60
 
 
-def attach_tool_helpers(field, timeout, feed=None):
+def attach_tool_helpers(field, timeout, feed=None, sections=REVIEW_SECTIONS):
     if not field.world:
         return
     agents = {a.get("terminal_id"): a for a in field.agents if a.get("agent") in ("claude", "codex")}
     leads = {(address, row["outcome_token"]): (agents[address], field.world.terminals[address])
              for row in field.rows if row.get("task") and (address := row["terminal_id"]) in agents
-             and address in field.world.terminals and section_for(row, {}, field.home_pane_id) in REVIEW_SECTIONS}
+             and address in field.world.terminals and section_for(row, {}, field.home_pane_id) in sections}
     if not leads:
         return
     import tool_helpers
@@ -1608,15 +1606,22 @@ def main() -> int:
                 record_outcome(find_agent(rows, args.pane), data, args.task, args.token,
                                args.status, args.evidence, args.summary)
 
-            if args.command == "pending":
+            completing = args.command == "outcome" and args.status == "complete"
+            if args.command == "pending" or completing:
                 with state_lock(state_dir):
                     live = live_field(state_dir, binary, args.timeout, datetime.now(timezone.utc))
-                attach_tool_helpers(live, args.timeout)
+            if args.command == "pending":
+                attach_tool_helpers(live, args.timeout, sections=("VERIFICATION PENDING",))
                 pending = pending_rows(live.rows, live.home_pane_id)
                 if pending and live.unlinked:
                     print(unlinked_warning(live.unlinked), file=sys.stderr)
                 print(json.dumps(pending, sort_keys=True))
                 return 3 if pending else 0
+            if completing:
+                row = find_agent(live.rows, args.pane)
+                attach_tool_helpers(live._replace(rows=[row]), args.timeout)
+                if detail := row.get("tool_helpers"):
+                    print(detail, file=sys.stderr)
 
             path = state_dir / "field-status-outcomes.json"
             project = ""

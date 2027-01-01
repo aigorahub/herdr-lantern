@@ -140,9 +140,10 @@ their stopped lead using hc parent links. A helper that is working or
 waiting for input holds Complete until it stops. Check helpers with unclear
 status or missing parents before closing the assignment.
 
-With local AgentsView running, both views also flag direct helpers with no
-recorded finish and show their latest activity. Check these before closing.
-They cannot hold Complete because a crashed helper can look the same.
+Both views flag direct helpers with no recorded finish and show their latest
+activity. AgentsView must be reachable on this machine without sign-in or
+the line says it couldn't check. Complete checks again, but these helpers
+never hold Complete.
 This covers Claude leads matched by process ID, Codex resumed by UUID and
 bridged Claude or Codex leads with a session ID. Fresh Codex sessions and
 other tools aren't covered. Field Status updates this check once a minute.
