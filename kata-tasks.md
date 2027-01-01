@@ -111,6 +111,11 @@ expired without hand-off". Then the user's request to resume is the answer.
 Use the goal, checklist, children and PR to find what remains, and set
 `work.attention` and what remains again after the claim.
 
+After a reviewed PR merges, seat no agent and don't register again, which cancels
+the review. Check the PR and the review in `pending --include-incomplete`. If the
+user asks, claim and do step 6. If closed as done, only record complete with the
+listed token and Kata's exact proof. If unlisted, the turn changed: review again.
+
 ## Kata inbox
 
 Never clear a request on view or when clearing a local note. Only answer

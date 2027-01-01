@@ -532,6 +532,10 @@ and status timestamp. Sources with no sequence or session/terminal identity can
 still display status, but cannot receive an accepted outcome. Lantern keeps the
 Herdr 0.7.5 minimum.
 
+`field-status pending --include-incomplete` also lists stopped agents whose
+current review is `incomplete`, with that review and the token to finish it
+after a restart. It returns exit code 3 when it lists anything and 0 otherwise.
+
 Plan Usage includes plans with an open agent tab anywhere on this Herdr
 server. Idle and Done tabs count. Tabs hidden from Field Status still count.
 The configured Fugu plan also stays visible after a short review command ends.
