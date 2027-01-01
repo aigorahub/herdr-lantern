@@ -1,4 +1,4 @@
-"""Check the pull requests linked from an assignment's direct children."""
+"""Check the pull requests linked from an assignment and its direct children."""
 import json
 import re
 import subprocess
@@ -61,14 +61,15 @@ def check(conf, state, ref, apply):
         if not isinstance(children, list) or not all(isinstance(child, dict) for child in children):
             raise ValueError("Kata sent an invalid list of child issues")
         local = [child for child in children if child.get("project_uid") == binding]
-        return kata, reply["issue"]["uid"], issues_by_uid({"issues": local}, kata), len(children) - len(local)
+        issues = issues_by_uid({"issues": [reply["issue"], *local]}, kata)
+        return kata, reply["issue"]["uid"], issues, len(children) - len(local)
 
     _, parent, children, foreign = assignment()
     groups = {}
     for uid, child in children.items():
         url = work_metadata(child)[0].get("work.pr_url")
-        if isinstance(url, str) and url:
-            groups.setdefault(url, []).append(uid)
+        if url is not None:
+            groups.setdefault(str(url), []).append(uid)
     verified, errors = {}, {}
     for url in groups:
         try:
@@ -88,11 +89,12 @@ def check(conf, state, ref, apply):
         issues = []
         for uid in uids:
             child = latest.get(uid)
-            if not child or work_metadata(child)[0].get("work.pr_url") != url:
+            if not child or str(work_metadata(child)[0].get("work.pr_url")) != url:
                 skipped.append(children[uid]["short_id"])
             else:
                 issues.append(child)
         if not issues:
+            verified.pop(url, None)
             continue
         refs = ", ".join(child["short_id"] for child in issues)
         states = [work_metadata(child)[0].get("work.pr_state") for child in issues]
@@ -112,7 +114,7 @@ def check(conf, state, ref, apply):
                 if not apply:
                     stale.append(short)
                     continue
-                revision = child.get("revision")
+                revision = children[child["uid"]].get("revision")
                 if type(revision) is not int or revision < 1 or not re.fullmatch(r"[a-z0-9]{4,}", short):
                     failed.append(short)
                     continue

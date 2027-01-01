@@ -1139,6 +1139,7 @@ class DesktopTests(unittest.TestCase):
         children = {ref: {"uid": "id-" + ref, "short_id": ref, "title": ref, "project_uid": "p", "revision": 3,
                           "metadata": {"work.pr_url": url, "work.pr_state": "open"}}
                     for ref, url in links.items()}
+        parent = children.pop("ab12", {"uid": "parent", "short_id": "ab12", "title": "assignment", "project_uid": "p"})
         prs = {url: {"url": url, "state": "OPEN", "isDraft": False, "headRefOid": "a" * 40} for url in links.values()}
         lookups, writes = [], []
 
@@ -1156,8 +1157,8 @@ class DesktopTests(unittest.TestCase):
             self.assertEqual(argv[0], "kata")
             if argv[1:3] == ["--project=acme", "meta"]:
                 writes.append(argv[2:])
-                child = children[argv[4]]
-                if argv[4] == "race":
+                child = parent if argv[4] == "ab12" else children[argv[4]]
+                if argv[7:9] != ["--if-match", str(child["revision"])]:
                     return subprocess.CompletedProcess(argv, 1, "", '{"error":{"code":"revision_conflict"}}')
                 child["metadata"]["work.pr_state"] = argv[6]
                 reply = {"issue": child, "changed": True}
@@ -1165,8 +1166,7 @@ class DesktopTests(unittest.TestCase):
                 reply = {
                     "health --json": {"ok": True, "selected": {"kind": "local", "state": "ready"}},
                     "projects show --json -- acme": {"project": {"name": "acme", "uid": "p", "active": True}},
-                    "--project=acme show ab12 --json": {"issue": {"uid": "parent", "short_id": "ab12"},
-                                                          "children": list(children.values())},
+                    "--project=acme show ab12 --json": {"issue": parent, "children": list(children.values())},
                 }[" ".join(argv[1:])]
             return subprocess.CompletedProcess(argv, 0, json.dumps(dict(reply, kata_api_version=1)))
 
@@ -1178,13 +1178,15 @@ class DesktopTests(unittest.TestCase):
 
     def test_kata_pr_check_shared_reopened_and_replaced_links(self):
         one, two, three = [f"https://github.com/acme/app/pull/{n}" for n in range(1, 4)]
-        with self.pr_checks({"cd34": one, "ef56": one, "gh78": two, "jk90": three, "away": one}) as fixture:
+        links = {"ab12": one, "cd34": one, "ef56": one, "gh78": two, "jk90": three, "away": one}
+        with self.pr_checks(links) as fixture:
             children, prs, lookups, writes, _ = fixture
             children["away"]["project_uid"] = "other"
             children["gh78"]["metadata"]["work.pr_state"] = "closed"
             prs[two]["state"] = "CLOSED"
             prs[one]["isDraft"] = True
             first = self.kata("pr-check", "ab12")
+            self.assertIn("ab12, cd34, ef56", first)
             self.assertIn("first check: open, draft", first)
             self.assertIn("another Kata project", first)
             self.assertCountEqual(lookups, [one, two, three])
@@ -1192,22 +1194,31 @@ class DesktopTests(unittest.TestCase):
             def replace_link():
                 children["jk90"]["metadata"]["work.pr_url"] = one
                 children["gh78"]["revision"] = 7
-                return {"url": three, "state": "MERGED", "isDraft": False, "headRefOid": "b" * 40}
+                children["gh78"]["metadata"]["work.pr_state"] = "merged"
+                return updated
 
             prs[one].update(headRefOid="c" * 40, isDraft=False)
             prs[two]["state"] = "OPEN"
+            updated = dict(prs[three], headRefOid="b" * 40)
             prs[three] = replace_link
             output = self.kata("pr-check", "ab12", "--apply")
             for part in ("cd34, ef56", "new commit, ready for review", "reopened", "skipped: jk90"):
                 self.assertIn(part, output)
+            self.assertEqual(children["gh78"]["metadata"]["work.pr_state"], "merged")
+            children["jk90"]["metadata"]["work.pr_url"] = three
+            prs[three] = updated
+            restored = self.kata("pr-check", "ab12")
+            self.assertIn("1 new commit, 2 unchanged", restored)
+            prs[two]["state"] = "MERGED"
             self.assertIn("2 unchanged", self.kata("pr-check", "ab12", "--apply"))
-            self.assertEqual(writes, [["meta", "set", "gh78", "work.pr_state", "open", "--if-match", "7", "--json"]])
+            self.assertEqual(writes, [["meta", "set", "gh78", "work.pr_state", "open", "--if-match", "3", "--json"]])
 
     def test_kata_pr_check_unavailable_and_conflicting_updates(self):
         fail, wrong, race, good = [f"https://github.com/acme/app/pull/{n}" for n in range(1, 5)]
         bad = "https://example.org/acme/app/pull/5"
-        with self.pr_checks({"fail": fail, "swap": wrong, "host": bad, "race": race, "good": good}) as fixture:
-            _, prs, lookups, writes, cache = fixture
+        links = {"fail": fail, "swap": wrong, "host": bad, "race": race, "good": good, "none": ""}
+        with self.pr_checks(links) as fixture:
+            children, prs, lookups, writes, cache = fixture
             for pr in prs.values():
                 pr["state"] = "MERGED"
             preview = self.kata("pr-check", "ab12")
@@ -1215,10 +1226,18 @@ class DesktopTests(unittest.TestCase):
             self.assertFalse(writes)
             before = desktop.read_state(cache)
             self.assertEqual(set(before), {fail, wrong, race, good})
+
+            def conflict():
+                children["race"]["revision"] += 1
+                return before_race
+
+            before_race = prs[race]
+            prs[race] = conflict
             prs[fail] = None
             prs[wrong].update(url=good, state="OPEN")
             output = self.kata("pr-check", "ab12", "--apply")
-            self.assertEqual(output.count("not verified"), 3)
+            self.assertIn("none  none · unavailable", output)
+            self.assertEqual(output.count("not verified"), 4)
             self.assertIn("2 unchanged", output)
             self.assertNotIn(bad, lookups)
             self.assertEqual(before, desktop.read_state(cache))
