@@ -31,7 +31,7 @@ def settings() -> dict:
         return {}
     slots, cpu = data.get("slots"), data.get("cpu_percent")
     if type(slots) is not int or slots < 1 or type(cpu) is not int or not 1 <= cpu <= 100:
-        raise ValueError(f"{path} requires integers slots >= 1 and cpu_percent from 1 to 100")
+        raise ValueError(f"{path} needs whole numbers: slots 1 or more, cpu_percent 1 to 100")
     return data
 
 
@@ -106,11 +106,11 @@ def admit(queue: dict, entry: dict, limits: dict) -> str:
     cpu = cpu_percent(queue)
     slots, level = limits["slots"], limits["cpu_percent"]
     if waiting[0] != entry or len(running) >= slots:
-        return f"a slot ({len(running)} of {slots} busy, {waiting.index(entry)} ahead)"
+        return f"a turn ({len(running)} of {slots} slots busy, {waiting.index(entry)} ahead)"
     if cpu is None:
         return "a CPU reading"
     if cpu >= level:
-        return f"CPU to fall below {level}% (now {cpu:.0f}%)"
+        return f"CPU use to fall below {level}% (now {cpu:.0f}%)"
     waiting.pop(0)
     running.append(entry)
     return ""

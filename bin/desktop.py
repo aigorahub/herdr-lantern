@@ -893,8 +893,8 @@ def chat() -> int | None:
     prompt += "\n" + (ROOT / "manager-duty.md").read_text(encoding="utf-8") + "\n"
     if machine_limit.settings_path().exists():
         prompt += ("Tell every agent you brief to run builds, tests and linters as "
-                   f"`{launcher('lantern-app')} run -- <command>` with a long timeout because it may queue. "
-                   "Not for servers or watchers.\n")
+                   f"`{launcher('lantern-app')} run -- <command>` with a long timeout because they may wait. "
+                   "Do not use it for servers or watchers.\n")
     if mode:
         target = binding["target"]
         os.environ["KATA_CLOSE_TRANSCRIPT_ENABLED"] = "false"

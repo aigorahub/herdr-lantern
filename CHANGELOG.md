@@ -6,8 +6,8 @@ All notable changes to Lantern, by Elves are documented here.
 
 ### Added
 
-- `lantern-app run -- <command>` can queue builds, tests and linters across
-  workspaces using a slot count and CPU threshold in `limits.json`. Off by default.
+- `lantern-app run -- <command>` can queue one user account's builds, tests and
+  linters by the slot count and CPU limit in `limits.json`. Off by default.
 
 ## [0.24.0] - 2026-12-30
 
