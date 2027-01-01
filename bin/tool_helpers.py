@@ -18,30 +18,29 @@ def parent_session(agent, terminal, claude_sessions):
         return session.get("value") if session.get("kind") == "id" else None
     process = desktop.native_process(terminal)
     if agent["agent"] == "claude" and (pid := process.get("pid")):
+        # An unlisted process raises, so the lead reads "Couldn't check" instead of clear.
         return {s.get("pid"): s for s in claude_sessions()}[pid]["sessionId"]
     if agent["agent"] == "codex":
-        argv = process.get("argv") or []
-        launcher = field.is_codex_launcher(argv)
-        if not argv or not launcher and field.executable(argv[0]) != "codex":
-            return None
-        args = argv[2:] if launcher else argv[1:]
+        args = process.get("argv") or []
         if "resume" in args:
             uuid = r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}"
             return next((arg for arg in args[args.index("resume") + 1:] if re.fullmatch(uuid, arg)), None)
 
 
 def activity(parent, tool, program, deadline):
-    if time.monotonic() >= deadline or not isinstance(parent, str) or parent.startswith("-"):
+    if time.monotonic() >= deadline:
         raise ValueError
     command = [program, "session", "get", parent, "--local", "--json"]
     reply = json.loads(desktop.run(command, deadline - time.monotonic(), env=dict(os.environ, AGENTSVIEW_NO_DAEMON="1")))
-    base, marker, _ = reply["web_url"].rpartition("/sessions/")
-    if reply["id"] != parent or not marker or not re.fullmatch(
+    # No command lists one parent's children with their state, so find the server and ask it.
+    base = reply["web_url"].rpartition("/sessions/")[0]
+    if reply["id"] != parent or not re.fullmatch(
             r"https?://(?:127[.]0[.]0[.]1|localhost|\[::1\])(?::[0-9]+)?(?:/[^?#]*)?", base):
         raise ValueError
     children = quota_read(f"{base}/api/v1/sessions/{quote(parent, safe='')}/children", {}, deadline, threading.Event())
     if not isinstance(children, list):
         raise ValueError
+    # Only awaiting_user proves a finished turn. A running helper can also read "clean".
     pending = [c for c in children if c["relationship_type"] == "subagent"
                and c.get("termination_status") != "awaiting_user"]
     if pending:
@@ -51,20 +50,19 @@ def activity(parent, tool, program, deadline):
 
 
 def read(leads, timeout):
+    """One line per lead that needs a check. A lead with no line is clear or its session is unknown."""
     deadline = time.monotonic() + timeout
     program = desktop.tool("agentsview")
-    if program == "agentsview":
+    if program == "agentsview":  # Not installed, and it's optional.
         return {}
-    sessions = ...
+    sessions = None
 
     def claude_sessions():
         nonlocal sessions
-        if sessions is ... and time.monotonic() < deadline:
-            sessions = None  # A failed lookup also consumes the one call for this refresh.
+        if sessions is None:
+            sessions = ()  # After a failed call, other leads don't try again.
             command = [desktop.tool("claude"), "agents", "--json"]
             sessions = json.loads(desktop.run(command, deadline - time.monotonic()))
-        if not isinstance(sessions, list):
-            raise ValueError
         return sessions
 
     results = {}

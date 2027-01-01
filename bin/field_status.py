@@ -1179,6 +1179,7 @@ def attach_tool_helpers(field, timeout, feed=None, sections=REVIEW_SECTIONS):
     details = feed.lookup(leads, timeout) if feed else tool_helpers.read(leads, timeout)
     for row in field.rows:
         if detail := details.get((row["terminal_id"], row["outcome_token"])):
+            # Cleanup skips a lead with an unfinished helper, but a failed check is only a hint.
             if "DONE" in sections and detail.startswith("Couldn't check"):
                 row["helper_hint"] = f": {detail}"
             else:
@@ -1493,6 +1494,7 @@ def reap(state_dir: Path, binary: str, timeout: float, panes: list[str], yes: bo
         elif not yes or (requested and pane not in requested):
             print(f"would close {label}{row.get('helper_hint', '')}{checkout_hint(row['cwd'], timeout, hints)}")
         else:
+            # The first read shares one deadline, which can run out before it reaches this lead.
             attach_tool_helpers(field._replace(rows=[row]), timeout, sections=("DONE",))
             with state_lock(state_dir):
                 try:
