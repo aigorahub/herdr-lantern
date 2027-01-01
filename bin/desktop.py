@@ -107,12 +107,12 @@ def decode_setting(value: bytes) -> str:
         return value.decode(locale.getpreferredencoding(False))
 
 
-def run(argv: list[str], timeout: float = 15, *, config_output=False, env=None) -> str:
+def run(argv: list[str], timeout: float = 15, *, config_output=False, **options) -> str:
     protocol = argv[0] in (APP, HC) or argv[1:] == ["api", "snapshot"] or argv[1:3] == ["get", "--json"]
     protocol = protocol or argv[1:] == ["agents", "--json"] or argv[1:3] == ["session", "get"]
     encoding = "utf-8" if protocol and not config_output else None
     result = subprocess.run(native_command(argv), capture_output=True, text=not config_output, encoding=encoding,
-                            timeout=timeout, check=False, env=env)
+                            timeout=timeout, check=False, **options)
     output = (result.stderr or result.stdout) if result.returncode else result.stdout
     if config_output:
         output = "\0".join(map(decode_setting, output.split(b"\0")))
