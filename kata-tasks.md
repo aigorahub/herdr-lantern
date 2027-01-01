@@ -122,7 +122,7 @@ roadmap and slice number. A source issue, even shared or closed, proves nothing.
 
 - Kata: page `kata list --status all --sort created --json` with `--cursor
   <next_cursor>` to the end for the roadmap parent's children. An open child in
-  `kata ready --unowned --json` is eligible only without a live agent on its
+  `kata ready --unowned --sort priority --json` is eligible only without a live agent on its
   registered pane, unfinished work, `needs-human` or `stuck`. Asking is not a
   resume request. `kata brief <ref>` names blockers. Agreed order beats priority.
 - GitHub: read all roadmap comments and all PRs on upstream and the fork: `gh pr
@@ -138,6 +138,8 @@ Give one recommendation, why each earlier slice was passed over and the
 invocation with Kata ref, repository, roadmap and slice: "Take a1b2, slice 5 of
 Search in owner/repo. Slice 3 has a fork PR. Slice 4 needs 3." Once the user
 assigns it, start at step 1 with that ref as the named issue, every check again.
+If it had no child, step 1 creates it with `--parent <roadmap parent>` and a goal
+naming the repository, roadmap and slice number.
 
 ## Kata inbox
 
