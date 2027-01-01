@@ -90,28 +90,23 @@ def cpu_percent(queue: dict) -> float | None:
     return sample.get("percent")
 
 
-def live_process(pid: int, expected: str) -> bool:
+def live(entry: dict) -> bool:
+    pid, expected = entry["pid"], entry["start"]
     if process_state(pid) == "exited":
         return False
-    if sys.platform == "darwin":
-        try:
-            start = runtime._darwin_start_marker(runtime.darwin_process_info(pid))
-        except OSError as exc:
-            return exc.errno != errno.ESRCH
-    else:
-        start = runtime.process_start(pid)
-    return not start or not expected or expected == start
-
-
-def live(entry: dict) -> bool:
-    pid = entry["pid"]
-    if sys.platform.startswith("linux"):
-        try:
+    try:
+        if sys.platform.startswith("linux"):
             stat = runtime._linux_stat_tail(pid)
-            return stat[0] != b"Z" and (not entry["start"] or stat[19].decode("ascii") == entry["start"])
-        except (OSError, IndexError):
-            return process_state(pid) != "exited"
-    return live_process(pid, entry["start"])
+            if stat[0] == b"Z":
+                return False
+            start = stat[19].decode("ascii")
+        elif sys.platform == "darwin":
+            start = runtime._darwin_start_marker(runtime.darwin_process_info(pid))
+        else:
+            start = runtime.process_start(pid)
+    except (OSError, IndexError) as exc:
+        return getattr(exc, "errno", None) != errno.ESRCH
+    return not start or not expected or expected == start
 
 
 def admit(queue: dict, entry: dict, limits: dict) -> str:
