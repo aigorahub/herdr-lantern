@@ -1552,10 +1552,10 @@ class MonitorTests(unittest.TestCase):
         with self.subTest("fix request after eight stuck issues"), patch.object(subprocess, "run", run):
             stuck = [{"uid": f"s{i}", "short_id": f"fix{i}", "title": "Repair", "metadata": {"work.attention": "stuck"}}
                      for i in range(10)]
-            stuck[-1]["metadata"]["work.attention_msg"] = "Fix requested, not sent, reviewed 0123abc: retry"
+            stuck[-1]["metadata"]["work.attention_msg"] = "Fix requested 0123abc, not sent: retry"
             page[:] = stuck
             rows = feed.read(("sample", "p"))
-            self.assertIn("        blocked: Fix requested, not sent, reviewed 0123abc: retry", rows)
+            self.assertIn("        blocked: Fix requested 0123abc, not sent: retry", rows)
             self.assertIn("  fix7  Repair · blocked", rows)
             self.assertNotIn("  fix8  Repair · blocked", rows)
         schedules = status.ScheduleFeed(None)

@@ -142,10 +142,10 @@ SHA>: <result>"`. Never edit an old one. Until a fix clears, this overrides step
 don't merge or close, and keep the `Fix requested` note and `stuck`.
 - Request: run `gh pr view <PR> --json url,state,headRefName,headRefOid,isDraft` and
   `kata list --status open --meta work.pr_url=<url> --limit 0 --json`. Require an open PR
-  and exactly one issue. Never create one. Set `work.attention_msg` to `Fix requested, not
-  sent, reviewed <7-character SHA>: <reason>`, then `work.attention` to `stuck`. Keep any
+  and exactly one issue. Never create one. Set `work.attention` to `stuck` first, then
+  `work.attention_msg` to `Fix requested <7-character SHA>, not sent: <reason>`. Keep any
   other blocker after it. Repeating a request changes nothing. Only a different reason is
-  added and resets `send tried` to `not sent`. With no saved review write `unreviewed` and
+  added and resets `send tried` to `not sent`. With no saved review the SHA is `unreviewed`;
   comment `Unreviewed head <full SHA>`. If not draft, ask before `gh pr ready <url> --undo`.
 - Send only when asked and the note says `not sent`. On `send tried`, say so and resend only
   if the terminal shows it never arrived and the user confirms. Set `send tried`. Run
