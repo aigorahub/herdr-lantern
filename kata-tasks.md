@@ -119,16 +119,16 @@ On a cycle, run `kata edit <ref> --remove-blocked-by <prerequisite>` and report 
 Then run `kata checklist add <ref> "<own check>"`, such as "app builds with the
 release". On Kata 0.28, which lacks it, add
 `{"id":"<ULID>","text":"<check>","done":false}` to the current array with `kata meta set
-<ref> checklist '<whole array>' --json-value`. If this fails, keep the link and report
-the missing step. Mark it done only once verified. Separate pickup work gets its own
-issue, blocked by the release and blocking the final check. While blocked, take no new
-claim to start work, seat no agent and keep `work.attention` `ok`. If an agent already
-has it, say at its next idle turn that it waits and its PR stays in draft.
+<ref> checklist '<whole array>' --json-value`, escaping the text for JSON and the shell.
+If this fails, keep the link and report the missing step. Mark it done only once
+verified. Separate pickup work gets its own issue, blocked by the release and blocking
+the final check. While blocked, take no new claim to start work and seat no agent. If an
+agent already has it, say at its next idle turn that it waits and its PR stays in draft.
 
 Any close clears a block, even wontfix. Before claiming it or advancing its PR, show
 each prerequisite. An open one still blocks. Unless a closed one's `closed_reason` is
-`done`, ask the user. Before its PR advances, its own check's step must be done.
-Clearing a block never starts an agent, marks a PR ready or merges.
+`done`, ask the user. Before its PR advances, its own check's step must exist and be
+done. Clearing a block never starts an agent, marks a PR ready or merges.
 
 ### After a restart
 
